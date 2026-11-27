@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/controllers/language_controller.dart';
+import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/controllers/connectivity_controller.dart';
 
 class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
@@ -41,7 +41,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   @override
   Widget build(BuildContext context) {
     final hasSubtitle = subtitle != null && subtitle!.trim().isNotEmpty;
-    final toolbarHeight = hasSubtitle ? 82.0 : 68.0;
+    final toolbarHeight = hasSubtitle ? 90.0 : 82.0;
 
     return AppBar(
       automaticallyImplyLeading: false,
@@ -51,10 +51,13 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
       backgroundColor: backgroundColor ?? Colors.transparent,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
-      titleSpacing: 0,
+      titleSpacing: 8,
       leadingWidth: 64,
       leading: leading ?? _buildLeading(context),
-      title: _buildTitle(context, hasSubtitle),
+      title: SizedBox(
+        height: toolbarHeight,
+        child: _buildTitle(context, hasSubtitle),
+      ),
       actions: _buildActions(),
       centerTitle: centerTitle,
       bottom: bottom,
@@ -71,7 +74,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
       fontWeight: FontWeight.w700,
       fontSize: 20,
       letterSpacing: -0.2,
-      height: 1.1,
+      height: 1,
     );
 
     final subtitleStyle = Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -88,17 +91,25 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
           : CrossAxisAlignment.start,
       children: [
         if (title != null)
-          translateTitle
-              ? _TranslatedText(text: title!, style: titleStyle, maxLines: 1)
-              : Text(
-                  title!,
-                  style: titleStyle,
-                  overflow: TextOverflow.ellipsis,
-                  maxLines: 1,
-                ),
+          Flexible(
+            child: translateTitle
+                ? _TranslatedText(
+                    text: title!,
+                    style: titleStyle,
+                    maxLines: hasSubtitle ? 1 : 2,
+                  )
+                : Text(
+                    title!,
+                    style: titleStyle,
+                    overflow: TextOverflow.ellipsis,
+                    maxLines: hasSubtitle ? 1 : 2,
+                  ),
+          ),
         if (hasSubtitle) ...[
           const SizedBox(height: 4),
-          _TranslatedText(text: subtitle!, style: subtitleStyle, maxLines: 1),
+          Flexible(
+            child: _TranslatedText(text: subtitle!, style: subtitleStyle),
+          ),
         ],
       ],
     );
@@ -157,7 +168,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
 
   @override
   Size get preferredSize => Size.fromHeight(
-    (subtitle != null && subtitle!.trim().isNotEmpty ? 82 : 68) +
+    (subtitle != null && subtitle!.trim().isNotEmpty ? 90 : 82) +
         (bottom?.preferredSize.height ?? 0),
   );
 }
@@ -170,24 +181,12 @@ class _TranslatedText extends StatelessWidget {
   const _TranslatedText({required this.text, this.style, this.maxLines});
 
   @override
-  Widget build(BuildContext context) {
-    final languageService = Provider.of<LanguageController>(
-      context,
-      listen: false,
-    );
-
-    return FutureBuilder<String>(
-      future: languageService.translate(text),
-      builder: (context, snapshot) {
-        return Text(
-          snapshot.data ?? text,
-          style: style,
-          overflow: TextOverflow.ellipsis,
-          maxLines: maxLines ?? 1,
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => SmartReTranslator(
+    text: text,
+    style: style,
+    maxLines: maxLines ?? 1,
+    overflow: TextOverflow.ellipsis,
+  );
 }
 
 class _CleanIconButton extends StatelessWidget {
@@ -205,21 +204,11 @@ class _CleanIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: onPressed,
-          child: Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            child: Icon(icon, size: 22, color: color),
-          ),
-        ),
-      ),
+    return IconButton(
+      tooltip: tooltip,
+      onPressed: onPressed,
+      style: IconButton.styleFrom(minimumSize: const Size.square(48)),
+      icon: Icon(icon, size: 22, color: color),
     );
   }
 }
@@ -242,21 +231,11 @@ class AppBarActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: Tooltip(
-        message: tooltip,
-        child: Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: onPressed,
-            child: Container(
-              width: 40,
-              height: 40,
-              alignment: Alignment.center,
-              child: Icon(icon, size: 22, color: color),
-            ),
-          ),
-        ),
+      child: _CleanIconButton(
+        icon: icon,
+        onPressed: onPressed,
+        tooltip: tooltip,
+        color: color,
       ),
     );
   }

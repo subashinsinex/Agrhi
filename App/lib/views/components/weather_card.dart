@@ -1,6 +1,8 @@
+import 'package:agrhi/core/utils/colors.dart';
+import 'package:agrhi/services/account_cache.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 import 'dart:async';
 import 'dart:convert';
-import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:geocoding/geocoding.dart';
 import 'package:geolocator/geolocator.dart';
@@ -22,11 +24,10 @@ class WeatherCard extends StatefulWidget {
   State<WeatherCard> createState() => WeatherCardState();
 }
 
-class WeatherCardState extends State<WeatherCard>
-    with SingleTickerProviderStateMixin {
+class WeatherCardState extends State<WeatherCard> {
   bool isRefreshing = false;
   bool hasCachedData = false;
-  late final AnimationController _rotateController;
+  bool _refreshFailed = false;
 
   String locationName = 'Loading...';
   double temperature = 0.0;
@@ -36,16 +37,13 @@ class WeatherCardState extends State<WeatherCard>
 
   static const _weatherTimeout = Duration(seconds: 10);
   static const _locationTimeout = Duration(seconds: 10);
-  static const _cacheKey = 'weather_card_cache_v2';
+  final _accountGeneration = SessionCoordinator.instance.generation;
+  static const _cacheKey = AccountCache.weather;
   static const _cacheMaxAge = Duration(minutes: 10);
 
   @override
   void initState() {
     super.initState();
-    _rotateController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    );
 
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -55,41 +53,27 @@ class WeatherCardState extends State<WeatherCard>
     });
   }
 
-  @override
-  void dispose() {
-    _rotateController.dispose();
-    super.dispose();
-  }
-
   Future<void> _refreshIfNeededInBackground() async {
     if (!mounted || !widget.useDeviceLocation) return;
     final cached = await _getCachedWeather();
     if (cached == null) {
-      await refreshWeather(forceRefresh: true, showLoaderOnlyIfEmpty: true);
+      await refreshWeather(forceRefresh: true);
       return;
     }
 
     final age = DateTime.now().difference(cached.updatedAt);
     if (age > _cacheMaxAge) {
-      await refreshWeather(forceRefresh: true, showLoaderOnlyIfEmpty: false);
+      await refreshWeather(forceRefresh: true);
     }
   }
 
-  Future<void> refreshWeather({
-    bool forceRefresh = false,
-    bool showLoaderOnlyIfEmpty = true,
-  }) async {
+  Future<void> refreshWeather({bool forceRefresh = false}) async {
     if (!mounted || isRefreshing || !widget.useDeviceLocation) return;
 
-    final shouldShowFallbackState = showLoaderOnlyIfEmpty
-        ? !hasCachedData
-        : true;
-
-    setState(() => isRefreshing = true);
-
-    if (mounted) {
-      _rotateController.repeat();
-    }
+    setState(() {
+      isRefreshing = true;
+      _refreshFailed = false;
+    });
 
     try {
       final cached = await _getCachedWeather();
@@ -154,23 +138,9 @@ class WeatherCardState extends State<WeatherCard>
         timeLabel = 'Updated now';
       });
     } catch (_) {
-      if (!mounted) return;
-
-      if (!hasCachedData && shouldShowFallbackState) {
-        setState(() {
-          locationName = 'Retry location';
-          temperature = 0.0;
-          windSpeed = 0.0;
-          condition = 'Tap to retry';
-          timeLabel = 'Retry';
-        });
-      }
+      if (mounted) setState(() => _refreshFailed = true);
     } finally {
-      if (mounted) {
-        _rotateController.stop();
-        _rotateController.reset();
-        setState(() => isRefreshing = false);
-      }
+      if (mounted) setState(() => isRefreshing = false);
     }
   }
 
@@ -212,8 +182,9 @@ class WeatherCardState extends State<WeatherCard>
 
   Future<void> _saveCachedWeather(_CachedWeatherData data) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setString(_cacheKey, jsonEncode(data.toJson()));
+      await AccountCache.write(_accountGeneration, {
+        _cacheKey: jsonEncode(data.toJson()),
+      });
     } catch (_) {}
   }
 
@@ -356,131 +327,73 @@ class WeatherCardState extends State<WeatherCard>
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(24),
-        onTap: () => refreshWeather(forceRefresh: true),
-        child: Container(
-          margin: const EdgeInsets.symmetric(horizontal: 14),
-          decoration: BoxDecoration(
-            color: widget.backgroundColor ?? Colors.white,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: const Color(0xFFD7DEC9)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.green.withOpacity(0.05),
-                blurRadius: 14,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Padding(
-            padding: const EdgeInsets.all(15),
-            child: Row(
+    final theme = Theme.of(context);
+    final status = isRefreshing
+        ? 'Updating weather'
+        : _refreshFailed
+        ? (hasCachedData
+              ? 'Update failed. Showing saved weather.'
+              : 'Weather is unavailable.')
+        : hasCachedData
+        ? timeLabel
+        : 'Loading weather';
+
+    return Card(
+      margin: const EdgeInsets.symmetric(horizontal: 14),
+      color: widget.backgroundColor ?? Colors.white,
+      elevation: 0,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
               children: [
-                _WeatherIconPanel(condition: condition),
-                const SizedBox(width: 13),
+                const Icon(Icons.cloud_outlined, color: AppColors.primaryGreen),
+                const SizedBox(width: 8),
                 Expanded(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SmartReTranslator(
-                        text: locationName,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 16.0,
-                          height: 1.15,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFF264E25),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Wrap(
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          Text(
-                            '${temperature.toStringAsFixed(1)}°C',
-                            style: const TextStyle(
-                              fontSize: 28,
-                              fontWeight: FontWeight.w500,
-                              color: Color(0xFF2C5A26),
-                              height: 1.0,
-                            ),
-                          ),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 7,
-                            ),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFFDDE8BF),
-                              borderRadius: BorderRadius.circular(999),
-                            ),
-                            child: SmartReTranslator(
-                              text: condition,
-                              style: const TextStyle(
-                                fontSize: 12.2,
-                                fontWeight: FontWeight.w600,
-                                color: Color(0xFF4C6B39),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      SmartReTranslator(
-                        text: isRefreshing
-                            ? 'Wind: ${windSpeed.toStringAsFixed(1)} km/h • Syncing...'
-                            : 'Wind: ${windSpeed.toStringAsFixed(1)} km/h • $timeLabel',
-                        style: TextStyle(
-                          fontSize: 12.2,
-                          fontWeight: FontWeight.w500,
-                          color: isRefreshing
-                              ? const Color(0xFF5C7C4D)
-                              : const Color(0xFF6A8460),
-                        ),
-                      ),
-                    ],
+                  child: SmartReTranslator(
+                    text: hasCachedData ? locationName : 'Weather',
+                    style: theme.textTheme.titleMedium,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Material(
-                  color: const Color(0xFFF1F6E5),
-                  shape: const CircleBorder(),
-                  child: InkWell(
-                    customBorder: const CircleBorder(),
-                    onTap: () => refreshWeather(forceRefresh: true),
-                    child: SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Center(
-                        child: AnimatedBuilder(
-                          animation: _rotateController,
-                          builder: (context, child) {
-                            return Transform.rotate(
-                              angle: _rotateController.value * 2 * math.pi,
-                              child: Icon(
-                                Icons.refresh_rounded,
-                                color: isRefreshing
-                                    ? const Color(0xFF6F9A53)
-                                    : const Color(0xFF4E7A3D),
-                                size: 24,
-                              ),
-                            );
-                          },
-                        ),
-                      ),
-                    ),
-                  ),
+                IconButton(
+                  tooltip: 'Refresh weather',
+                  onPressed: isRefreshing || !widget.useDeviceLocation
+                      ? null
+                      : () => refreshWeather(forceRefresh: true),
+                  icon: const Icon(Icons.refresh_rounded),
                 ),
               ],
             ),
-          ),
+            if (hasCachedData) ...[
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    '${temperature.toStringAsFixed(1)}\u00B0C',
+                    style: theme.textTheme.headlineSmall?.copyWith(
+                      color: AppColors.primaryGreen,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  SmartReTranslator(text: condition),
+                ],
+              ),
+              SmartReTranslator(
+                text: 'Wind: ${windSpeed.toStringAsFixed(1)} km/h',
+              ),
+            ],
+            Semantics(
+              liveRegion: true,
+              child: SmartReTranslator(
+                text: status,
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ],
         ),
       ),
     );
@@ -531,164 +444,6 @@ class _CachedWeatherData {
       updatedAt:
           DateTime.tryParse(json['updatedAt']?.toString() ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0),
-    );
-  }
-}
-
-class _WeatherIconPanel extends StatelessWidget {
-  final String condition;
-
-  const _WeatherIconPanel({required this.condition});
-
-  @override
-  Widget build(BuildContext context) {
-    final normalized = condition.toLowerCase();
-    final isSunny = normalized.contains('clear') || normalized.contains('sun');
-    final isCloudy = normalized.contains('cloud');
-    final showSun = isSunny || isCloudy;
-
-    return Container(
-      width: 74,
-      height: 74,
-      decoration: BoxDecoration(
-        color: const Color(0xFFD8E3AE),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: const Color.fromARGB(120, 139, 195, 74),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Center(
-        child: SizedBox(
-          width: 52,
-          height: 52,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              if (showSun)
-                const Positioned(top: 1, left: 4, child: _SunWithRaysSmall()),
-              Positioned(
-                left: 6,
-                right: 6,
-                bottom: 8,
-                child: Container(
-                  height: 20,
-                  decoration: BoxDecoration(
-                    color: Colors.white,
-                    borderRadius: BorderRadius.circular(14),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withOpacity(0.08),
-                        blurRadius: 8,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const Positioned(
-                left: 10,
-                bottom: 11,
-                child: _CloudBubble(size: 16),
-              ),
-              const Positioned(
-                left: 20,
-                bottom: 10,
-                child: _CloudBubble(size: 19),
-              ),
-              const Positioned(
-                left: 31,
-                bottom: 12,
-                child: _CloudBubble(size: 14),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SunWithRaysSmall extends StatelessWidget {
-  const _SunWithRaysSmall();
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: 28,
-      height: 28,
-      child: CustomPaint(
-        painter: _SunRaysSmallPainter(),
-        child: Center(
-          child: Container(
-            width: 18,
-            height: 18,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: const Color(0xFFFFD530),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.yellow.withOpacity(0.45),
-                  blurRadius: 10,
-                  spreadRadius: 1.2,
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _SunRaysSmallPainter extends CustomPainter {
-  @override
-  void paint(Canvas canvas, Size size) {
-    final center = Offset(size.width / 2, size.height / 2);
-    final paint = Paint()
-      ..color = const Color(0xFFFFD24A)
-      ..strokeWidth = 1.8
-      ..strokeCap = StrokeCap.round;
-
-    const rayCount = 10;
-    const innerRadius = 11.0;
-    const outerRadius = 14.0;
-
-    for (int i = 0; i < rayCount; i++) {
-      final angle = (2 * math.pi / rayCount) * i;
-      final start = Offset(
-        center.dx + math.cos(angle) * innerRadius,
-        center.dy + math.sin(angle) * innerRadius,
-      );
-      final end = Offset(
-        center.dx + math.cos(angle) * outerRadius,
-        center.dy + math.sin(angle) * outerRadius,
-      );
-      canvas.drawLine(start, end, paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
-}
-
-class _CloudBubble extends StatelessWidget {
-  final double size;
-
-  const _CloudBubble({required this.size});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: const BoxDecoration(
-        color: Colors.white,
-        shape: BoxShape.circle,
-      ),
     );
   }
 }

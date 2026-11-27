@@ -13,8 +13,8 @@ dependencies:
 
   # Core
   uuid: ^4.5.3
-  path: any
-  http_parser: any
+  path: ^1.9.1
+  http_parser: ^4.1.2
   quiver: ^3.2.2
 
   # Storage & Caching

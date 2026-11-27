@@ -17,8 +17,7 @@ class ModelDownloadService {
     required this._validator,
   });
 
-  // Remove '/api' from base URL to get server root
-  static final String serverUrl = AppConstants.baseUrl.replaceAll('/api', '');
+  static final String serverUrl = Uri.parse(AppConstants.baseUrl).origin;
 
   final Dio _dio;
   final Future<String> Function(String)? _pathResolver;
@@ -151,6 +150,8 @@ class ModelDownloadService {
         deleteOnError: true,
         onReceiveProgress: onProgress,
         options: Options(
+          followRedirects: false,
+          receiveDataWhenStatusError: false,
           headers: {'Accept': '*/*'},
           receiveTimeout: const Duration(minutes: 10),
           sendTimeout: const Duration(minutes: 5),

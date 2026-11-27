@@ -1,3 +1,5 @@
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -63,6 +65,20 @@ class DiseaseHistoryItem {
     );
   }
 
+  DiseaseHistoryItem withLocalPath(String path) => DiseaseHistoryItem(
+    id: id,
+    imageId: imageId,
+    plantName: plantName,
+    diseaseName: diseaseName,
+    severity: severity,
+    confidence: confidence,
+    localPath: path,
+    serverImageUrl: serverImageUrl,
+    createdAt: createdAt,
+    remedies: remedies,
+    preventions: preventions,
+  );
+
   String get confidencePercent => '${(confidence * 100).toStringAsFixed(1)}%';
 
   Color get severityColor {
@@ -116,12 +132,15 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
   static const int _initialPageSize = 10;
   static const int _nextPageSize = 10;
 
-  bool _isInitialLoading = true;
+  bool _isInitialLoading = false;
+  int _historyRequest = 0;
   bool _isLoadingMore = false;
   bool _hasMore = true;
   bool _hasError = false;
   bool _showScrollToTop = false;
-  bool _isRefreshingAfterImageDownload = false;
+  final _accountGeneration = SessionCoordinator.instance.generation;
+  final _resolvedImages = <(String, String), String>{};
+  Future<void> _thumbnailQueue = Future.value();
 
   String _errorMessage = 'Failed to load disease history';
 
@@ -167,10 +186,12 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
   }
 
   Future<void> _loadInitialHistory() async {
-    if (!mounted) return;
+    if (!mounted || _isInitialLoading) return;
+    _historyRequest++;
 
     setState(() {
       _isInitialLoading = true;
+      _isLoadingMore = false;
       _hasError = false;
       _errorMessage = 'Failed to load disease history';
     });
@@ -197,12 +218,10 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
         _allHistory
           ..clear()
           ..addAll(historyItems);
-        _filteredHistory = List.of(_allHistory);
+        _applyFilter();
         _hasMore = historyItems.length == _initialPageSize;
         _hasError = false;
       });
-
-      await _downloadImagesForItems(historyItems);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -217,7 +236,14 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
   }
 
   Future<void> _loadMoreHistory() async {
-    if (_isLoadingMore || !_hasMore) return;
+    if (!mounted ||
+        _isInitialLoading ||
+        _isLoadingMore ||
+        !_hasMore ||
+        _hasError) {
+      return;
+    }
+    final request = _historyRequest;
 
     setState(() => _isLoadingMore = true);
 
@@ -235,19 +261,17 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
           .map((json) => DiseaseHistoryItem.fromJson(json))
           .toList();
 
-      if (!mounted) return;
+      if (!mounted || request != _historyRequest) return;
 
       setState(() {
         _allHistory.addAll(newItems);
         _applyFilter();
         _hasMore = newItems.length == _nextPageSize;
       });
-
-      await _downloadImagesForItems(newItems);
     } catch (e) {
       debugPrint('❌ Error loading more history: $e');
     } finally {
-      if (mounted) {
+      if (mounted && request == _historyRequest) {
         setState(() => _isLoadingMore = false);
       }
     }
@@ -272,69 +296,54 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
     }
   }
 
-  Future<void> _downloadImagesForItems(List<DiseaseHistoryItem> items) async {
-    if (_isRefreshingAfterImageDownload || items.isEmpty) return;
-
-    try {
-      final accessToken = await _storage.getAccessToken();
-      if (accessToken == null || accessToken.isEmpty) return;
-
-      bool anyDownloaded = false;
-
-      for (final item in items) {
-        final hasLocalImage =
-            item.localPath.isNotEmpty && File(item.localPath).existsSync();
-        final serverUrl = item.serverImageUrl;
-
-        if (!hasLocalImage &&
-            item.imageId != null &&
-            item.imageId!.isNotEmpty &&
-            serverUrl != null &&
-            serverUrl.isNotEmpty &&
-            serverUrl != '/uploads/images/pending') {
-          final localPath = await _syncService.downloadImageOnDemand(
-            item.imageId!,
-            serverUrl,
-            accessToken,
-          );
-
-          if (localPath != null) {
-            anyDownloaded = true;
-          }
-        }
-      }
-
-      if (anyDownloaded && mounted) {
-        _isRefreshingAfterImageDownload = true;
-        try {
-          final userId = await _storage.getUserId();
-          if (userId != null) {
-            final refreshedAnalyses = await _db.getUserAnalysesPaginated(
-              userId,
-              limit: _allHistory.length,
-              offset: 0,
-            );
-
-            final refreshedItems = refreshedAnalyses
-                .map((json) => DiseaseHistoryItem.fromJson(json))
-                .toList();
-
-            if (!mounted) return;
-
-            setState(() {
-              _allHistory
-                ..clear()
-                ..addAll(refreshedItems);
-              _applyFilter();
-            });
-          }
-        } finally {
-          _isRefreshingAfterImageDownload = false;
-        }
-      }
-    } catch (e) {
-      debugPrint('❌ Error downloading visible images: $e');
+  Future<String?> _loadImage(
+    DiseaseHistoryItem item,
+    bool Function() stillNeeded,
+  ) async {
+    final id = item.imageId;
+    final url = item.serverImageUrl;
+    final localPath = id != null && url != null
+        ? _resolvedImages[(id, url)] ?? item.localPath
+        : item.localPath;
+    if (localPath.isNotEmpty && await File(localPath).exists()) {
+      return localPath;
     }
+    if (id == null ||
+        id.isEmpty ||
+        url == null ||
+        url.isEmpty ||
+        url == '/uploads/images/pending') {
+      return null;
+    }
+    final request = _historyRequest;
+    final next = _thumbnailQueue.then((_) async {
+      if (!mounted ||
+          !stillNeeded() ||
+          request != _historyRequest ||
+          _accountGeneration != SessionCoordinator.instance.generation ||
+          SessionCoordinator.instance.isClosing) {
+        return null;
+      }
+      final resolved = _resolvedImages[(id, url)];
+      if (resolved != null && await File(resolved).exists()) return resolved;
+      final token = await _storage.getAccessToken();
+      if (!mounted ||
+          !stillNeeded() ||
+          request != _historyRequest ||
+          _accountGeneration != SessionCoordinator.instance.generation ||
+          SessionCoordinator.instance.isClosing ||
+          token == null) {
+        return null;
+      }
+      final path = await _syncService.downloadImageOnDemand(id, url, token);
+      if (path != null && mounted) _resolvedImages[(id, url)] = path;
+      return path;
+    });
+    _thumbnailQueue = next.then<void>(
+      (_) {},
+      onError: (Object _, StackTrace _) {},
+    );
+    return next;
   }
 
   void _handleRetry() {
@@ -349,49 +358,16 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
         title: 'Detection History',
         showOnlineStatus: true,
       ),
-      body: _hasError
+      body: _hasError && _allHistory.isEmpty
           ? Center(
               child: SingleChildScrollView(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    const Icon(
-                      Icons.error_outline,
-                      size: 80,
-                      color: Colors.grey,
-                    ),
-                    const SizedBox(height: 16),
-                    SmartReTranslator(
-                      text: _errorMessage,
-                      style: const TextStyle(color: Colors.grey, fontSize: 16),
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 20),
-                    ElevatedButton.icon(
-                      icon: const Icon(Icons.refresh),
-                      label: const SmartReTranslator(
-                        text: 'Retry',
-                        style: TextStyle(),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.primaryGreen,
-                        foregroundColor: Colors.white,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 24,
-                          vertical: 12,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(26),
-                        ),
-                      ),
-                      onPressed: _handleRetry,
-                    ),
-                  ],
+                child: LoadErrorNotice(
+                  message: _errorMessage,
+                  onRetry: _handleRetry,
                 ),
               ),
             )
-          : _isInitialLoading
+          : _isInitialLoading && _allHistory.isEmpty
           ? const Center(child: CircularProgressIndicator())
           : _allHistory.isEmpty
           ? Center(
@@ -409,85 +385,103 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
                     const SizedBox(height: 8),
                     SmartReTranslator(
                       text: 'Analyze a plant to see results here',
-                      style: TextStyle(fontSize: 14, color: Colors.grey[500]),
+                      style: TextStyle(
+                        fontSize: 14,
+                        color: AppColors.textPrimary,
+                      ),
                     ),
                   ],
                 ),
               ),
             )
-          : CustomScrollView(
-              controller: _scrollController,
-              slivers: [
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SmartReTranslator(
-                          text: 'Search by plants, disease, or severity',
-                          style: TextStyle(
-                            color: AppColors.primaryGreen,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 12,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        TextField(
-                          controller: _searchController,
-                          decoration: InputDecoration(
-                            prefixIcon: const Icon(
-                              Icons.search,
+          : RefreshIndicator(
+              onRefresh: _loadInitialHistory,
+              child: CustomScrollView(
+                controller: _scrollController,
+                physics: const AlwaysScrollableScrollPhysics(),
+                slivers: [
+                  if (_hasError)
+                    SliverToBoxAdapter(
+                      child: LoadErrorNotice(
+                        message: '$_errorMessage Showing previous analyses.',
+                        onRetry: _loadInitialHistory,
+                      ),
+                    ),
+                  if (_isInitialLoading)
+                    const SliverToBoxAdapter(child: LinearProgressIndicator()),
+                  SliverToBoxAdapter(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 18, 18, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SmartReTranslator(
+                            text: 'Search by plants, disease, or severity',
+                            style: TextStyle(
                               color: AppColors.primaryGreen,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12,
                             ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              vertical: 0,
-                              horizontal: 12,
+                          ),
+                          const SizedBox(height: 4),
+                          TextField(
+                            controller: _searchController,
+                            decoration: InputDecoration(
+                              prefixIcon: const Icon(
+                                Icons.search,
+                                color: AppColors.primaryGreen,
+                              ),
+                              contentPadding: const EdgeInsets.symmetric(
+                                vertical: 0,
+                                horizontal: 12,
+                              ),
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              filled: true,
+                              fillColor: Colors.white,
                             ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            filled: true,
-                            fillColor: Colors.white,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SliverList(
+                    delegate: SliverChildBuilderDelegate((context, index) {
+                      final item = _filteredHistory[index];
+                      return Padding(
+                        key: ValueKey(item.id),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 0,
+                        ),
+                        child: _DiseaseHistoryCard(
+                          item: item,
+                          loadImage: _loadImage,
+                          onTap: (record) => _showDetailDialog(context, record),
+                        ),
+                      );
+                    }, childCount: _filteredHistory.length),
+                  ),
+                  SliverToBoxAdapter(
+                    child: Column(
+                      children: [
+                        if (_isLoadingMore)
+                          const Padding(
+                            padding: EdgeInsets.symmetric(vertical: 16),
+                            child: CircularProgressIndicator(),
+                          ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                          child: const DisclaimerBanner(
+                            'AI results are for reference only. Accuracy depends on image quality and conditions. Always consult an expert before taking action. AGRHI is not liable for crop losses based on these predictions.',
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
-                SliverList(
-                  delegate: SliverChildBuilderDelegate((context, index) {
-                    final item = _filteredHistory[index];
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 0,
-                      ),
-                      child: _DiseaseHistoryCard(
-                        item: item,
-                        onTap: () => _showDetailDialog(context, item),
-                      ),
-                    );
-                  }, childCount: _filteredHistory.length),
-                ),
-                SliverToBoxAdapter(
-                  child: Column(
-                    children: [
-                      if (_isLoadingMore)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 16),
-                          child: CircularProgressIndicator(),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-                        child: const DisclaimerBanner(
-                          'AI results are for reference only. Accuracy depends on image quality and conditions. Always consult an expert before taking action. AGRHI is not liable for crop losses based on these predictions.',
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
       floatingActionButton: _showScrollToTop
           ? FloatingActionButton(
@@ -507,11 +501,50 @@ class _DiseaseHistoryScreenState extends State<DiseaseHistoryScreen> {
   }
 }
 
-class _DiseaseHistoryCard extends StatelessWidget {
+class _DiseaseHistoryCard extends StatefulWidget {
   final DiseaseHistoryItem item;
-  final VoidCallback onTap;
+  final Future<String?> Function(DiseaseHistoryItem, bool Function()) loadImage;
+  final ValueChanged<DiseaseHistoryItem> onTap;
 
-  const _DiseaseHistoryCard({required this.item, required this.onTap});
+  const _DiseaseHistoryCard({
+    required this.item,
+    required this.loadImage,
+    required this.onTap,
+  });
+
+  @override
+  State<_DiseaseHistoryCard> createState() => _DiseaseHistoryCardState();
+}
+
+class _DiseaseHistoryCardState extends State<_DiseaseHistoryCard> {
+  DiseaseHistoryItem get item => widget.item;
+  String? _imagePath;
+  int _loadRequest = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadImage();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DiseaseHistoryCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.item, item)) _loadImage();
+  }
+
+  Future<void> _loadImage() async {
+    final request = ++_loadRequest;
+    bool stillNeeded() => mounted && request == _loadRequest;
+    try {
+      final path = await widget.loadImage(item, stillNeeded);
+      if (stillNeeded() && path != _imagePath) {
+        setState(() => _imagePath = path);
+      }
+    } catch (_) {
+      // Missing or unavailable media retains the thumbnail placeholder.
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -521,7 +554,9 @@ class _DiseaseHistoryCard extends StatelessWidget {
       shadowColor: AppColors.primaryGreen.withOpacity(0.13),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
       child: InkWell(
-        onTap: onTap,
+        onTap: () => widget.onTap(
+          _imagePath == null ? item : item.withLocalPath(_imagePath!),
+        ),
         borderRadius: BorderRadius.circular(18),
         child: Padding(
           padding: const EdgeInsets.all(12),
@@ -530,7 +565,7 @@ class _DiseaseHistoryCard extends StatelessWidget {
             children: [
               ClipRRect(
                 borderRadius: BorderRadius.circular(12),
-                child: _buildImage(),
+                child: _buildImage(context),
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -604,10 +639,9 @@ class _DiseaseHistoryCard extends StatelessWidget {
     }
   }
 
-  Widget _buildImage() {
-    final imagePath = item.imagePath;
-
-    if (imagePath == null || imagePath.isEmpty) {
+  Widget _buildImage(BuildContext context) {
+    final path = _imagePath;
+    if (path == null) {
       return Container(
         width: 90,
         height: 90,
@@ -615,19 +649,14 @@ class _DiseaseHistoryCard extends StatelessWidget {
         child: const Icon(Icons.image_not_supported, size: 40),
       );
     }
-
-    final file = File(imagePath);
-    if (file.existsSync()) {
-      return Image.file(
-        file,
-        width: 90,
-        height: 90,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => _buildErrorImage(),
-      );
-    }
-
-    return _buildErrorImage();
+    return Image.file(
+      File(path),
+      width: 90,
+      height: 90,
+      cacheWidth: (90 * MediaQuery.devicePixelRatioOf(context)).ceil(),
+      fit: BoxFit.cover,
+      errorBuilder: (_, __, ___) => _buildErrorImage(),
+    );
   }
 
   Widget _buildErrorImage() {
@@ -689,6 +718,7 @@ class DiseaseDetailDialog extends StatelessWidget {
                   top: 8,
                   right: 8,
                   child: IconButton(
+                    tooltip: 'Close analysis details',
                     icon: const Icon(Icons.close, color: Colors.white),
                     style: IconButton.styleFrom(
                       backgroundColor: Colors.black.withOpacity(0.5),

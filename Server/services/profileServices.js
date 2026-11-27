@@ -3,6 +3,22 @@ const bcrypt = require("bcrypt");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("../utils/logger");
 const pool = basePool;
+const terms = require("./termsServices");
+const { ADMIN_CATEGORY_ID, PUBLIC_ROLES } = require("./accountRoles");
+const { invalidateResetTokens } = require("./forgotPasswordService");
+const passwordPolicy = require("./passwordPolicy");
+
+async function validateSignupCategory(client, categoryId) {
+  if (typeof categoryId === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(categoryId) &&
+      categoryId.toLowerCase() !== ADMIN_CATEGORY_ID) {
+    const { rowCount } = await client.query(
+      `SELECT 1 FROM user_category WHERE category_id=$1 AND category::text=ANY($2::text[]) FOR SHARE`,
+      [categoryId, [...PUBLIC_ROLES.keys()]],
+    );
+    if (rowCount === 1) return;
+  }
+  throw Object.assign(new Error("Select a supported account category"), { code: "PROFILE_CATEGORY_INVALID" });
+}
 
 // Generate unique UUID for any table
 async function generateUniqueId(client, tableName, idColumn) {
@@ -81,13 +97,14 @@ async function getProfilePictureUrl(userId) {
 
 // Create new user (auth + details)
 async function createUser(newUser) {
+  if (!passwordPolicy.validNewPassword(newUser?.password)) {
+    throw Object.assign(new Error(passwordPolicy.message), { code: "PROFILE_PASSWORD_INVALID" });
+  }
   const client = await pool.connect();
-  logger.info("Creating new user", {
-    phone_number: newUser.phone_number,
-    email: newUser.email,
-  });
 
   try {
+    await client.query("BEGIN");
+    await validateSignupCategory(client, newUser.category_id);
     // Check for duplicate phone/email
     const existingCheck = await client.query(
       `SELECT phone_number, email FROM users_auth WHERE phone_number = $1 OR email = $2`,
@@ -100,23 +117,13 @@ async function createUser(newUser) {
         existing.phone_number === newUser.phone_number &&
         existing.email === newUser.email
       ) {
-        logger.error("Duplicate phone and email", {
-          phone_number: newUser.phone_number,
-          email: newUser.email,
-        });
         throw new Error("Phone number and email already exist");
       } else if (existing.phone_number === newUser.phone_number) {
-        logger.error("Duplicate phone number", {
-          phone_number: newUser.phone_number,
-        });
         throw new Error("Phone number already exist");
       } else if (existing.email === newUser.email) {
-        logger.error("Duplicate email", { email: newUser.email });
         throw new Error("Email already exist");
       }
     }
-
-    await client.query("BEGIN");
 
     const user_id = await generateUniqueId(client, "users_auth", "user_id");
     const hashedPassword = await bcrypt.hash(newUser.password, 10);
@@ -143,11 +150,14 @@ async function createUser(newUser) {
       ],
     );
 
+    if (newUser.termsAcceptance !== undefined) {
+      await terms.accept(user_id, newUser.termsAcceptance, client);
+    }
     await client.query("COMMIT");
     logger.info("User created successfully", { user_id });
     return { message: "User created successfully", user_id };
   } catch (error) {
-    logger.error("Error creating user", error);
+    logger.warn("Registration did not complete");
     await client.query("ROLLBACK");
     throw error;
   } finally {
@@ -165,7 +175,7 @@ async function updateUser(user_id, updatedUser) {
 
     // Check user exists and get email_verified status
     const authRes = await client.query(
-      `SELECT email_verified FROM users_auth WHERE user_id = $1`,
+      `SELECT email_verified FROM users_auth WHERE user_id = $1 FOR UPDATE`,
       [user_id],
     );
 
@@ -178,14 +188,11 @@ async function updateUser(user_id, updatedUser) {
 
     // Update email only if not yet verified
     if (!email_verified && updatedUser.email) {
-      await client.query(
-        "UPDATE users_auth SET email = $1 WHERE user_id = $2",
+      const changed = await client.query(
+        "UPDATE users_auth SET email = $1 WHERE user_id = $2 AND email IS DISTINCT FROM $1",
         [updatedUser.email, user_id],
       );
-      logger.info("Email updated (not yet verified)", {
-        user_id,
-        email: updatedUser.email,
-      });
+      if (changed.rowCount) await invalidateResetTokens(client, user_id);
     }
 
     // Build dynamic update for user_details
@@ -193,7 +200,7 @@ async function updateUser(user_id, updatedUser) {
     const detailValues = [];
     let idx = 1;
 
-    const fields = ["name", "dob", "address", "pincode", "category_id"];
+    const fields = ["name", "dob", "address", "pincode"];
     for (const field of fields) {
       if (Object.prototype.hasOwnProperty.call(updatedUser, field)) {
         detailSet.push(`${field} = $${idx++}`);

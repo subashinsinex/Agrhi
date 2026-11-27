@@ -1,3 +1,5 @@
+import 'package:agrhi/app/navigation/navigation_service.dart';
+import 'package:agrhi/core/utils/routes.dart';
 import 'package:agrhi/models/auth_result.dart';
 import 'package:agrhi/services/auth_service.dart';
 import 'package:agrhi/services/boot_sync_service.dart';
@@ -5,9 +7,9 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
-import 'package:agrhi/core/utils/routes.dart';
 import 'package:agrhi/services/app_config_service.dart';
-import 'package:agrhi/data/database/database_helper.dart';
+import 'package:agrhi/services/pending_work_service.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/views/shared/update_screen.dart';
 import 'package:agrhi/services/reminders_manager.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
@@ -18,7 +20,17 @@ import 'package:agrhi/views/shared/app_error_screen.dart';
 class SplashScreen extends StatefulWidget {
   final String? initialNotificationPayload;
 
-  const SplashScreen({super.key, this.initialNotificationPayload});
+  const SplashScreen({
+    super.key,
+    this.initialNotificationPayload,
+    this.checkConfig = AppConfigService.checkAppConfig,
+    this.restoreSession,
+    this.checkPendingWork = PendingWorkService.hasPendingWork,
+  });
+
+  final Future<Map<String, dynamic>?> Function() checkConfig;
+  final Future<AuthStatus> Function()? restoreSession;
+  final Future<bool> Function() checkPendingWork;
 
   @override
   State<SplashScreen> createState() => _SplashScreenState();
@@ -122,29 +134,7 @@ class _SplashScreenState extends State<SplashScreen>
 
   Future<bool> _hasUnsyncedData() async {
     try {
-      final db = DatabaseHelper.instance;
-
-      final pendingFarms = await db.getPendingFarms();
-      final pendingCrops = await db.getPendingCrops();
-      final pendingAnalyses = await db.getPendingAnalyses();
-      final pendingFarmDeletions = await db.getPendingFarmDeletions();
-      final pendingCropDeletions = await db.getPendingCropDeletions();
-
-      final hasUnsynced =
-          pendingFarms.isNotEmpty ||
-          pendingCrops.isNotEmpty ||
-          pendingAnalyses.isNotEmpty ||
-          pendingFarmDeletions.isNotEmpty ||
-          pendingCropDeletions.isNotEmpty;
-
-      debugPrint('Unsynced data check:');
-      debugPrint('Farms: ${pendingFarms.length}');
-      debugPrint('Crops: ${pendingCrops.length}');
-      debugPrint('Analyses: ${pendingAnalyses.length}');
-      debugPrint('Farm deletions: ${pendingFarmDeletions.length}');
-      debugPrint('Crop deletions: ${pendingCropDeletions.length}');
-
-      return hasUnsynced;
+      return await widget.checkPendingWork();
     } catch (e) {
       debugPrint('Error checking unsynced data: $e');
       // Unknown storage state must not be treated as safe to discard.
@@ -189,7 +179,14 @@ class _SplashScreenState extends State<SplashScreen>
       value: 0.20,
     );
 
-    final serverConfig = await AppConfigService.checkAppConfig();
+    final config = Future.sync(widget.checkConfig);
+    final session = Future.sync(
+      widget.restoreSession ?? AuthService().cachedStatus,
+    );
+    // Observe a storage failure immediately, but let the update decision take
+    // precedence. Awaiting the original future still propagates its error.
+    unawaited(session.then<void>((_) {}, onError: (Object _, StackTrace _) {}));
+    final serverConfig = await config;
 
     if (!mounted || _hasNavigated) {
       return;
@@ -204,7 +201,7 @@ class _SplashScreenState extends State<SplashScreen>
       return;
     }
 
-    await _proceedWithAuth();
+    await _proceedWithAuth(session);
   }
 
   Future<void> _handleUpdateFlow(Map<String, dynamic> config) async {
@@ -236,6 +233,7 @@ class _SplashScreenState extends State<SplashScreen>
       await Navigator.of(context).pushReplacement(
         smoothPageRoute(
           UpdateScreen(config: config, hasUnsyncedData: hasUnsynced),
+          settings: const RouteSettings(name: Routes.requiredUpdate),
         ),
       );
     } catch (e) {
@@ -245,13 +243,16 @@ class _SplashScreenState extends State<SplashScreen>
         _hasNavigated = true;
 
         await Navigator.of(context).pushReplacement(
-          smoothPageRoute(UpdateScreen(config: config, hasUnsyncedData: false)),
+          smoothPageRoute(
+            UpdateScreen(config: config, hasUnsyncedData: false),
+            settings: const RouteSettings(name: Routes.requiredUpdate),
+          ),
         );
       }
     }
   }
 
-  Future<void> _proceedWithAuth() async {
+  Future<void> _proceedWithAuth(Future<AuthStatus> session) async {
     if (!mounted || _hasNavigated) {
       return;
     }
@@ -262,7 +263,7 @@ class _SplashScreenState extends State<SplashScreen>
       value: 0.40,
     );
 
-    final hasTokens = await _hasStoredTokens();
+    final hasTokens = await session != AuthStatus.unauthenticated;
 
     if (!mounted || _hasNavigated) {
       return;
@@ -302,98 +303,33 @@ class _SplashScreenState extends State<SplashScreen>
     _hasNavigated = true;
 
     if (hasTokens) unawaited(BootSyncService.run());
-    switch (payload) {
-      case Routes.modelManager:
-        if (hasTokens) {
-          Navigator.of(
-            context,
-          ).pushNamedAndRemoveUntil(Routes.dashboard, (route) => false);
-
-          Navigator.of(context).pushNamed(Routes.modelManager);
-        } else {
-          Navigator.of(
-            context,
-          ).pushNamedAndRemoveUntil(Routes.login, (route) => false);
-        }
-        return;
-
-      case Routes.dashboard:
-        if (hasTokens) {
-          Navigator.of(
-            context,
-          ).pushNamedAndRemoveUntil(Routes.dashboard, (route) => false);
-        } else {
-          Navigator.of(
-            context,
-          ).pushNamedAndRemoveUntil(Routes.login, (route) => false);
-        }
-        return;
-
-      case Routes.login:
-        Navigator.of(
-          context,
-        ).pushNamedAndRemoveUntil(Routes.login, (route) => false);
-        return;
-
-      case Routes.signup:
-        Navigator.of(
-          context,
-        ).pushNamedAndRemoveUntil(Routes.signup, (route) => false);
-        return;
-
-      default:
-        if (hasTokens) {
-          Navigator.of(
-            context,
-          ).pushNamedAndRemoveUntil(Routes.dashboard, (route) => false);
-        } else {
-          Navigator.of(
-            context,
-          ).pushNamedAndRemoveUntil(Routes.login, (route) => false);
-        }
-        return;
-    }
+    NavigationService.openNotification(
+      Navigator.of(context),
+      payload,
+      hasTokens: hasTokens,
+    );
   }
 
   Future<void> _handleAuthenticatedBoot() async {
     if (!mounted || _hasNavigated) return;
     _hasNavigated = true;
-    Routes.navigateToDashboard(context);
+    NavigationService.navigateToDashboard(context);
     unawaited(BootSyncService.run());
   }
 
   Future<void> _handleUnauthenticatedBoot() async {
-    try {
-      _updateProgress(
-        step: 'Offline Setup',
-        message: 'Preparing offline mode...',
-        value: 0.72,
-      );
-
-      await RemindersManager.instance.rescheduleAllCropReminders();
-
-      debugPrint('✅ Offline crop reminders restored');
-    } catch (e) {
-      debugPrint('Error restoring reminders offline: $e');
-    }
-
-    _updateProgress(
-      step: 'Login',
-      message: 'Redirecting to login...',
-      value: 0.96,
-    );
-
-    if (!mounted || _hasNavigated) {
-      return;
-    }
-
+    if (!mounted || _hasNavigated) return;
     _hasNavigated = true;
-
-    Routes.navigateToLogin(context);
+    NavigationService.navigateToLogin(context);
+    unawaited(
+      ErrorReporter.background(
+        'offline_reminders',
+        () => SessionCoordinator.instance.run(
+          RemindersManager.instance.rescheduleAllCropReminders,
+        ),
+      ),
+    );
   }
-
-  Future<bool> _hasStoredTokens() async =>
-      await AuthService().cachedStatus() != AuthStatus.unauthenticated;
 
   @override
   void dispose() {

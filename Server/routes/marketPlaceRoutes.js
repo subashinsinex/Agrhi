@@ -4,6 +4,11 @@ const marketplaceService = require("../services/marketPlaceServices");
 const jwtChecker = require("../middleware/jwtChecker");
 const logger = require("../utils/logger");
 
+router.use((req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
+
 // Get all marketplace products (farm + retail) by location
 router.get("/products", jwtChecker, (req, res, next) => {
   

@@ -19,7 +19,7 @@ class CropCareSyncService {
   final DatabaseHelper _db;
 
   // ✅ Sync lock to prevent duplicate syncs
-  bool _isSyncing = false;
+  Future<Map<String, dynamic>>? _fullSync;
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -44,47 +44,38 @@ class CropCareSyncService {
 
   // ==================== FULL SYNC ====================
 
-  Future<Map<String, dynamic>> performFullSync(String accessToken) async {
-    return SessionCoordinator.instance.run(() async {
-      // ✅ Check if already syncing
-      if (_isSyncing) {
-        debugPrint('⏭️ CropCare sync already in progress - skipping');
-        return {
-          'success': false,
-          'error': 'Sync already in progress',
-          'skipped': true,
-        };
+  Future<Map<String, dynamic>> performFullSync(String accessToken) =>
+      SessionCoordinator.instance.run(() async {
+        return _fullSync ??= _performFullSync(accessToken).whenComplete(() {
+          _fullSync = null;
+        });
+      });
+
+  Future<Map<String, dynamic>> _performFullSync(String accessToken) async {
+    try {
+      debugPrint('🔄 Starting CropCare full sync...');
+
+      final syncResult = await performTwoWaySync(accessToken);
+
+      final success = syncResult['success'];
+
+      if (success) {
+        debugPrint('✅ Crop care sync completed');
       }
 
-      _isSyncing = true; // ✅ Lock sync
-
-      try {
-        debugPrint('🔄 Starting CropCare full sync...');
-
-        final syncResult = await performTwoWaySync(accessToken);
-
-        final success = syncResult['success'];
-
-        if (success) {
-          debugPrint('✅ Crop care sync completed');
-        }
-
-        return {
-          'success': success,
-          'sync': syncResult,
-          'timestamp': DateTime.now().toIso8601String(),
-        };
-      } catch (e) {
-        debugPrint('❌ CropCare sync error: $e');
-        return {
-          'success': false,
-          'error': e.toString(),
-          'timestamp': DateTime.now().toIso8601String(),
-        };
-      } finally {
-        _isSyncing = false; // ✅ Unlock sync
-      }
-    });
+      return {
+        'success': success,
+        'sync': syncResult,
+        'timestamp': DateTime.now().toIso8601String(),
+      };
+    } catch (e) {
+      debugPrint('❌ CropCare sync error: $e');
+      return {
+        'success': false,
+        'error': e.toString(),
+        'timestamp': DateTime.now().toIso8601String(),
+      };
+    }
   }
 
   // ==================== TWO-WAY SYNC ====================
@@ -334,9 +325,12 @@ class CropCareSyncService {
             final farmId = farm['farmid'] as String;
             final farmWithRelations = await _db.getFarmWithRelations(farmId);
 
-            if (farmWithRelations == null) continue;
+            if (farmWithRelations == null ||
+                farmWithRelations['isdeleted'] == 1) {
+              continue;
+            }
 
-            final wasUploaded = farm['isuploaded'] == 1;
+            final wasUploaded = farmWithRelations['isuploaded'] == 1;
 
             Map<String, dynamic> payload;
             ApiResponse response;
@@ -382,37 +376,9 @@ class CropCareSyncService {
             );
 
             if (response.isSuccess) {
-              await _db.markFarmAsUploaded(farmId);
-              uploadedCount++;
-              uploadedIds.add(farmId);
-              debugPrint(
-                '✅ Farm ${wasUploaded ? "updated" : "added"}: $farmId',
-              );
-            } else if (response.statusCode == 500 ||
-                response.statusCode == 409) {
-              try {
-                final errorData = response.data;
-                if (errorData is Map) {
-                  final errorCode = errorData['error']?['code'];
-                  final errorDetail =
-                      errorData['error']?['detail']?.toString() ?? '';
-
-                  if (errorCode == '23505' ||
-                      errorDetail.contains('already exists')) {
-                    debugPrint(
-                      'ℹ️ Farm already exists, marking as uploaded: $farmId',
-                    );
-                    await _db.markFarmAsUploaded(farmId);
-                    uploadedCount++;
-                    uploadedIds.add(farmId);
-                  } else {
-                    debugPrint(
-                      '❌ Upload failed for $farmId: ${response.error}',
-                    );
-                  }
-                }
-              } catch (e) {
-                debugPrint('❌ Upload failed for $farmId: ${response.error}');
+              if (await _db.acknowledgeFarmUpload(farmWithRelations)) {
+                uploadedCount++;
+                uploadedIds.add(farmId);
               }
             } else {
               debugPrint('❌ Upload failed for $farmId: ${response.error}');
@@ -508,37 +474,9 @@ class CropCareSyncService {
             );
 
             if (response.isSuccess) {
-              await _db.markCropAsUploaded(cropId);
-              uploadedCount++;
-              uploadedIds.add(cropId);
-              debugPrint(
-                '✅ Crop ${wasUploaded ? "updated" : "added"}: $cropId',
-              );
-            } else if (response.statusCode == 500 ||
-                response.statusCode == 409) {
-              try {
-                final errorData = response.data;
-                if (errorData is Map) {
-                  final errorCode = errorData['error']?['code'];
-                  final errorDetail =
-                      errorData['error']?['detail']?.toString() ?? '';
-
-                  if (errorCode == '23505' ||
-                      errorDetail.contains('already exists')) {
-                    debugPrint(
-                      'ℹ️ Crop already exists, marking as uploaded: $cropId',
-                    );
-                    await _db.markCropAsUploaded(cropId);
-                    uploadedCount++;
-                    uploadedIds.add(cropId);
-                  } else {
-                    debugPrint(
-                      '❌ Upload failed for $cropId: ${response.error}',
-                    );
-                  }
-                }
-              } catch (e) {
-                debugPrint('❌ Upload failed for $cropId: ${response.error}');
+              if (await _db.acknowledgeCropUpload(crop)) {
+                uploadedCount++;
+                uploadedIds.add(cropId);
               }
             } else {
               debugPrint('❌ Upload failed for $cropId: ${response.error}');
@@ -613,8 +551,7 @@ class CropCareSyncService {
               '📡 Reactivation response for $cropId: ${response.statusCode}',
             );
 
-            if (response.isSuccess) {
-              await _db.markCropAsUploaded(cropId);
+            if (response.isSuccess && await _db.acknowledgeCropUpload(crop)) {
               uploaded++;
               debugPrint('✅ Reactivated crop synced: $cropId');
             } else {

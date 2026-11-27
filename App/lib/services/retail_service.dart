@@ -1,10 +1,10 @@
+import 'package:agrhi/core/errors/app_failure.dart';
 // lib/services/retail_service.dart
 
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:agrhi/services/api_service.dart';
 
@@ -27,7 +27,7 @@ class RetailService {
       final profile = jsonDecode(profileJson) as Map<String, dynamic>;
       return profile['user_id'];
     } catch (e) {
-      debugPrint('❌ Error getting user ID: $e');
+      debugPrint('❌ Error getting user ID (${e.runtimeType})');
       return null;
     }
   }
@@ -62,7 +62,7 @@ class RetailService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error creating shop: $e');
+      debugPrint('❌ Error creating shop (${e.runtimeType})');
       rethrow;
     }
   }
@@ -72,127 +72,45 @@ class RetailService {
     String retailerId,
     File imageFile,
   ) async {
-    try {
-      debugPrint('📤 Starting shop image upload...');
-      debugPrint('🆔 Retailer ID: $retailerId');
-      debugPrint('📷 Image path: ${imageFile.path}');
-      debugPrint('📊 File size: ${await imageFile.length()} bytes');
-
-      // ✅ Check if file exists
-      if (!await imageFile.exists()) {
-        throw Exception('Image file does not exist');
-      }
-
-      final token = await _storage.read(key: 'access_token');
-      final uri = Uri.parse('${ApiService.baseUrl}/shop-images/upload');
-
-      debugPrint('🌐 Upload URL: $uri');
-
-      var request = http.MultipartRequest('POST', uri);
-
-      // ✅ Add authorization header
-      if (token != null) {
-        request.headers['Authorization'] = 'Bearer $token';
-        debugPrint('🔐 Authorization header added');
-      }
-
-      // ✅ Add retailer_id field
-      request.fields['retailer_id'] = retailerId;
-
-      // ✅ Add image file with proper content type
-      final multipartFile = await http.MultipartFile.fromPath(
-        'image',
-        imageFile.path,
-        contentType: MediaType('image', 'jpeg'),
-        filename:
-            'shop_${retailerId}_${DateTime.now().millisecondsSinceEpoch}.jpg',
-      );
-
-      request.files.add(multipartFile);
-      debugPrint('📎 Multipart file added: ${multipartFile.filename}');
-
-      // ✅ Send request with timeout
-      debugPrint('⏳ Sending upload request...');
-      final streamedResponse = await request.send().timeout(
-        _uploadTimeout,
-        onTimeout: () {
-          debugPrint(
-            '⏰ Upload request timed out after ${_uploadTimeout.inSeconds}s',
-          );
-          throw Exception('Image upload timed out. Please try again.');
-        },
-      );
-
-      final response = await http.Response.fromStream(
-        streamedResponse,
-      ).timeout(const Duration(seconds: 30));
-
-      debugPrint('📥 Upload response status: ${response.statusCode}');
-      debugPrint('📥 Upload response body: ${response.body}');
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        debugPrint('✅ Shop image uploaded successfully');
-
-        try {
-          final responseData =
-              jsonDecode(response.body) as Map<String, dynamic>;
-          return responseData;
-        } catch (e) {
-          // If response is not JSON, return success message
-          return {'success': true, 'message': 'Image uploaded successfully'};
-        }
-      } else {
-        final errorMsg =
-            'Failed to upload shop image: ${response.statusCode} - ${response.body}';
-        debugPrint('❌ $errorMsg');
-        throw Exception(errorMsg);
-      }
-    } on SocketException catch (e) {
-      debugPrint('❌ Network error uploading shop image: $e');
-      throw Exception('Network error. Please check your connection.');
-    } on http.ClientException catch (e) {
-      debugPrint('❌ HTTP client error uploading shop image: $e');
-      throw Exception('Connection failed. Please try again.');
-    } catch (e) {
-      debugPrint('❌ Error uploading shop image: $e');
-      rethrow;
-    }
+    final response = await _apiService.uploadFile(
+      endpoint: '/shop-images/upload',
+      file: imageFile,
+      fieldName: 'image',
+      additionalFields: {'retailer_id': retailerId},
+      contentType: MediaType('image', 'jpeg'),
+      filename:
+          'shop_${retailerId}_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      timeout: _uploadTimeout,
+    );
+    if (!response.isSuccess) throw Exception(response.error);
+    final data = response.data;
+    return data is Map<String, dynamic>
+        ? data
+        : {'success': true, 'message': 'Image uploaded successfully'};
   }
 
   // ✅ Get All Shops for Current User
   static Future<List<Map<String, dynamic>>> getAllShops() async {
-    try {
-      final userId = await _getCurrentUserId();
-      if (userId == null) {
-        throw Exception('User ID not found in profile');
-      }
-
-      debugPrint('🔍 Fetching all shops for user_id: $userId');
-
-      final response = await _apiService.get(
-        'retail/getretailers/$userId',
-        requiresAuth: true,
+    final userId = await _getCurrentUserId();
+    if (userId == null) {
+      throw const AppFailure(
+        'Profile unavailable',
+        'Sign in again to load your shops.',
       );
-
-      if (response.isSuccess) {
-        final data = response.data;
-        if (data is List) {
-          debugPrint('✅ Found ${data.length} shops');
-          return data.cast<Map<String, dynamic>>();
-        }
-        debugPrint('⚠️ Unexpected response format');
-        return [];
-      } else if (response.isOffline) {
-        debugPrint('⚠️ Offline - Cannot fetch shops');
-        return [];
-      } else {
-        debugPrint('❌ Failed to fetch shops: ${response.error}');
-        return [];
-      }
-    } catch (e) {
-      debugPrint('❌ Error getting shops: $e');
-      return [];
     }
+    final response = await _apiService.get(
+      'retail/getretailers/$userId',
+      requiresAuth: true,
+    );
+    if (response.isOffline) throw AppFailure.offline;
+    final shops = response.data;
+    if (!response.isSuccess || shops is! List) {
+      throw const AppFailure(
+        'Shops unavailable',
+        'Could not load shops. Please try again.',
+      );
+    }
+    return List<Map<String, dynamic>>.from(shops);
   }
 
   // ✅ Get Single Shop by ID
@@ -220,7 +138,7 @@ class RetailService {
         return null;
       }
     } catch (e) {
-      debugPrint('❌ Error fetching shop: $e');
+      debugPrint('❌ Error fetching shop (${e.runtimeType})');
       return null;
     }
   }
@@ -248,7 +166,7 @@ class RetailService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error updating shop: $e');
+      debugPrint('❌ Error updating shop (${e.runtimeType})');
       rethrow;
     }
   }
@@ -278,7 +196,7 @@ class RetailService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error creating product: $e');
+      debugPrint('❌ Error creating product (${e.runtimeType})');
       rethrow;
     }
   }
@@ -288,124 +206,40 @@ class RetailService {
     String productId,
     File imageFile,
   ) async {
-    try {
-      debugPrint('📤 Starting product image upload...');
-      debugPrint('🆔 Product ID: $productId');
-      debugPrint('📷 Image path: ${imageFile.path}');
-      debugPrint('📊 File size: ${await imageFile.length()} bytes');
-
-      // ✅ Check if file exists
-      if (!await imageFile.exists()) {
-        throw Exception('Image file does not exist');
-      }
-
-      final token = await _storage.read(key: 'access_token');
-      final uri = Uri.parse('${ApiService.baseUrl}/product-images/upload');
-
-      debugPrint('🌐 Upload URL: $uri');
-
-      var request = http.MultipartRequest('POST', uri);
-
-      // ✅ Add authorization header
-      if (token != null) {
-        request.headers['Authorization'] = 'Bearer $token';
-        debugPrint('🔐 Authorization header added');
-      }
-
-      // ✅ Add product_id field
-      request.fields['product_id'] = productId;
-
-      // ✅ Add image file with proper content type
-      final multipartFile = await http.MultipartFile.fromPath(
-        'image',
-        imageFile.path,
-        contentType: MediaType('image', 'jpeg'),
-        filename:
-            'product_${productId}_${DateTime.now().millisecondsSinceEpoch}.jpg',
-      );
-
-      request.files.add(multipartFile);
-      debugPrint('📎 Multipart file added: ${multipartFile.filename}');
-
-      // ✅ Send request with timeout
-      debugPrint('⏳ Sending upload request...');
-      final streamedResponse = await request.send().timeout(
-        _uploadTimeout,
-        onTimeout: () {
-          debugPrint(
-            '⏰ Upload request timed out after ${_uploadTimeout.inSeconds}s',
-          );
-          throw Exception('Image upload timed out. Please try again.');
-        },
-      );
-
-      final response = await http.Response.fromStream(
-        streamedResponse,
-      ).timeout(const Duration(seconds: 30));
-
-      debugPrint('📥 Upload response status: ${response.statusCode}');
-      debugPrint('📥 Upload response body: ${response.body}');
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        debugPrint('✅ Product image uploaded successfully');
-
-        try {
-          final responseData =
-              jsonDecode(response.body) as Map<String, dynamic>;
-          return responseData;
-        } catch (e) {
-          // If response is not JSON, return success message
-          return {'success': true, 'message': 'Image uploaded successfully'};
-        }
-      } else {
-        final errorMsg =
-            'Failed to upload product image: ${response.statusCode} - ${response.body}';
-        debugPrint('❌ $errorMsg');
-        throw Exception(errorMsg);
-      }
-    } on SocketException catch (e) {
-      debugPrint('❌ Network error uploading product image: $e');
-      throw Exception('Network error. Please check your connection.');
-    } on http.ClientException catch (e) {
-      debugPrint('❌ HTTP client error uploading product image: $e');
-      throw Exception('Connection failed. Please try again.');
-    } catch (e) {
-      debugPrint('❌ Error uploading product image: $e');
-      rethrow;
-    }
+    final response = await _apiService.uploadFile(
+      endpoint: '/product-images/upload',
+      file: imageFile,
+      fieldName: 'image',
+      additionalFields: {'product_id': productId},
+      contentType: MediaType('image', 'jpeg'),
+      filename:
+          'product_${productId}_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      timeout: _uploadTimeout,
+    );
+    if (!response.isSuccess) throw Exception(response.error);
+    final data = response.data;
+    return data is Map<String, dynamic>
+        ? data
+        : {'success': true, 'message': 'Image uploaded successfully'};
   }
 
   // ✅ Get Products by Shop
   static Future<List<Map<String, dynamic>>> getProductsByRetailer(
     String retailerId,
   ) async {
-    try {
-      debugPrint('🔍 Fetching products for retailer: $retailerId');
-
-      final response = await _apiService.get(
-        'retail/getproducts/retailer/$retailerId',
-        requiresAuth: true,
+    final response = await _apiService.get(
+      'retail/getproducts/retailer/$retailerId',
+      requiresAuth: true,
+    );
+    if (response.isOffline) throw AppFailure.offline;
+    final products = response.data;
+    if (!response.isSuccess || products is! List) {
+      throw const AppFailure(
+        'Products unavailable',
+        'Could not load products. Please try again.',
       );
-
-      if (response.isSuccess) {
-        final data = response.data;
-        if (data is List) {
-          debugPrint('✅ Fetched ${data.length} products');
-          return data.cast<Map<String, dynamic>>();
-        }
-        debugPrint('⚠️ Unexpected response format');
-        return [];
-      } else if (response.isOffline) {
-        debugPrint('⚠️ Offline - Cannot fetch products');
-        return [];
-      } else {
-        debugPrint('❌ Failed to fetch products: ${response.error}');
-        return [];
-      }
-    } catch (e) {
-      debugPrint('❌ Error fetching products: $e');
-      return [];
     }
+    return List<Map<String, dynamic>>.from(products);
   }
 
   // ✅ Update Product
@@ -431,7 +265,7 @@ class RetailService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error updating product: $e');
+      debugPrint('❌ Error updating product (${e.runtimeType})');
       rethrow;
     }
   }
@@ -461,7 +295,7 @@ class RetailService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error toggling product status: $e');
+      debugPrint('❌ Error toggling product status (${e.runtimeType})');
       rethrow;
     }
   }

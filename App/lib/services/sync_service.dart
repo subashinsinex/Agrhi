@@ -1,14 +1,15 @@
+import 'package:agrhi/services/catalog_sync_service.dart';
+import 'package:agrhi/core/errors/app_failure.dart';
+import 'package:agrhi/services/media_download_service.dart';
+import 'package:agrhi/services/profile_sync_service.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 // lib/services/sync_service.dart
 
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:agrhi/data/database/database_helper.dart';
-import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/services/api_service.dart';
 
 /// Service for two-way sync of disease analysis, images, and profile
@@ -17,12 +18,10 @@ class SyncService {
   SyncService._init();
 
   final DatabaseHelper _db = DatabaseHelper.instance;
-  static const String baseUrl = AppConstants.baseUrl;
 
   // ✅ Sync locks to prevent duplicate operations
   bool _isSyncing = false;
-  bool _isUploadingProfilePicture = false; // ✅ NEW: Profile picture upload lock
-  final Set<String> _imagesDownloading = <String>{};
+  final _imagesDownloading = <String, Future<String?>>{};
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -35,7 +34,10 @@ class SyncService {
   // ================= FULL SYNC =================
 
   /// Perform full sync: catalogs + analyses + images + profile
-  Future<Map<String, dynamic>> performFullSync(String accessToken) async {
+  Future<Map<String, dynamic>> performFullSync(
+    String accessToken, {
+    bool refreshProfile = true,
+  }) async {
     return SessionCoordinator.instance.run(() async {
       // ✅ Check if already syncing
       if (_isSyncing) {
@@ -53,16 +55,20 @@ class SyncService {
         debugPrint('🔄 Starting full sync...');
 
         // Step 1: Sync catalogs (diseases, remedies, plants, etc.)
-        final catalogResult = await _db.smartSyncCatalogs(accessToken);
+        final catalogResult = await CatalogSyncService.instance
+            .smartSyncCatalogs(accessToken);
 
         // Step 2: Two-way sync for analyses and images
         final twoWayResult = await performTwoWaySync(accessToken);
 
         // Step 3: Sync profile based on updated_at
-        await _syncProfileIfNeeded();
+        if (refreshProfile) {
+          await ProfileSyncService.instance.refreshStoredProfile();
+        }
 
         // Step 4: Sync pending profile updates (data + picture)
-        final profileSyncResult = await syncAllProfileUpdates(accessToken);
+        final profileSyncResult = await ProfileSyncService.instance
+            .syncPendingUpdates();
 
         final success =
             catalogResult['success'] == true &&
@@ -81,277 +87,12 @@ class SyncService {
           'timestamp': DateTime.now().toIso8601String(),
         };
       } catch (e) {
-        debugPrint('❌ Full sync error: $e');
-        return {'success': false, 'error': e.toString()};
+        debugPrint('❌ Full sync error (${e.runtimeType})');
+        return {'success': false, 'error': AppFailure.from(e).message};
       } finally {
         _isSyncing = false; // ✅ Unlock sync
       }
     });
-  }
-
-  // ================= PROFILE SYNC =================
-
-  /// Get count of pending profile updates (for UI display)
-  Future<int> getPendingProfileUpdatesCount() async {
-    return SessionCoordinator.instance.run(() async {
-      try {
-        int count = 0;
-
-        // Check for pending profile data updates
-        final hasProfileDataPending = await _storage.read(
-          key: 'profile_data_pending',
-        );
-        if (hasProfileDataPending == 'true') {
-          count++;
-        }
-
-        // Check for pending profile picture upload
-        final hasPicturePending = await _storage.read(
-          key: 'profile_picture_pending_upload',
-        );
-        if (hasPicturePending == 'true') {
-          count++;
-        }
-
-        return count;
-      } catch (e) {
-        debugPrint('❌ Error getting pending profile updates count: $e');
-        return 0;
-      }
-    });
-  }
-
-  /// Sync all profile updates (data + picture)
-  Future<Map<String, dynamic>> syncAllProfileUpdates(String accessToken) async {
-    return SessionCoordinator.instance.run(() async {
-      try {
-        debugPrint('🔄 Starting profile sync...');
-
-        int processed = 0;
-        final errors = <String>[];
-
-        // 1️⃣ Sync profile data updates
-        final dataResult = await _syncProfileData(accessToken);
-        if (dataResult['success']) {
-          processed++;
-        } else if (dataResult['skipped'] != true) {
-          errors.add('profile_data: ${dataResult['error']}');
-        }
-
-        // 2️⃣ Sync profile picture upload
-        final pictureResult = await _syncProfilePicture(accessToken);
-        if (pictureResult['success']) {
-          processed++;
-        } else if (pictureResult['skipped'] != true) {
-          errors.add('profile_picture: ${pictureResult['error']}');
-        }
-
-        return {
-          'success': errors.isEmpty,
-          'processed': processed,
-          'errors': errors,
-          'timestamp': DateTime.now().toIso8601String(),
-        };
-      } catch (e) {
-        debugPrint('❌ Profile sync error: $e');
-        return {'success': false, 'processed': 0, 'error': e.toString()};
-      }
-    });
-  }
-
-  /// Sync profile data (name, email, address, etc.)
-  Future<Map<String, dynamic>> _syncProfileData(String accessToken) async {
-    try {
-      // Check if there are pending profile data updates
-      final hasPending = await _storage.read(key: 'profile_data_pending');
-      if (hasPending != 'true') {
-        debugPrint('ℹ️ No pending profile data updates');
-        return {'success': true, 'skipped': true};
-      }
-
-      // Get pending updates
-      final updatesJson = await _storage.read(key: 'profile_pending_updates');
-      if (updatesJson == null || updatesJson.isEmpty) {
-        debugPrint('⚠️ No profile updates found');
-        return {'success': false, 'error': 'No updates found'};
-      }
-
-      final updates = jsonDecode(updatesJson) as Map<String, dynamic>;
-      final userId = await _storage.read(key: 'user_id');
-
-      if (userId == null) {
-        return {'success': false, 'error': 'User ID not found'};
-      }
-
-      // Send updates to server
-      final response = await ApiService.instance.put(
-        '/profile/updateUser/$userId',
-        body: updates,
-        requiresAuth: true,
-        timeout: const Duration(seconds: 30),
-      );
-
-      if (response.isSuccess || response.statusCode == 200) {
-        // Clear pending flags
-        await _storage.delete(key: 'profile_data_pending');
-        await _storage.delete(key: 'profile_pending_updates');
-
-        debugPrint('✅ Profile data synced successfully');
-        return {'success': true};
-      } else if (response.isOffline) {
-        debugPrint('⚠️ Profile data sync skipped - offline');
-        return {'success': false, 'error': 'offline', 'skipped': true};
-      } else {
-        debugPrint('❌ Profile data sync failed: ${response.error}');
-        return {'success': false, 'error': response.error};
-      }
-    } catch (e) {
-      debugPrint('❌ Profile data sync error: $e');
-      return {'success': false, 'error': e.toString()};
-    }
-  }
-
-  /// ✅ FIXED: Sync profile picture upload with lock to prevent duplicates
-  Future<Map<String, dynamic>> _syncProfilePicture(String accessToken) async {
-    // ✅ Check if already uploading
-    if (_isUploadingProfilePicture) {
-      debugPrint('⏭️ Profile picture upload already in progress - skipping');
-      return {
-        'success': false,
-        'error': 'Upload already in progress',
-        'skipped': true,
-      };
-    }
-
-    _isUploadingProfilePicture = true; // ✅ Lock upload
-
-    try {
-      // Check if there's a pending profile picture upload
-      final hasPending = await _storage.read(
-        key: 'profile_picture_pending_upload',
-      );
-
-      if (hasPending != 'true') {
-        debugPrint('ℹ️ No pending profile picture upload');
-        return {'success': true, 'skipped': true};
-      }
-
-      final imageLocalPath = await _storage.read(
-        key: 'profile_image_local_path',
-      );
-
-      if (imageLocalPath == null || imageLocalPath.isEmpty) {
-        debugPrint('⚠️ No profile picture path found');
-        await _storage.delete(key: 'profile_picture_pending_upload');
-        return {'success': false, 'error': 'No image path', 'skipped': true};
-      }
-
-      final file = File(imageLocalPath);
-      if (!await file.exists()) {
-        debugPrint('⚠️ Profile picture file not found: $imageLocalPath');
-        await _storage.delete(key: 'profile_picture_pending_upload');
-        await _storage.delete(key: 'profile_image_local_path');
-        return {'success': false, 'error': 'File not found', 'skipped': true};
-      }
-
-      debugPrint('📤 Uploading profile picture from $imageLocalPath');
-
-      // ✅ Upload using ApiService (no additionalFields - user_id from JWT)
-      final response = await ApiService.instance.uploadFile(
-        endpoint: '/profile/upload-photo',
-        file: file,
-        fieldName: 'image',
-      );
-
-      if (response.isSuccess) {
-        final data = response.data as Map<String, dynamic>;
-        final picUrl = data['pic_url'] as String?;
-
-        if (picUrl != null) {
-          // Update local profile data
-          final profileJson = await _storage.read(key: 'user_profile');
-          if (profileJson != null) {
-            final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-            profileData['pic_url'] = picUrl;
-            await _storage.write(
-              key: 'user_profile',
-              value: jsonEncode(profileData),
-            );
-          }
-
-          // ✅ Clear pending upload flags IMMEDIATELY after success
-          await _storage.delete(key: 'profile_picture_pending_upload');
-
-          debugPrint('✅ Profile picture uploaded successfully: $picUrl');
-          return {'success': true, 'pic_url': picUrl};
-        }
-      }
-
-      debugPrint('❌ Profile picture upload failed: ${response.error}');
-      return {'success': false, 'error': response.error};
-    } catch (e) {
-      debugPrint('❌ Error uploading profile picture: $e');
-      return {'success': false, 'error': e.toString()};
-    } finally {
-      _isUploadingProfilePicture = false; // ✅ Unlock upload
-    }
-  }
-
-  /// Sync profile if server updated_at is newer than local
-  Future<void> _syncProfileIfNeeded() async {
-    try {
-      if (await _storage.read(key: 'profile_data_pending') == 'true') return;
-      // 1. Read local profile and updated_at
-      final profileJson = await _storage.read(key: 'user_profile');
-      String? localUpdatedAt;
-
-      if (profileJson != null && profileJson.isNotEmpty) {
-        final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-        localUpdatedAt = profileData['updated_at']?.toString();
-      }
-
-      // 2. Get user id
-      final userId = await _storage.read(key: 'user_id');
-      if (userId == null) {
-        debugPrint('⚠️ Profile sync skipped: user_id missing');
-        return;
-      }
-
-      // 3. Call profile details endpoint
-      final response = await ApiService.instance.get(
-        '/profile/getUserDetails/$userId',
-        requiresAuth: true,
-        timeout: const Duration(seconds: 30),
-      );
-
-      debugPrint('📡 Profile sync response: ${response.statusCode}');
-
-      if (!(response.isSuccess || response.statusCode == 200)) {
-        debugPrint('⚠️ Profile sync failed: ${response.error}');
-        return;
-      }
-
-      final data = response.data as Map<String, dynamic>;
-      final serverUpdatedAt = data['updated_at']?.toString();
-
-      if (serverUpdatedAt == null) {
-        debugPrint('⚠️ Profile sync: server updated_at missing');
-        return;
-      }
-
-      // 4. Compare timestamps
-      if (localUpdatedAt == null ||
-          DateTime.parse(
-            serverUpdatedAt,
-          ).isAfter(DateTime.parse(localUpdatedAt))) {
-        await _storage.write(key: 'user_profile', value: jsonEncode(data));
-        debugPrint('✅ Profile synced from server (updated_at newer)');
-      } else {
-        debugPrint('ℹ️ Profile up to date, no sync needed');
-      }
-    } catch (e) {
-      debugPrint('⚠️ Profile sync error: $e');
-    }
   }
 
   // ================= TWO-WAY SYNC FOR DISEASE ANALYSIS =================
@@ -369,7 +110,7 @@ class SyncService {
         final downloadResult = await downloadServerAnalyses(accessToken);
 
         // Step 3: Upload local images that haven't been uploaded
-        final imageUploadResult = await syncImages(accessToken);
+        final imageUploadResult = await syncImages();
 
         final allSuccess =
             uploadResult['success'] &&
@@ -384,8 +125,8 @@ class SyncService {
           'timestamp': DateTime.now().toIso8601String(),
         };
       } catch (e) {
-        debugPrint('❌ Two-way sync error: $e');
-        return {'success': false, 'error': e.toString()};
+        debugPrint('❌ Two-way sync error (${e.runtimeType})');
+        return {'success': false, 'error': AppFailure.from(e).message};
       }
     });
   }
@@ -460,8 +201,12 @@ class SyncService {
           'uploaded': 0,
         };
       } catch (e) {
-        debugPrint('❌ Upload error: $e');
-        return {'success': false, 'error': e.toString(), 'uploaded': 0};
+        debugPrint('❌ Upload error (${e.runtimeType})');
+        return {
+          'success': false,
+          'error': AppFailure.from(e).message,
+          'uploaded': 0,
+        };
       }
     });
   }
@@ -524,10 +269,10 @@ class SyncService {
           'deleted': 0,
         };
       } catch (e) {
-        debugPrint('❌ Download error: $e');
+        debugPrint('❌ Download error (${e.runtimeType})');
         return {
           'success': false,
-          'error': e.toString(),
+          'error': AppFailure.from(e).message,
           'downloaded': 0,
           'deleted': 0,
         };
@@ -651,24 +396,10 @@ class SyncService {
   // ================= IMAGE UPLOAD (LOCAL TO SERVER) =================
 
   /// Sync images: upload local images to server
-  Future<Map<String, dynamic>> syncImages(String accessToken) async {
+  Future<Map<String, dynamic>> syncImages() async {
     return SessionCoordinator.instance.run(() async {
       try {
-        final db = await _db.database;
-
-        // Find all images that need uploading
-        final pendingImages = await db.query(
-          'images',
-          where: """
-          local_path IS NOT NULL 
-          AND local_path != '' 
-          AND (
-            is_uploaded = 0 
-            OR server_image_url IS NULL 
-            OR server_image_url = '/uploads/images/pending'
-          )
-        """,
-        );
+        final pendingImages = await _db.getPendingAnalysisImages();
 
         debugPrint('📤 Syncing ${pendingImages.length} images...');
 
@@ -679,29 +410,30 @@ class SyncService {
           final imageId = image['image_id'] as String;
 
           if (File(localPath).existsSync()) {
-            debugPrint('📤 Uploading image: $imageId from $localPath');
-            final result = await _uploadImage(imageId, localPath, accessToken);
+            debugPrint('Uploading a queued diagnosis image');
+            final result = await _uploadImage(imageId, localPath);
             if (result['success']) {
               uploaded++;
-              debugPrint('✅ Image uploaded: $imageId');
             } else {
-              debugPrint(
-                '❌ Failed to upload image $imageId: ${result['error']}',
-              );
+              debugPrint('Queued diagnosis image upload failed');
             }
           } else {
-            debugPrint('⚠️ Image file not found: $localPath');
+            debugPrint('Queued diagnosis image file is missing');
           }
         }
 
         return {
-          'success': true,
+          'success': uploaded == pendingImages.length,
           'uploaded': uploaded,
           'total': pendingImages.length,
         };
       } catch (e) {
-        debugPrint('❌ Image sync error: $e');
-        return {'success': false, 'error': e.toString(), 'uploaded': 0};
+        debugPrint('❌ Image sync error (${e.runtimeType})');
+        return {
+          'success': false,
+          'error': AppFailure.from(e).message,
+          'uploaded': 0,
+        };
       }
     });
   }
@@ -710,30 +442,22 @@ class SyncService {
   Future<Map<String, dynamic>> _uploadImage(
     String imageId,
     String localPath,
-    String accessToken,
   ) async {
     try {
-      final request = http.MultipartRequest(
-        'POST',
-        Uri.parse('$baseUrl/sync/images/upload'),
+      final response = await ApiService.instance.uploadFile(
+        endpoint: '/sync/images/upload',
+        file: File(localPath),
+        fieldName: 'image',
+        additionalFields: {'image_id': imageId},
+        timeout: const Duration(seconds: 30),
+        retryTerms: false,
       );
-
-      request.headers['Authorization'] = 'Bearer $accessToken';
-      request.fields['image_id'] = imageId;
-      request.files.add(await http.MultipartFile.fromPath('image', localPath));
-
-      final streamedResponse = await request.send().timeout(
-        const Duration(seconds: 30),
-      );
-      final response = await http.Response.fromStream(
-        streamedResponse,
-      ).timeout(const Duration(seconds: 30));
-
-      debugPrint('📡 Image upload response: ${response.statusCode}');
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        final data = jsonDecode(response.body);
+      final data = response.data;
+      if (response.isSuccess && data is Map) {
         final serverUrl = data['server_image_url'] ?? data['url'];
+        if (serverUrl is! String || serverUrl.isEmpty) {
+          return {'success': false, 'message': 'Missing image location'};
+        }
 
         // Update local database with server URL
         final db = await _db.database;
@@ -744,18 +468,14 @@ class SyncService {
           whereArgs: [imageId],
         );
 
-        debugPrint(
-          '✅ Image uploaded and metadata updated: $imageId -> $serverUrl',
-        );
         return {'success': true, 'server_url': serverUrl};
       }
 
       debugPrint('❌ Image upload failed: ${response.statusCode}');
-      debugPrint('Response body: ${response.body}');
       return {'success': false, 'message': 'HTTP ${response.statusCode}'};
     } catch (e) {
-      debugPrint('❌ Image upload error: $e');
-      return {'success': false, 'error': e.toString()};
+      debugPrint('❌ Image upload error (${e.runtimeType})');
+      return {'success': false, 'error': AppFailure.from(e).message};
     }
   }
 
@@ -800,7 +520,9 @@ class SyncService {
               debugPrint('✅ Image downloaded: $imageId -> $localPath');
             }
           } catch (e) {
-            debugPrint('❌ Failed to download image $imageId: $e');
+            debugPrint(
+              '❌ Failed to download image $imageId (${e.runtimeType})',
+            );
             errors.add(imageId);
           }
         }
@@ -812,8 +534,12 @@ class SyncService {
           'errors': errors,
         };
       } catch (e) {
-        debugPrint('❌ Image download error: $e');
-        return {'success': false, 'error': e.toString(), 'downloaded': 0};
+        debugPrint('❌ Image download error (${e.runtimeType})');
+        return {
+          'success': false,
+          'error': AppFailure.from(e).message,
+          'downloaded': 0,
+        };
       }
     });
   }
@@ -829,18 +555,10 @@ class SyncService {
         return null;
       }
 
-      if (_imagesDownloading.contains(imageId)) {
-        debugPrint('⏭️ Image already downloading: $imageId');
-        return null;
-      }
-
-      _imagesDownloading.add(imageId);
-
-      try {
-        return await _downloadImage(imageId, serverUrl, accessToken);
-      } finally {
-        _imagesDownloading.remove(imageId);
-      }
+      return _imagesDownloading[imageId] ??=
+          _downloadImage(imageId, serverUrl, accessToken).whenComplete(() {
+            _imagesDownloading.remove(imageId);
+          });
     });
   }
 
@@ -851,23 +569,7 @@ class SyncService {
     String accessToken,
   ) async {
     try {
-      // Construct full URL
-      String fullUrl;
-      if (serverUrl.startsWith('http')) {
-        fullUrl = serverUrl;
-      } else {
-        final imageBaseUrl = baseUrl.replaceAll('/api', '');
-        fullUrl = '$imageBaseUrl$serverUrl';
-      }
-
-      debugPrint('📥 Downloading image from: $fullUrl');
-
-      final response = await http
-          .get(
-            Uri.parse(fullUrl),
-            headers: {'Authorization': 'Bearer $accessToken'},
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await MediaDownloadService.get(serverUrl, accessToken);
 
       if (response.statusCode != 200) {
         debugPrint('❌ Download failed: ${response.statusCode}');
@@ -904,7 +606,7 @@ class SyncService {
 
       return localPath;
     } catch (e) {
-      debugPrint('❌ Image download error: $e');
+      debugPrint('❌ Image download error (${e.runtimeType})');
       return null;
     }
   }
@@ -918,7 +620,7 @@ class SyncService {
       debugPrint('📅 Last sync timestamp from storage: $timestamp');
       return timestamp;
     } catch (e) {
-      debugPrint('⚠️ Error reading last sync timestamp: $e');
+      debugPrint('⚠️ Error reading last sync timestamp (${e.runtimeType})');
       return null;
     }
   }
@@ -931,7 +633,7 @@ class SyncService {
       await _storage.write(key: 'disease_analysis_last_sync', value: timestamp);
       debugPrint('✅ Saved last sync timestamp to storage: $timestamp');
     } catch (e) {
-      debugPrint('⚠️ Error saving last sync timestamp: $e');
+      debugPrint('⚠️ Error saving last sync timestamp (${e.runtimeType})');
     }
   }
 

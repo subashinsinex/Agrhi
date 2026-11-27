@@ -1,5 +1,4 @@
-import 'dart:async';
-
+import 'package:agrhi/services/catalog_sync_service.dart';
 import 'package:agrhi/core/utils/decimal_input.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:agrhi/core/utils/storage_helper.dart';
@@ -37,6 +36,7 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
 
   bool _isLoading = false;
   bool _isEditing = false;
+  String? _catalogLoadError;
 
   @override
   void initState() {
@@ -71,15 +71,16 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
   }
 
   Future<void> _loadReferenceData() async {
-    setState(() => _isLoading = true);
-
-    var shouldRetry = false;
+    setState(() {
+      _isLoading = true;
+      _catalogLoadError = null;
+    });
 
     try {
       final db = DatabaseHelper.instance;
 
       final accessToken = await _storage.getAccessToken();
-      await db.ensureFarmCatalogsLoaded(accessToken);
+      await CatalogSyncService.instance.ensureFarmCatalogsLoaded(accessToken);
 
       // Read again after sync.
       final updatedSoilTypes = await db.getAllSoilTypes();
@@ -99,20 +100,19 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
       }
     } catch (e) {
       debugPrint('❌ Error loading farm catalogs: $e');
-      shouldRetry = true;
-    } finally {
-      if (mounted && !shouldRetry) {
-        setState(() => _isLoading = false);
+      if (mounted) {
+        setState(() {
+          _catalogLoadError =
+              'Could not load farm options. Check your connection and retry.';
+        });
       }
-    }
-
-    if (shouldRetry && mounted) {
-      await Future<void>.delayed(const Duration(seconds: 3));
-      if (mounted) unawaited(_loadReferenceData());
+    } finally {
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   Future<void> _saveFarm() async {
+    if (!mounted || _isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
@@ -157,6 +157,7 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
   }
 
   Future<void> _deleteFarm() async {
+    if (!mounted || _isLoading) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -182,7 +183,7 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
       ),
     );
 
-    if (confirmed != true) return;
+    if (!mounted || _isLoading || confirmed != true) return;
 
     setState(() => _isLoading = true);
 
@@ -349,10 +350,41 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
           ? Center(
               child: CircularProgressIndicator(color: AppColors.primaryGreen),
             )
+          : _catalogLoadError != null
+          ? Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.wifi_off_rounded,
+                      size: 42,
+                      color: Colors.grey,
+                    ),
+                    const SizedBox(height: 12),
+                    SmartReTranslator(
+                      text: _catalogLoadError!,
+                      style: const TextStyle(fontSize: 15),
+                      maxLines: 3,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton.icon(
+                      onPressed: _loadReferenceData,
+                      icon: const Icon(Icons.refresh_rounded),
+                      label: const SmartReTranslator(text: 'Retry'),
+                    ),
+                  ],
+                ),
+              ),
+            )
           : Form(
               key: _formKey,
               child: ListView(
-                padding: const EdgeInsets.all(16),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
                 children: [
                   _buildSectionTitle('Farm Details'),
                   Column(

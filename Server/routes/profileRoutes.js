@@ -2,6 +2,7 @@ const express = require("express");
 const router = express.Router();
 const profileServices = require("../services/profileServices");
 const jwtChecker = require("../middleware/jwtChecker");
+const { sendError: sendTermsError } = require("../services/termsServices");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
@@ -117,9 +118,12 @@ router.post(
 
 // Get user details by user_id
 router.get("/getUserDetails/:user_id", jwtChecker, async (req, res) => {
-  
+  res.set("Cache-Control", "private, no-store");
+  if (req.user_id.toLowerCase() !== req.params.user_id.toLowerCase()) {
+    return res.status(404).json({ success: false, message: "User not found" });
+  }
   try {
-    const user = await profileServices.getUserById(req.params.user_id);
+    const user = await profileServices.getUserById(req.user_id);
     if (!user) {
       return res
         .status(404)
@@ -150,7 +154,11 @@ router.post("/createUser", async (req, res) => {
         user: result,
       });
   } catch (error) {
-    logger.error("POST /createUser - Error:", error);
+    if (error.isTermsError) return sendTermsError(res, error);
+    if (["PROFILE_CATEGORY_INVALID", "PROFILE_PASSWORD_INVALID"].includes(error.code)) {
+      return res.status(400).json({ success: false, message: error.message });
+    }
+    logger.warn("Registration request failed");
     const duplicateErrors = [
       "Phone number already exist",
       "Email already exist",

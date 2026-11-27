@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 
-Route<T> smoothPageRoute<T>(Widget page) {
+Route<T> smoothPageRoute<T>(Widget page, {RouteSettings? settings}) {
   return PageRouteBuilder<T>(
+    settings: settings,
     transitionDuration: const Duration(milliseconds: 300),
     reverseTransitionDuration: const Duration(milliseconds: 250),
     pageBuilder: (context, animation, secondaryAnimation) => page,

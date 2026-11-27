@@ -14,6 +14,7 @@ const Header = () => {
     "/diseases": "Disease & Remedies",
     "/account": "Account",
     "/reports": "Reports",
+    "/content-moderation": "Content Moderation",
     "/advisory": "Advisory",
     "/retail-manager": "Retail Manager",
     "/marketplace-management": "Marketplace Management",

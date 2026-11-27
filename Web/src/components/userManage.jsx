@@ -895,7 +895,7 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
             <p style={{ color: "#666", marginBottom: "30px" }}>
               Are you sure you want to delete{" "}
               <strong>{userToDelete?.name}</strong>? This will permanently
-              remove them from the system.
+              queue permanent deletion of their account and associated data.
             </p>
             <div style={{ display: "flex", gap: "12px" }}>
               <button
@@ -903,22 +903,23 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
                 style={{ flex: 1, background: "#E53E3E" }}
                 onClick={async () => {
                   try {
-                    await axiosInstance.delete(
+                    const response = await axiosInstance.delete(
                       `${apiBase}/deleteUser/${userToDelete.user_id}`,
                       {
                         headers: { Authorization: `Bearer ${access_token}` },
                       },
                     );
-                    setUsers(
-                      users.filter((u) => u.user_id !== userToDelete.user_id),
-                    );
+                    if (response.status !== 202 || response.data?.success !== true) {
+                      throw new Error("Deletion request was not accepted");
+                    }
+                    setErrorMsg("Account deletion was queued. Refresh the list after processing.");
                     setIsConfirmOpen(false);
                   } catch (e) {
                     setErrorMsg("Failed to delete.");
                   }
                 }}
               >
-                Delete Permanently
+                Queue permanent deletion
               </button>
               <button
                 className="btn-ag"

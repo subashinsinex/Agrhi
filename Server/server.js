@@ -4,61 +4,14 @@ const express = require("express");
 const cors = require("cors");
 const requestIp = require("request-ip");
 const path = require("path");
-const { spawn } = require("child_process");
 
 const { asyncLocalStorage } = require("./db/database");
 const logger = require("./utils/logger");
 const httpLogger = require("./middleware/httpLogger");
 const emailService = require("./utils/emailSender");
+const moderationServices = require("./services/moderationServices");
 
 const app = express();
-
-const PYTHON_CMD = process.platform === "win32" ? "python" : "python3";
-
-const embeddingProcess = spawn(
-  PYTHON_CMD,
-  [
-    "-m",
-    "uvicorn",
-    "embedding_service:app",
-    "--host",
-    "0.0.0.0",
-    "--port",
-    "8001",
-  ],
-  {
-    cwd: path.join(__dirname, "services"),
-    stdio: "inherit",
-    env: {
-      ...process.env,
-      HF_TOKEN: process.env.HF_TOKEN,
-    },
-  },
-);
-
-embeddingProcess.on("spawn", () => {
-  console.log("[Embedding Service] Started on port 8001");
-});
-
-embeddingProcess.on("error", (err) => {
-  console.error("[Embedding Service] Failed to start:", err.message);
-});
-
-embeddingProcess.on("exit", (code, signal) => {
-  console.log(
-    `[Embedding Service] Exited with code ${code ?? "null"} and signal ${signal ?? "null"}`,
-  );
-});
-
-const shutdown = () => {
-  if (embeddingProcess && !embeddingProcess.killed) {
-    embeddingProcess.kill();
-  }
-  process.exit(0);
-};
-
-process.on("SIGINT", shutdown);
-process.on("SIGTERM", shutdown);
 
 app.set("trust proxy", true);
 
@@ -66,6 +19,12 @@ app.use((req, res, next) => asyncLocalStorage.run({ userId: null }, next));
 
 app.use(cors());
 app.use(express.json());
+app.use("/api/chatbot", (error, req, res, next) => {
+  if (error.type === "entity.parse.failed") {
+    return res.status(400).json({ message: "Invalid chat request" });
+  }
+  return next(error);
+});
 app.use(requestIp.mw());
 app.use(httpLogger);
 
@@ -88,6 +47,7 @@ const shopImageRoutes = require("./routes/shopImageRoutes");
 const productImageRoutes = require("./routes/productImageRoutes");
 const aiChatRoutes = require("./routes/aiChatRoutes");
 const communityRoutes = require("./routes/communityRoutes");
+const moderationRoutes = require("./routes/moderationRoutes");
 
 // AI Chatbot route
 app.use("/api/chatbot", aiChatRoutes);
@@ -109,9 +69,35 @@ app.use("/api/farmstore", farmStoreRoutes);
 app.use("/api/retail", retailManagementRoutes);
 app.use("/api/marketplace", marketPlaceRoutes);
 app.use("/api/community", communityRoutes);
+app.use("/api/moderation", moderationRoutes);
+app.use("/api/account-deletion", require("./routes/accountDeletionRoutes").router);
+app.use("/api/terms", require("./routes/termsRoutes"));
 
 // Static files
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+app.use("/uploads/community", async (req, res, next) => {
+  try {
+    const mediaUrl = `/uploads/community${req.path}`;
+    if (!await moderationServices.isCommunityMediaVisible(mediaUrl)) return res.sendStatus(404);
+    next();
+  } catch (error) {
+    logger.error("Community media visibility check failed", error);
+    res.sendStatus(404);
+  }
+}, express.static(path.join(__dirname, "uploads/community")));
+app.use("/uploads/product_image", async (req, res, next) => {
+  try {
+    const imageUrl = `/uploads/product_image${req.path}`;
+    if (!await moderationServices.isProductImageVisible(imageUrl)) return res.sendStatus(404);
+    next();
+  } catch (error) {
+    logger.error("Product image visibility check failed", error);
+    res.sendStatus(404);
+  }
+}, express.static(path.join(__dirname, "uploads/product_image")));
+app.use("/uploads/profile_images", express.static(path.join(__dirname, "uploads/profile_images")));
+app.use("/uploads/shop_images", express.static(path.join(__dirname, "uploads/shop_images")));
+const { diagnosisMediaRoutes } = require("./routes/diagnosisMediaRoutes");
+app.use("/uploads/images", diagnosisMediaRoutes(path.join(__dirname, "uploads/images")));
 app.use("/models", express.static(path.join(__dirname, "models")));
 
 const PORT = process.env.PORT || 5000;
@@ -119,5 +105,9 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, async () => {
   logger.server(`Server started on port ${PORT}`);
   await emailService.testConnection();
+  require("./services/accountDeletionWorker").startWorker(
+    to => emailService.sendAccountDeletionEmail(to),
+    () => logger.error('Account deletion worker could not process a step'),
+  );
   logger.server("All services initialized — ready to handle requests");
 });

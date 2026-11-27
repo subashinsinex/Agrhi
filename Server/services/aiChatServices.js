@@ -2,41 +2,14 @@
 const Groq = require("groq-sdk");
 const { v4: uuidv4 } = require("uuid");
 const { query } = require("../db/database");
-const { getEmbedding } = require("./embeddingService");
-const {
-  searchCache,
-  insertCache,
-  incrementHitCount,
-  isQualityAnswer,
-  isFollowUpQuestion,
-  RETRIEVAL_THRESHOLD,
-  INSERTION_THRESHOLD,
-} = require("./semanticCache");
+const { getPublicAnswer } = require("./publicFaqCache");
+const { responseConfig, SYSTEM_PROMPT } = require("./aiChatConfig");
 
 const groq = new Groq({ apiKey: process.env.GROQ_API_KEY });
-const MODEL = "llama-3.1-8b-instant";
-
-const SYSTEM_PROMPT = `You are AGRHI, an AI agricultural advisor built into the AGRHI app for Indian farmers.
-
-RESPONSE RULES — follow strictly:
-- Always reply in short, crisp bullet points (use • symbol)
-- Maximum 5 to 6 bullet points per response
-- Each bullet must be one concise sentence — no long explanations
-- Never cut off mid-answer — always complete your response fully
-- give greetings, filler phrases like "Great question!" or "Sure!"
-- No paragraphs, no headers, no markdown formatting
-- If asked about crop diseases, pests, fertilizers, soil, irrigation, or weather — answer directly
-- If asked something unrelated to agriculture, reply: "I can only assist with farming-related queries."
-
-CONTENT RULES:
-- Always mention dosage and frequency when recommending treatments
-- Include one safety precaution per chemical/pesticide recommendation`;
-
 // ─── Token Utilities ──────────────────────────────────────────────────────────
 
 const estimateTokens = (text) => Math.ceil(text.length / 4);
 
-const SYSTEM_TOKENS = estimateTokens(SYSTEM_PROMPT);
 const MAX_HISTORY_TOKENS = 3000;
 const WINDOW_LIMIT = 6;
 
@@ -94,149 +67,84 @@ const deleteSession = async (sessionId, user_Id) => {
 
 const getSessionMessages = async (sessionId, user_Id) => {
   const result = await query(
-    `SELECT message_id, role, content, created_at
-     FROM chat_messages
-     WHERE session_id = $1
-     ORDER BY created_at ASC`,
-    [sessionId],
+    `SELECT m.message_id, m.role, m.content, m.created_at
+     FROM chat_messages m JOIN chat_sessions s USING (session_id)
+     WHERE s.session_id = $1 AND s.user_id = $2 AND s.is_active = TRUE
+     ORDER BY m.created_at ASC, m.role DESC, m.message_id ASC`,
+    [sessionId, user_Id],
   );
   return result.rows;
 };
 
-const saveMessage = async (sessionId, role, content) => {
-  const message_Id = uuidv4();
-  const result = await query(
-    `INSERT INTO chat_messages (message_id, session_id, role, content)
-     VALUES ($1, $2, $3, $4)
-     RETURNING message_id, session_id, role, content, created_at`,
-    [message_Id, sessionId, role, content],
-  );
-  await query(
-    `UPDATE chat_sessions
-     SET updated_at = CURRENT_TIMESTAMP
-     WHERE session_id = $1`,
-    [sessionId],
-  );
-  return result.rows[0];
-};
+function sessionUnavailable() {
+  return Object.assign(new Error("Session not found or unauthorized"), { status: 403 });
+}
 
-// ─── Core Chat with Memory ────────────────────────────────────────────────────
-
-const chat = async (user_Id, sessionId, userMessage) => {
-  // 1. Validate session
-  const sessionCheck = await query(
-    `SELECT session_id FROM chat_sessions
-     WHERE session_id = $1 AND user_id = $2 AND is_active = TRUE`,
-    [sessionId, user_Id],
-  );
-  if (sessionCheck.rowCount === 0) {
-    throw new Error("Session not found or unauthorized");
+// Gate both messages on the same session UPDATE. Migration 004's account
+// trigger serializes that write with deletion claim, without holding a lock
+// during the provider request. Closing a session also prevents the update.
+async function saveExchange(userId, sessionId, message, reply) {
+  const userMessageId = uuidv4();
+  const assistantMessageId = uuidv4();
+  try {
+    const { rowCount } = await query(
+      `WITH active_session AS (
+         UPDATE chat_sessions SET updated_at=clock_timestamp()
+         WHERE session_id=$1 AND user_id=$2 AND is_active=TRUE
+         RETURNING session_id, updated_at
+       ), user_message AS (
+         INSERT INTO chat_messages (message_id, session_id, role, content, created_at)
+         SELECT $3, session_id, 'user', $4, updated_at FROM active_session
+       )
+       INSERT INTO chat_messages (message_id, session_id, role, content, created_at)
+       SELECT $5, session_id, 'assistant', $6, updated_at + interval '1 microsecond' FROM active_session`,
+      [sessionId, userId, userMessageId, message, assistantMessageId, reply],
+    );
+    if (!rowCount) throw sessionUnavailable();
+    return { userMessageId, assistantMessageId };
+  } catch (error) {
+    if (error.code === "P4410") throw sessionUnavailable();
+    throw error;
   }
+}
 
-  // 2. Get embedding + detect follow-up
-  const embedding = await getEmbedding(userMessage);
-  const followUp = isFollowUpQuestion(userMessage);
-
-  // 3. Search cache only for standalone questions
-  let cached = null;
-  if (!followUp) {
-    cached = await searchCache(embedding);
-
-    if (cached && parseFloat(cached.similarity) >= RETRIEVAL_THRESHOLD) {
-      await incrementHitCount(cached.id);
-      console.log(
-        `[Cache HIT] Similarity: ${parseFloat(cached.similarity).toFixed(3)} | Saved 1 Groq API call`,
-      );
-
-      const savedUserMsg = await saveMessage(sessionId, "user", userMessage);
-      const savedAssistMsg = await saveMessage(
-        sessionId,
-        "assistant",
-        cached.answer,
-      );
-
-      return {
-        sessionId,
-        userMessageId: savedUserMsg.message_id,
-        assistantMessageId: savedAssistMsg.message_id,
-        reply: cached.answer,
-        source: "cache",
-        usage: null,
-      };
+const chat = async (userId, sessionId, userMessage) => {
+  const { rows } = await query(
+    `SELECT h.role, h.content
+     FROM chat_sessions s LEFT JOIN LATERAL (
+       SELECT role, content FROM chat_messages
+       WHERE session_id=s.session_id
+       ORDER BY created_at DESC, role ASC, message_id DESC LIMIT $3
+     ) h ON TRUE
+     WHERE s.session_id=$1 AND s.user_id=$2 AND s.is_active=TRUE`,
+    [sessionId, userId, WINDOW_LIMIT],
+  );
+  if (!rows.length) throw sessionUnavailable();
+  const history = rows[0].role == null ? [] : rows.reverse();
+  const cached = await getPublicAnswer(userMessage, history.length !== 0);
+  let reply = cached;
+  let usage = null;
+  if (cached === null) {
+    // The pinned SDK logs request options and responses verbatim in this mode.
+    if (process.env.DEBUG === "true") {
+      console.warn("Chat inference disabled while SDK debug logging is enabled");
+      throw new Error("Chat inference unavailable");
     }
+    const result = await groq.chat.completions.create({
+      ...responseConfig,
+      messages: [
+        { role: "system", content: SYSTEM_PROMPT },
+        ...trimHistoryToTokenBudget(history),
+        { role: "user", content: userMessage },
+      ],
+    });
+    reply = result.choices[0]?.message?.content;
+    if (typeof reply !== "string" || !reply.trim()) throw new Error("No chat response available");
+    usage = result.usage;
   }
 
-  // 4. Follow-up OR cache miss → call Groq with session history
-  console.log(
-    followUp
-      ? `[Follow-up detected] Skipping cache`
-      : `[Cache MISS] Calling Groq`,
-  );
-
-  const historyResult = await query(
-    `SELECT role, content FROM chat_messages
-     WHERE session_id = $1
-     ORDER BY created_at DESC LIMIT $2`,
-    [sessionId, WINDOW_LIMIT],
-  );
-  const rawHistory = historyResult.rows.reverse();
-  const history = trimHistoryToTokenBudget(rawHistory);
-
-  const messages = [
-    { role: "system", content: SYSTEM_PROMPT },
-    ...history,
-    { role: "user", content: userMessage },
-  ];
-
-  const estimatedInputTokens =
-    SYSTEM_TOKENS +
-    history.reduce((sum, m) => sum + estimateTokens(m.content), 0) +
-    estimateTokens(userMessage);
-  console.log(
-    `[Token Estimate] Input: ~${estimatedInputTokens} tokens | History: ${history.length} messages`,
-  );
-
-  const savedUserMsg = await saveMessage(sessionId, "user", userMessage);
-
-  const response = await groq.chat.completions.create({
-    model: MODEL,
-    messages,
-    temperature: 0.7,
-    max_tokens: 512,
-  });
-
-  const assistantReply = response.choices[0].message.content;
-  const savedAssistantMsg = await saveMessage(
-    sessionId,
-    "assistant",
-    assistantReply,
-  );
-
-  // 5. Cache only if NOT a follow-up AND quality + unique answer
-  if (!followUp && isQualityAnswer(assistantReply)) {
-    if (!cached || parseFloat(cached.similarity) < INSERTION_THRESHOLD) {
-      await insertCache(userMessage, assistantReply, embedding);
-      console.log(`[Cache INSERT] New unique Q&A cached`);
-    } else {
-      await incrementHitCount(cached.id);
-      console.log(
-        `[Cache REUSE] Score in buffer zone: ${parseFloat(cached.similarity).toFixed(3)}`,
-      );
-    }
-  }
-
-  console.log(
-    `[Groq Usage] Prompt: ${response.usage.prompt_tokens} | Completion: ${response.usage.completion_tokens} | Total: ${response.usage.total_tokens}`,
-  );
-
-  return {
-    sessionId,
-    userMessageId: savedUserMsg.message_id,
-    assistantMessageId: savedAssistantMsg.message_id,
-    reply: assistantReply,
-    source: "llm",
-    usage: response.usage,
-  };
+  const ids = await saveExchange(userId, sessionId, userMessage, reply);
+  return { sessionId, ...ids, reply, source: cached === null ? "llm" : "cache", usage };
 };
 
 module.exports = {

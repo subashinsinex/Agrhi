@@ -1,3 +1,4 @@
+import 'package:agrhi/app/navigation/navigation_service.dart';
 import 'package:agrhi/core/utils/text_input.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:flutter/material.dart';
@@ -8,11 +9,12 @@ import 'package:agrhi/views/shared/language_switcher.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/features/about_screen.dart';
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/routes.dart';
 import 'package:agrhi/core/utils/validators.dart';
 import 'package:agrhi/core/utils/phone_number_input.dart';
 import 'package:agrhi/controllers/language_controller.dart';
 import 'package:agrhi/services/api_service.dart';
+import 'package:agrhi/services/publishing_terms.dart';
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 
 import 'package:agrhi/core/utils/page_transitions.dart';
 
@@ -170,15 +172,14 @@ class _SignupScreenState extends State<SignupScreen> {
   }
 
   Future<void> _handleSignup() async {
+    if (!mounted || _isLoading) return;
     if (!(_formKey.currentState?.validate() ?? false)) {
       _showErrorSnackBar('Please fill all required fields correctly');
       return;
     }
 
     if (!_agreedToTerms) {
-      _showErrorSnackBar(
-        'Please accept the Terms & Conditions and Privacy Policy',
-      );
+      _showErrorSnackBar('Please accept the Terms & Conditions');
       return;
     }
 
@@ -190,6 +191,26 @@ class _SignupScreenState extends State<SignupScreen> {
     setState(() => _isLoading = true);
 
     try {
+      final current = await ApiService.instance.get(
+        '/terms/current',
+        requiresAuth: false,
+        timeout: const Duration(seconds: 5),
+      );
+      if (!mounted) return;
+      final data = current.data;
+      final policy = current.isSuccess && data is Map
+          ? PublishingPolicy.parse(data['policy'])
+          : null;
+      if (policy != null) {
+        final accepted = await showPublishingTerms(
+          context,
+          policy,
+          signup: true,
+        );
+        if (!mounted) return;
+        if (!accepted) return;
+      }
+
       final response = await ApiService.instance.post(
         '/profile/createUser',
         body: {
@@ -201,6 +222,7 @@ class _SignupScreenState extends State<SignupScreen> {
           'email': normalizeTextInput(_emailController.text),
           'password': _passwordController.text,
           'category_id': _selectedCategoryId,
+          if (policy != null) 'termsAcceptance': policy.acceptance,
         },
         requiresAuth: false,
         timeout: const Duration(seconds: 30),
@@ -233,7 +255,7 @@ class _SignupScreenState extends State<SignupScreen> {
         );
 
         if (mounted) {
-          Routes.navigateToLogin(context);
+          NavigationService.navigateToLogin(context);
         }
       } else {
         String errorMessage;
@@ -405,7 +427,7 @@ class _SignupScreenState extends State<SignupScreen> {
                       ),
                     ),
                   ),
-                  const TextSpan(text: ' and '),
+                  const TextSpan(text: ' of AGRHI. See the '),
                   WidgetSpan(
                     alignment: PlaceholderAlignment.baseline,
                     baseline: TextBaseline.alphabetic,
@@ -423,7 +445,7 @@ class _SignupScreenState extends State<SignupScreen> {
                       ),
                     ),
                   ),
-                  const TextSpan(text: ' of AGRHI.'),
+                  const TextSpan(text: '.'),
                 ],
               ),
             ),
@@ -679,10 +701,10 @@ class _SignupScreenState extends State<SignupScreen> {
 
                           SizedBox(
                             width: double.infinity,
-                            height: 56,
                             child: ElevatedButton(
                               onPressed: _isLoading ? null : _handleSignup,
                               style: ElevatedButton.styleFrom(
+                                minimumSize: const Size(0, 56),
                                 backgroundColor: AppColors.primaryGreen,
                                 foregroundColor: Colors.white,
                                 disabledBackgroundColor: AppColors.primaryGreen
@@ -697,6 +719,7 @@ class _SignupScreenState extends State<SignupScreen> {
                                       width: 22,
                                       height: 22,
                                       child: CircularProgressIndicator(
+                                        semanticsLabel: 'Creating account',
                                         strokeWidth: 2.4,
                                         valueColor:
                                             AlwaysStoppedAnimation<Color>(
@@ -717,42 +740,15 @@ class _SignupScreenState extends State<SignupScreen> {
                           const SizedBox(height: 22),
 
                           Center(
-                            child: GestureDetector(
-                              onTap: _isLoading
+                            child: TextButton(
+                              onPressed: _isLoading
                                   ? null
-                                  : () => Routes.navigateToLogin(context),
-                              child: RichText(
+                                  : () => NavigationService.navigateToLogin(
+                                      context,
+                                    ),
+                              child: const SmartReTranslator(
+                                text: 'Sign in',
                                 textAlign: TextAlign.center,
-                                text: const TextSpan(
-                                  style: TextStyle(
-                                    color: secondaryTextColor,
-                                    fontSize: 15,
-                                  ),
-                                  children: [
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: SmartReTranslator(
-                                        text: 'Already have an account?',
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          color: secondaryTextColor,
-                                        ),
-                                      ),
-                                    ),
-                                    TextSpan(text: '  '),
-                                    WidgetSpan(
-                                      alignment: PlaceholderAlignment.middle,
-                                      child: SmartReTranslator(
-                                        text: 'Sign In',
-                                        style: TextStyle(
-                                          color: primaryTextColor,
-                                          fontWeight: FontWeight.w700,
-                                          fontSize: 15,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
                               ),
                             ),
                           ),

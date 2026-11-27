@@ -1,5 +1,7 @@
+import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:agrhi/models/auth_result.dart';
 import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/services/publishing_terms.dart';
 import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -13,10 +15,34 @@ class CommunityService {
   // ─── Shared Dio instance ───────────────────────────────────────────────────
 
   static final Dio _dio = _createDio();
+
+  static Future<Response<dynamic>> _publish(
+    Future<Response<dynamic>> Function() send,
+  ) async {
+    try {
+      return await send();
+    } on DioException catch (error) {
+      if (await PublishingTerms.retryAfterAcceptance(
+        error.response?.statusCode,
+        error.response?.data,
+      )) {
+        return send();
+      }
+      if (error.response?.statusCode == 428) {
+        throw const AppFailure(
+          'Terms of Use',
+          'Review the current Terms of Use and retry to publish your content.',
+        );
+      }
+      rethrow;
+    }
+  }
+
   static Dio _createDio() {
     final client = Dio(
       BaseOptions(
         baseUrl: AppConstants.baseUrl,
+        followRedirects: false,
         connectTimeout: const Duration(seconds: 30),
         receiveTimeout: const Duration(minutes: 3),
         sendTimeout: const Duration(minutes: 3),
@@ -34,8 +60,12 @@ class CommunityService {
           try {
             await AuthService().refreshAccessToken();
             request.extra['authRetried'] = true;
-            request.headers['Authorization'] =
-                'Bearer ${await _storageHelper.getAccessToken()}';
+            final token = await _storageHelper.getAccessToken();
+            if (token == null || token.isEmpty) {
+              handler.next(error);
+              return;
+            }
+            request.headers['Authorization'] = 'Bearer $token';
             if (request.data is FormData) {
               request.data = (request.data as FormData).clone();
             }
@@ -54,11 +84,8 @@ class CommunityService {
   static Future<String> _getToken() async {
     final status = await AuthService().checkAuthStatus();
     if (status != AuthStatus.authenticated) {
-      throw StateError(
-        status == AuthStatus.unauthenticated
-            ? 'Please log in again'
-            : 'No internet connection',
-      );
+      if (status == AuthStatus.authenticatedOffline) throw AppFailure.offline;
+      throw const AppFailure('Sign-in required', 'Please log in again.');
     }
     final token = await _storageHelper.getAccessToken();
     if (token == null) throw Exception('No access token found');
@@ -112,7 +139,10 @@ class CommunityService {
         if (data is Map && data['posts'] != null) {
           return List<Map<String, dynamic>>.from(data['posts']);
         }
-        return [];
+        throw const AppFailure(
+          'Posts unavailable',
+          'Could not load your posts.',
+        );
       } catch (e) {
         _log('getMyPosts', e);
         rethrow;
@@ -142,11 +172,13 @@ class CommunityService {
             ),
         });
 
-        final response = await _dio.post(
-          '/community/createPost',
-          data: formData,
-          options: _authOptions(token),
-          onSendProgress: onSendProgress,
+        final response = await _publish(
+          () => _dio.post(
+            '/community/createPost',
+            data: formData.clone(),
+            options: _authOptions(token),
+            onSendProgress: onSendProgress,
+          ),
         );
         return Map<String, dynamic>.from(response.data);
       } catch (e) {
@@ -165,10 +197,12 @@ class CommunityService {
     return SessionCoordinator.instance.run(() async {
       try {
         final token = await _getToken();
-        final response = await _dio.put(
-          '/community/updatePost/$postId',
-          data: {'content': content},
-          options: _authOptions(token),
+        final response = await _publish(
+          () => _dio.put(
+            '/community/updatePost/$postId',
+            data: {'content': content},
+            options: _authOptions(token),
+          ),
         );
         return Map<String, dynamic>.from(response.data);
       } catch (e) {
@@ -234,14 +268,21 @@ class CommunityService {
   static Future<Map<String, dynamic>> addComment({
     required int postId,
     required String content,
+    int? parentCommentId,
   }) async {
     return SessionCoordinator.instance.run(() async {
       try {
         final token = await _getToken();
-        final response = await _dio.post(
-          '/community/addComment/$postId',
-          data: {'content': content},
-          options: _authOptions(token),
+        final body = <String, dynamic>{'content': content};
+        if (parentCommentId != null) {
+          body['parent_comment_id'] = parentCommentId;
+        }
+        final response = await _publish(
+          () => _dio.post(
+            '/community/addComment/$postId',
+            data: body,
+            options: _authOptions(token),
+          ),
         );
         return Map<String, dynamic>.from(response.data);
       } catch (e) {
@@ -271,14 +312,10 @@ class CommunityService {
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
-  static void _log(String method, dynamic e) {
-    if (e is DioException) {
-      debugPrint(
-        '❌ CommunityService.$method → '
-        '${e.response?.statusCode} | ${e.response?.data ?? e.message}',
-      );
-    } else {
-      debugPrint('❌ CommunityService.$method → $e');
-    }
+  static void _log(String method, Object error) {
+    final status = error is DioException ? error.response?.statusCode : null;
+    debugPrint(
+      'CommunityService.$method failed (${error.runtimeType}, status $status)',
+    );
   }
 }

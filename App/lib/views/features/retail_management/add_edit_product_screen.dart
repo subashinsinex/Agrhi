@@ -1,3 +1,5 @@
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:agrhi/core/utils/decimal_input.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'dart:io';
@@ -219,9 +221,12 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
 
   // ✅ Two-step product creation: 1) Create product, 2) Upload image
   Future<void> _saveProduct() async {
+    if (!mounted || _isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
+    final session = SessionCoordinator.instance;
+    final generation = session.generation;
 
     try {
       final productData = {
@@ -238,12 +243,22 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
       if (_isEditing && _productId != null) {
         // ✅ Editing existing product
         debugPrint('🔄 Updating existing product: $_productId');
-        await RetailService.updateProduct(_productId!, productData);
+        await withPublishingTerms(
+          context,
+          () => RetailService.updateProduct(_productId!, productData),
+        );
 
         // ✅ Upload new image only if selected
+        if (!mounted || generation != session.generation || session.isClosing) {
+          return;
+        }
         if (_selectedImage != null) {
           debugPrint('📤 Uploading new product image...');
-          await RetailService.uploadProductImage(_productId!, _selectedImage!);
+          await withPublishingTerms(
+            context,
+            () =>
+                RetailService.uploadProductImage(_productId!, _selectedImage!),
+          );
         }
       } else {
         // ✅ Creating new product - TWO SEQUENTIAL API CALLS
@@ -251,7 +266,10 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
 
         // ✅ STEP 1: Create product and get product_id
         debugPrint('📤 Step 1: Creating product details...');
-        final response = await RetailService.createProduct(productData);
+        final response = await withPublishingTerms(
+          context,
+          () => RetailService.createProduct(productData),
+        );
         final newProductId = response['product_id'];
 
         if (newProductId == null) {
@@ -260,6 +278,9 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
 
         debugPrint('✅ Product created with ID: $newProductId');
 
+        if (!mounted || generation != session.generation || session.isClosing) {
+          return;
+        }
         setState(() {
           _productId = newProductId;
           _isEditing = true;
@@ -270,7 +291,11 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
           debugPrint(
             '📤 Step 2: Uploading product image for product: $newProductId',
           );
-          await RetailService.uploadProductImage(newProductId, _selectedImage!);
+          await withPublishingTerms(
+            context,
+            () =>
+                RetailService.uploadProductImage(newProductId, _selectedImage!),
+          );
           debugPrint('✅ Product image uploaded successfully');
         } else {
           debugPrint('⚠️ No image to upload');
@@ -302,7 +327,7 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
         );
       }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -537,10 +562,10 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
                       // Save Button
                       SizedBox(
                         width: double.infinity,
-                        height: 56,
                         child: ElevatedButton(
                           onPressed: _isLoading ? null : _saveProduct,
                           style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 56),
                             backgroundColor: AppColors.primaryGreen,
                             disabledBackgroundColor: Colors.grey.shade300,
                             shape: RoundedRectangleBorder(
@@ -553,6 +578,7 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
                                   height: 24,
                                   width: 24,
                                   child: CircularProgressIndicator(
+                                    semanticsLabel: 'Saving',
                                     color: Colors.white,
                                     strokeWidth: 2.5,
                                   ),
@@ -568,15 +594,17 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
                                       size: 24,
                                     ),
                                     const SizedBox(width: 12),
-                                    SmartReTranslator(
-                                      text: _isEditing
-                                          ? 'Update Product'
-                                          : 'Create Product',
-                                      style: const TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.white,
-                                        letterSpacing: 0.5,
+                                    Flexible(
+                                      child: SmartReTranslator(
+                                        text: _isEditing
+                                            ? 'Update Product'
+                                            : 'Create Product',
+                                        style: const TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                          letterSpacing: 0.5,
+                                        ),
                                       ),
                                     ),
                                   ],

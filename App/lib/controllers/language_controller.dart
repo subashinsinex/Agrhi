@@ -152,6 +152,7 @@ class LanguageController extends ChangeNotifier {
       OnDeviceTranslatorModelManager();
 
   Timer? _saveTimer;
+  Future<void>? _cacheLoad;
 
   LanguageController() {
     _loadLanguage();
@@ -171,7 +172,9 @@ class LanguageController extends ChangeNotifier {
       }
 
       _hasError = false;
-      await _loadCacheFromDisk();
+      if (_currentLocale != defaultLocale) {
+        await (_cacheLoad ??= _loadCacheFromDisk());
+      }
 
       if (!_isDisposed) {
         _isInitialized = true;
@@ -185,6 +188,11 @@ class LanguageController extends ChangeNotifier {
 
   Future<void> _loadCacheFromDisk() async {
     try {
+      if (!Hive.isBoxOpen(_hiveBoxName)) {
+        await Hive.initFlutter();
+        await Hive.openBox(_hiveBoxName);
+      }
+      if (_isDisposed) return;
       final box = Hive.box(_hiveBoxName);
 
       for (final langCode in supportedLocales.map((l) => l.languageCode)) {
@@ -641,6 +649,10 @@ class LanguageController extends ChangeNotifier {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_languageKey, locale.languageCode);
 
+      if (locale != defaultLocale) {
+        await (_cacheLoad ??= _loadCacheFromDisk());
+      }
+      if (_isDisposed) return;
       await _prepareTranslators();
       _hasError = false;
 
@@ -903,12 +915,24 @@ class LanguageController extends ChangeNotifier {
   void dispose() {
     _isDisposed = true;
 
-    Future.delayed(const Duration(milliseconds: 200), () {
-      try {
-        _sourceToEnglishTranslator?.close();
-        _englishToTargetTranslator?.close();
-      } catch (e) {}
-    });
+    final translators = {
+      _sourceToEnglishTranslator,
+      _englishToTargetTranslator,
+    }.nonNulls.toList();
+    if (translators.isNotEmpty) {
+      // Give any native translation already in progress time to finish.
+      unawaited(
+        Future<void>.delayed(const Duration(milliseconds: 200), () async {
+          for (final translator in translators) {
+            try {
+              await translator.close();
+            } catch (_) {
+              debugPrint('Could not close a translation session');
+            }
+          }
+        }),
+      );
+    }
 
     _saveTimer?.cancel();
     super.dispose();

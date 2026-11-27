@@ -2,32 +2,38 @@ const pool = require("../db/database");
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcrypt");
 const logger = require("../utils/logger");
+const { ADMIN_CATEGORY_ID } = require("./accountRoles");
+const { binding, validBinding } = require("./credentialBinding");
 
 const SECRET_KEY = process.env.SECRET_KEY;
 const REFRESH_KEY = process.env.REFRESH_KEY;
 
+function issueToken(userId, passwordHash, key, kind, expiresIn) {
+  return jwt.sign({ user_id: userId, kind, binding: binding(userId, passwordHash, key, kind) },
+    key, { algorithm: "HS256", expiresIn });
+}
+
 // Authenticate user and return JWT tokens
 async function login(phone_number, password, platform) {
-  logger.info("Login attempt", { phone_number, platform });
-
   try {
     // Fetch user by phone number
     const userAuthQuery = await pool.query(
-      "SELECT u.user_id, u.password FROM users_auth u WHERE u.phone_number = $1",
+      `SELECT u.user_id, u.password FROM users_auth u WHERE u.phone_number = $1
+       ${process.env.AGRHI_DELETION_SECRET ? 'AND u.deletion_started_at IS NULL' : ''}`,
       [phone_number],
     );
 
     if (userAuthQuery.rows.length === 0) {
-      logger.error("Login failed - User not found", { phone_number });
-      return { success: false, message: "User not found" };
+      logger.warn("Login rejected");
+      return { success: false, message: "Invalid phone number or password" };
     }
 
     const userAuth = userAuthQuery.rows[0];
 
     // Validate password
     if (!(await bcrypt.compare(password, userAuth.password))) {
-      logger.error("Login failed - Invalid password", { phone_number });
-      return { success: false, message: "Invalid password" };
+      logger.warn("Login rejected");
+      return { success: false, message: "Invalid phone number or password" };
     }
 
     // Fetch user category for role check
@@ -48,13 +54,9 @@ async function login(phone_number, password, platform) {
     // Restrict web login to admin category only
     if (
       platform === "web" &&
-      category_id !== "4bf987aa-5067-4f07-a827-9c685e1fd1c1"
+      category_id !== ADMIN_CATEGORY_ID
     ) {
-      logger.error("Login failed - Non-admin web login attempt", {
-        phone_number,
-        category_id,
-        platform,
-      });
+      logger.warn("Web login rejected for a non-administrator");
       return {
         success: false,
         message: "Access denied: Admins can only login through web",
@@ -62,13 +64,8 @@ async function login(phone_number, password, platform) {
     }
 
     // Generate access and refresh tokens
-    const access_token = jwt.sign({ user_id: userAuth.user_id }, SECRET_KEY, {
-      expiresIn: "60m",
-    });
-
-    const refresh_token = jwt.sign({ user_id: userAuth.user_id }, REFRESH_KEY, {
-      expiresIn: "7d",
-    });
+    const access_token = issueToken(userAuth.user_id, userAuth.password, SECRET_KEY, "access", "60m");
+    const refresh_token = issueToken(userAuth.user_id, userAuth.password, REFRESH_KEY, "refresh", "7d");
 
     logger.info("Login successful", {
       user_id: userAuth.user_id,
@@ -77,7 +74,7 @@ async function login(phone_number, password, platform) {
 
     return { success: true, access_token, refresh_token };
   } catch (error) {
-    logger.error("Login error:", error);
+    logger.warn("Login did not complete");
     return { success: false, message: "Error during login process" };
   }
 }
@@ -94,31 +91,38 @@ async function refreshToken(req, res) {
 
   try {
     // Verify refresh token signature
-    const decoded = jwt.verify(refresh_token, REFRESH_KEY);
+    const decoded = jwt.verify(refresh_token, REFRESH_KEY, { algorithms: ["HS256"] });
     const user_id = decoded.user_id;
 
     logger.info("Token refresh - Decoded user", { user_id });
 
     // Validate user still exists
     const user = await pool.query(
-      "SELECT user_id FROM users_auth WHERE user_id = $1",
+      `SELECT user_id, password FROM users_auth WHERE user_id = $1
+       ${process.env.AGRHI_DELETION_SECRET ? 'AND deletion_started_at IS NULL' : ''}`,
       [user_id],
     );
 
     if (user.rows.length === 0) {
       logger.error("Token refresh - User not found", { user_id });
+      if (process.env.AGRHI_DELETION_SECRET) {
+        return res.status(410).json({ code: 'ACCOUNT_REMOVAL', message: 'Account access has ended' });
+      }
       return res.status(403).json({ error: "Invalid refresh token" });
     }
 
-    // Issue new access token
-    const access_token = jwt.sign({ user_id }, SECRET_KEY, {
-      expiresIn: "60m",
-    });
+    if (!validBinding(decoded, user.rows[0].password, REFRESH_KEY, "refresh")) {
+      return res.status(401).json({ error: "Invalid refresh token" });
+    }
+    const access_token = issueToken(user_id, user.rows[0].password, SECRET_KEY, "access", "60m");
 
     logger.info("Token refresh - New access token issued", { user_id });
     return res.status(200).json({ access_token });
   } catch (error) {
-    logger.error("Token refresh error:", error);
+    if (error instanceof jwt.JsonWebTokenError) {
+      return res.status(401).json({ error: "Invalid refresh token" });
+    }
+    logger.error("Token refresh failed");
     return res.status(500).json({ error: "Internal server error" });
   }
 }

@@ -55,6 +55,7 @@ flutter run
 ```
 
 Before publishing Android releases, follow [the native alignment and edge-to-edge checks](docs/android-release-checks.md).
+Pass `--dart-define=API_BASE_URL=<approved HTTPS API URL>` when building Android or iOS releases. Local development can still supply its own API URL.
 
 For recovery screens, quiet background failures, and safe user messages, see [error handling](docs/error-handling.md).
 

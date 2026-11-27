@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -6,7 +7,10 @@ import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
 import 'package:agrhi/core/utils/routes.dart';
-import 'package:agrhi/services/navigation_service.dart';
+import 'package:agrhi/app/navigation/navigation_service.dart';
+import 'package:agrhi/models/auth_result.dart';
+import 'package:agrhi/services/auth_service.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 
 class NotificationService {
   static const String agrhiChannelId = 'agrhi_alerts';
@@ -68,12 +72,16 @@ class NotificationService {
     },
   ];
 
-  static Future<void> initialize() async {
-    if (_isInitialized) {
-      debugPrint('AGRHI_NOTIFICATION_INIT_SKIPPED already_initialized=true');
-      return;
-    }
+  static Future<void>? _initialization;
 
+  static Future<void> initialize() {
+    if (_isInitialized) return Future.value();
+    return _initialization ??= _initialize().whenComplete(() {
+      _initialization = null;
+    });
+  }
+
+  static Future<void> _initialize() async {
     try {
       tz.initializeTimeZones();
       tz.setLocalLocation(tz.getLocation('Asia/Kolkata'));
@@ -99,7 +107,7 @@ class NotificationService {
         debugPrint('AGRHI_NOTIFICATION_TAPPED payload=$payload');
 
         if (payload != null && payload.isNotEmpty) {
-          handleNotificationTap(payload);
+          unawaited(handleNotificationTap(payload));
         }
       },
     );
@@ -408,35 +416,45 @@ class NotificationService {
     return _random.nextInt(2147483646) + 1;
   }
 
-  static void handleNotificationTap(String payload) {
-    debugPrint('AGRHI_HANDLE_NOTIFICATION payload=$payload');
-
+  static Future<void> handleNotificationTap(
+    String payload, {
+    Future<AuthStatus> Function()? restoreSession,
+  }) async {
     final navigator = NavigationService.navigator;
+    final session = SessionCoordinator.instance;
+    if (navigator == null || session.isClosing) return;
 
-    if (navigator == null) {
-      debugPrint('AGRHI_HANDLE_NOTIFICATION navigator=null');
+    final generation = session.generation;
+    var hasTokens = false;
+    if (payload != Routes.login && payload != Routes.signup) {
+      try {
+        hasTokens =
+            await (restoreSession ?? AuthService().cachedStatus)() !=
+            AuthStatus.unauthenticated;
+      } catch (error) {
+        debugPrint('Notification session check failed (${error.runtimeType})');
+      }
+    }
+
+    if (!navigator.mounted ||
+        session.isClosing ||
+        session.generation != generation) {
       return;
     }
 
-    switch (payload) {
-      case Routes.modelManager:
-        navigator.pushNamedAndRemoveUntil(Routes.dashboard, (route) => false);
+    // Inspect the current route without popping it. An active mandatory update
+    // continues to own navigation even if a warm notification is tapped.
+    var updateRequired = false;
+    navigator.popUntil((route) {
+      updateRequired = route.settings.name == Routes.requiredUpdate;
+      return true;
+    });
+    if (updateRequired) return;
 
-        navigator.pushNamed(Routes.modelManager);
-        break;
-
-      case Routes.login:
-        navigator.pushNamedAndRemoveUntil(Routes.login, (route) => false);
-        break;
-
-      case Routes.signup:
-        navigator.pushNamedAndRemoveUntil(Routes.signup, (route) => false);
-        break;
-
-      case Routes.dashboard:
-      default:
-        navigator.pushNamedAndRemoveUntil(Routes.dashboard, (route) => false);
-        break;
-    }
+    NavigationService.openNotification(
+      navigator,
+      payload,
+      hasTokens: hasTokens,
+    );
   }
 }

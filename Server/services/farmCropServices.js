@@ -2,6 +2,17 @@
 const pool = require("../db/database");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("../utils/logger");
+const { isAdministrator } = require("./accountRoles");
+
+function unavailable() {
+  return Object.assign(new Error("Record unavailable"), { status: 404 });
+}
+
+function farmError(res, message, error) {
+  if (error.status === 404) return res.status(404).json({ message: error.message });
+  logger.warn(message);
+  return res.status(500).json({ message });
+}
 
 // Shared helper to update reference_table_versions timestamp
 async function touchRefVersion(tableName) {
@@ -69,6 +80,9 @@ exports.getFarmById = async (req, res) => {
   logger.info("getFarmById - Request", { id });
 
   try {
+    if (id.toLowerCase() !== req.user_id && !await isAdministrator(pool.basePool, req.user_id)) {
+      return res.status(404).json({ message: "Farm unavailable" });
+    }
     // Block consumer category from accessing farm details
     const consumerCheck = await pool.query(
       `SELECT 1 FROM user_details WHERE user_id = $1 AND category_id = 'a3e9a9b4-4c2d-4b1f-9b3b-23f5c4a7d901'`,
@@ -128,66 +142,61 @@ exports.addFarm = async (req, res) => {
     irrigation_ids,
     water_src_ids,
   } = req.body;
-  logger.info("addFarm - Request", { phone_number });
 
   try {
-    await pool.query("BEGIN");
-
-    // Resolve user_id from phone number
-    const userRes = await pool.query(
-      "SELECT user_id FROM users_auth WHERE phone_number = $1 LIMIT 1",
-      [phone_number],
-    );
-    if (userRes.rowCount === 0) {
-      throw new Error("Phone number not found. Invalid user.");
-    }
-
-    const user_id = userRes.rows[0].user_id;
-    const farm_id = await generateUniqueId(pool, "farms", "farm_id");
-
-    const farmResult = await pool.query(
-      `INSERT INTO farms (user_id, farm_id, farm_size, survey_number, is_delete)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [user_id, farm_id, farm_size, survey_number, is_delete],
-    );
-
-    // Insert soil types
-    if (Array.isArray(soil_type_ids)) {
-      for (const soil_type_id of soil_type_ids) {
-        await pool.query(
-          `INSERT INTO farms_soil_types (farm_id, soil_type_id) VALUES ($1, $2)`,
-          [farm_id, soil_type_id],
-        );
+    const saved = await pool.accountTransaction(async (client) => {
+      // Resolve user_id from phone number
+      const userRes = await client.query(
+        "SELECT user_id FROM users_auth WHERE phone_number = $1 AND (user_id = $2 OR current_user = 'agrhi_admin') LIMIT 1",
+        [phone_number, req.user_id],
+      );
+      if (userRes.rowCount === 0) {
+        throw unavailable();
       }
-    }
 
-    // Insert irrigations
-    if (Array.isArray(irrigation_ids)) {
-      for (const irrigation_id of irrigation_ids) {
-        await pool.query(
-          `INSERT INTO farm_irrigation (farm_id, irrigation_id) VALUES ($1, $2)`,
-          [farm_id, irrigation_id],
-        );
+      const user_id = userRes.rows[0].user_id;
+      const farm_id = await generateUniqueId(client, "farms", "farm_id");
+
+      const farmResult = await client.query(
+        `INSERT INTO farms (user_id, farm_id, farm_size, survey_number, is_delete)
+         VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+        [user_id, farm_id, farm_size, survey_number, is_delete],
+      );
+
+      // Insert soil types
+      if (Array.isArray(soil_type_ids)) {
+        for (const soil_type_id of soil_type_ids) {
+          await client.query(
+            `INSERT INTO farms_soil_types (farm_id, soil_type_id) VALUES ($1, $2)`,
+            [farm_id, soil_type_id],
+          );
+        }
       }
-    }
 
-    // Insert water sources
-    if (Array.isArray(water_src_ids)) {
-      for (const water_src_id of water_src_ids) {
-        await pool.query(
-          `INSERT INTO farms_water_src (farm_id, water_src_id) VALUES ($1, $2)`,
-          [farm_id, water_src_id],
-        );
+      // Insert irrigations
+      if (Array.isArray(irrigation_ids)) {
+        for (const irrigation_id of irrigation_ids) {
+          await client.query(
+            `INSERT INTO farm_irrigation (farm_id, irrigation_id) VALUES ($1, $2)`,
+            [farm_id, irrigation_id],
+          );
+        }
       }
-    }
 
-    await pool.query("COMMIT");
-    logger.info("addFarm - Success", { farm_id, user_id });
-    res.json({ message: "Farm added", farm: farmResult.rows[0] });
+      // Insert water sources
+      if (Array.isArray(water_src_ids)) {
+        for (const water_src_id of water_src_ids) {
+          await client.query(
+            `INSERT INTO farms_water_src (farm_id, water_src_id) VALUES ($1, $2)`,
+            [farm_id, water_src_id],
+          );
+        }
+      }
+      return farmResult.rows[0];
+    });
+    res.json({ message: "Farm added", farm: saved });
   } catch (error) {
-    await pool.query("ROLLBACK");
-    logger.error("addFarm - Error:", error);
-    res.status(500).json({ message: "Error adding farm", error });
+    return farmError(res, "Error adding farm", error);
   }
 };
 
@@ -206,60 +215,63 @@ exports.addFarmByUserId = async (req, res) => {
   logger.info("addFarmByUserId - Request", { user_id });
 
   try {
-    await pool.query("BEGIN");
-
-    // Validate user exists
-    const userRes = await pool.query(
-      "SELECT user_id FROM users_auth WHERE user_id = $1 LIMIT 1",
-      [user_id],
-    );
-    if (userRes.rowCount === 0) {
-      throw new Error("Invalid user_id. User not found.");
-    }
-
-    const farmResult = await pool.query(
-      `INSERT INTO farms (user_id, farm_id, farm_size, survey_number, is_delete)
-       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-      [user_id, farm_id, farm_size, survey_number, is_delete],
-    );
-
-    // Insert soil types
-    if (Array.isArray(soil_type_ids)) {
-      for (const soil_type_id of soil_type_ids) {
-        await pool.query(
-          `INSERT INTO farms_soil_types (farm_id, soil_type_id) VALUES ($1, $2)`,
-          [farm_id, soil_type_id],
-        );
+    const saved = await pool.accountTransaction(async (client) => {
+      // Validate user exists
+      const userRes = await client.query(
+        "SELECT user_id FROM users_auth WHERE user_id = $1 AND (user_id = $2 OR current_user = 'agrhi_admin') LIMIT 1",
+        [user_id, req.user_id],
+      );
+      if (userRes.rowCount === 0) {
+        throw unavailable();
       }
-    }
 
-    // Insert irrigations
-    if (Array.isArray(irrigation_ids)) {
-      for (const irrigation_id of irrigation_ids) {
-        await pool.query(
-          `INSERT INTO farm_irrigation (farm_id, irrigation_id) VALUES ($1, $2)`,
-          [farm_id, irrigation_id],
-        );
+      const farmResult = await client.query(
+        `INSERT INTO farms (user_id, farm_id, farm_size, survey_number, is_delete)
+         VALUES ($1, $2, $3, $4, $5) ON CONFLICT (farm_id) DO NOTHING RETURNING *`,
+        [user_id, farm_id, farm_size, survey_number, is_delete],
+      );
+
+      if (!farmResult.rowCount) {
+        const existing = await client.query("SELECT * FROM farms WHERE farm_id=$1 AND user_id=$2", [farm_id, user_id]);
+        if (!existing.rowCount) throw unavailable();
+        return existing.rows[0];
       }
-    }
 
-    // Insert water sources
-    if (Array.isArray(water_src_ids)) {
-      for (const water_src_id of water_src_ids) {
-        await pool.query(
-          `INSERT INTO farms_water_src (farm_id, water_src_id) VALUES ($1, $2)`,
-          [farm_id, water_src_id],
-        );
+      // Insert soil types
+      if (Array.isArray(soil_type_ids)) {
+        for (const soil_type_id of soil_type_ids) {
+          await client.query(
+            `INSERT INTO farms_soil_types (farm_id, soil_type_id) VALUES ($1, $2)`,
+            [farm_id, soil_type_id],
+          );
+        }
       }
-    }
 
-    await pool.query("COMMIT");
+      // Insert irrigations
+      if (Array.isArray(irrigation_ids)) {
+        for (const irrigation_id of irrigation_ids) {
+          await client.query(
+            `INSERT INTO farm_irrigation (farm_id, irrigation_id) VALUES ($1, $2)`,
+            [farm_id, irrigation_id],
+          );
+        }
+      }
+
+      // Insert water sources
+      if (Array.isArray(water_src_ids)) {
+        for (const water_src_id of water_src_ids) {
+          await client.query(
+            `INSERT INTO farms_water_src (farm_id, water_src_id) VALUES ($1, $2)`,
+            [farm_id, water_src_id],
+          );
+        }
+      }
+      return farmResult.rows[0];
+    });
     logger.info("addFarmByUserId - Success", { farm_id, user_id });
-    res.json({ message: "Farm added", farm: farmResult.rows[0] });
+    res.json({ message: "Farm added", farm: saved });
   } catch (error) {
-    await pool.query("ROLLBACK");
-    logger.error("addFarmByUserId - Error:", error);
-    res.status(500).json({ message: "Error adding farm", error });
+    return farmError(res, "Error adding farm", error);
   }
 };
 
@@ -277,59 +289,57 @@ exports.updateFarm = async (req, res) => {
   logger.info("updateFarm - Request", { farm_id });
 
   try {
-    await pool.query("BEGIN");
+    await pool.accountTransaction(async (client) => {
+      const result = await client.query(
+        `UPDATE farms SET farm_size = $2, survey_number = $3, is_delete = COALESCE($4,is_delete) WHERE farm_id = $1 AND (user_id = $5 OR current_user = 'agrhi_admin')`,
+        [farm_id, farm_size, survey_number, is_delete, req.user_id],
+      );
 
-    await pool.query(
-      `UPDATE farms SET farm_size = $2, survey_number = $3, is_delete = $4 WHERE farm_id = $1`,
-      [farm_id, farm_size, survey_number, is_delete],
-    );
+      if (!result.rowCount) throw unavailable();
 
-    // Replace soil types
-    await pool.query("DELETE FROM farms_soil_types WHERE farm_id = $1", [
-      farm_id,
-    ]);
-    if (Array.isArray(soil_type_ids)) {
-      for (const soil_type_id of soil_type_ids) {
-        await pool.query(
-          "INSERT INTO farms_soil_types (farm_id, soil_type_id) VALUES ($1, $2)",
-          [farm_id, soil_type_id],
-        );
+      // Replace soil types
+      await client.query("DELETE FROM farms_soil_types WHERE farm_id = $1", [
+        farm_id,
+      ]);
+      if (Array.isArray(soil_type_ids)) {
+        for (const soil_type_id of soil_type_ids) {
+          await client.query(
+            "INSERT INTO farms_soil_types (farm_id, soil_type_id) VALUES ($1, $2)",
+            [farm_id, soil_type_id],
+          );
+        }
       }
-    }
 
-    // Replace irrigations
-    await pool.query("DELETE FROM farm_irrigation WHERE farm_id = $1", [
-      farm_id,
-    ]);
-    if (Array.isArray(irrigation_ids)) {
-      for (const irrigation_id of irrigation_ids) {
-        await pool.query(
-          "INSERT INTO farm_irrigation (farm_id, irrigation_id) VALUES ($1, $2)",
-          [farm_id, irrigation_id],
-        );
+      // Replace irrigations
+      await client.query("DELETE FROM farm_irrigation WHERE farm_id = $1", [
+        farm_id,
+      ]);
+      if (Array.isArray(irrigation_ids)) {
+        for (const irrigation_id of irrigation_ids) {
+          await client.query(
+            "INSERT INTO farm_irrigation (farm_id, irrigation_id) VALUES ($1, $2)",
+            [farm_id, irrigation_id],
+          );
+        }
       }
-    }
 
-    // Replace water sources
-    await pool.query("DELETE FROM farms_water_src WHERE farm_id = $1", [
-      farm_id,
-    ]);
-    if (Array.isArray(water_src_ids)) {
-      for (const water_src_id of water_src_ids) {
-        await pool.query(
-          "INSERT INTO farms_water_src (farm_id, water_src_id) VALUES ($1, $2)",
-          [farm_id, water_src_id],
-        );
+      // Replace water sources
+      await client.query("DELETE FROM farms_water_src WHERE farm_id = $1", [
+        farm_id,
+      ]);
+      if (Array.isArray(water_src_ids)) {
+        for (const water_src_id of water_src_ids) {
+          await client.query(
+            "INSERT INTO farms_water_src (farm_id, water_src_id) VALUES ($1, $2)",
+            [farm_id, water_src_id],
+          );
+        }
       }
-    }
-
-    await pool.query("COMMIT");
+    });
     logger.info("updateFarm - Success", { farm_id });
     res.json({ message: "Farm updated successfully" });
   } catch (error) {
-    await pool.query("ROLLBACK");
-    logger.error("updateFarm - Error:", { farm_id, error });
-    res.status(500).json({ message: "Error updating farm", error });
+    return farmError(res, "Error updating farm", error);
   }
 };
 
@@ -340,8 +350,8 @@ exports.isdeleteFarm = async (req, res) => {
 
   try {
     const result = await pool.query(
-      `UPDATE farms SET is_delete = true WHERE farm_id = $1 RETURNING *`,
-      [id],
+      `UPDATE farms SET is_delete = true WHERE farm_id = $1 AND (user_id = $2 OR current_user = 'agrhi_admin') RETURNING *`,
+      [id, req.user_id],
     );
     if (result.rowCount === 0) {
       logger.warn("isdeleteFarm - Not found", { id });
@@ -419,9 +429,9 @@ exports.getCropById = async (req, res) => {
       LEFT JOIN crop_types ct ON pl.crop_type_id = ct.crop_type_id
       LEFT JOIN farms f ON uc.farm_id = f.farm_id
       LEFT JOIN user_details ud ON f.user_id = ud.user_id
-      WHERE f.farm_id = $1 AND uc.is_delete = false AND uc.is_active = true
+      WHERE f.farm_id = $1 AND (f.user_id = $2 OR current_user = 'agrhi_admin') AND uc.is_delete = false AND uc.is_active = true
     `;
-    const result = await pool.query(sql, [id]);
+    const result = await pool.query(sql, [id, req.user_id]);
     logger.info("getCropById - Success", { id, count: result.rowCount });
     res.json(result.rows);
   } catch (error) {
@@ -449,9 +459,9 @@ exports.getCropHistoryById = async (req, res) => {
       LEFT JOIN crop_types ct ON pl.crop_type_id = ct.crop_type_id
       LEFT JOIN farms f ON uc.farm_id = f.farm_id
       LEFT JOIN user_details ud ON f.user_id = ud.user_id
-      WHERE f.farm_id = $1 AND uc.is_delete = false AND uc.is_active = false
+      WHERE f.farm_id = $1 AND (f.user_id = $2 OR current_user = 'agrhi_admin') AND uc.is_delete = false AND uc.is_active = false
     `;
-    const result = await pool.query(sql, [id]);
+    const result = await pool.query(sql, [id, req.user_id]);
     logger.info("getCropHistoryById - Success", { id, count: result.rowCount });
     res.json(result.rows);
   } catch (error) {
@@ -481,10 +491,10 @@ exports.getFarmCropOptions = async (req, res) => {
       LEFT JOIN irrigation_method im ON fi.irrigation_id = im.irrigation_id
       LEFT JOIN farms_water_src fws ON f.farm_id = fws.farm_id
       LEFT JOIN water_src ws ON fws.water_src_id = ws.water_src_id
-      WHERE f.farm_id = $1
+      WHERE f.farm_id = $1 AND (f.user_id = $2 OR current_user = 'agrhi_admin')
       GROUP BY f.farm_id
     `;
-    const result = await pool.query(sql, [id]);
+    const result = await pool.query(sql, [id, req.user_id]);
     logger.info("getFarmCropOptions - Success", { id });
     res.json(
       result.rows[0] || {
@@ -518,53 +528,54 @@ exports.addCrop = async (req, res) => {
   logger.info("addCrop - Request", { farm_id, plant_id });
 
   try {
-    await pool.query("BEGIN");
+    const saved = await pool.accountTransaction(async (client) => {
+      const cropId =
+        user_crop_id ||
+        (await generateUniqueId(client, "user_crops", "user_crop_id"));
 
-    const cropId =
-      user_crop_id ||
-      (await generateUniqueId(pool, "user_crops", "user_crop_id"));
+      const result = await client.query(
+        `INSERT INTO user_crops (
+          user_crop_id, farm_id, plant_id, planting_date, harvest_date,
+          field_size, status, is_active, is_delete
+        ) SELECT $1,farm_id,$3,$4,$5,$6,$7,$8,$9 FROM farms
+        WHERE farm_id=$2 AND (user_id=$10 OR current_user='agrhi_admin')
+        ON CONFLICT (user_crop_id) DO UPDATE SET
+          farm_id = EXCLUDED.farm_id,
+          plant_id = EXCLUDED.plant_id,
+          planting_date = EXCLUDED.planting_date,
+          harvest_date = EXCLUDED.harvest_date,
+          field_size = EXCLUDED.field_size,
+          status = EXCLUDED.status,
+          is_active = EXCLUDED.is_active,
+          is_delete = EXCLUDED.is_delete
+        WHERE EXISTS (
+          SELECT 1 FROM farms existing
+          WHERE existing.farm_id=user_crops.farm_id AND (existing.user_id=$10 OR current_user='agrhi_admin')
+        ) RETURNING *`,
+        [
+          cropId,
+          farm_id,
+          plant_id,
+          planting_date,
+          harvest_date,
+          field_size,
+          status,
+          is_active,
+          is_delete,
+          req.user_id,
+        ],
+      );
 
-    const result = await pool.query(
-      `INSERT INTO user_crops (
-        user_crop_id, farm_id, plant_id, planting_date, harvest_date,
-        field_size, status, is_active, is_delete
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      ON CONFLICT (user_crop_id) DO UPDATE SET
-        farm_id = EXCLUDED.farm_id,
-        plant_id = EXCLUDED.plant_id,
-        planting_date = EXCLUDED.planting_date,
-        harvest_date = EXCLUDED.harvest_date,
-        field_size = EXCLUDED.field_size,
-        status = EXCLUDED.status,
-        is_active = EXCLUDED.is_active,
-        is_delete = EXCLUDED.is_delete
-      RETURNING *`,
-      [
-        cropId,
-        farm_id,
-        plant_id,
-        planting_date,
-        harvest_date,
-        field_size,
-        status,
-        is_active,
-        is_delete,
-      ],
-    );
-
-    await pool.query("COMMIT");
-    logger.info("addCrop - Success", { cropId, farm_id });
+      if (!result.rowCount) throw unavailable();
+      return result.rows[0];
+    });
     res.json({
       message: "Crop added",
-      crop: result.rows[0],
-      user_crop_id: cropId,
+      crop: saved,
+      user_crop_id: saved.user_crop_id,
     });
   } catch (error) {
-    await pool.query("ROLLBACK");
-    logger.error("addCrop - Error:", error);
-    res
-      .status(500)
-      .json({ message: "Error adding crop", error: error.message || error });
+    return farmError(res, "Error adding crop", error);
   }
 };
 
@@ -584,40 +595,38 @@ exports.updateCrop = async (req, res) => {
   logger.info("updateCrop - Request", { id });
 
   try {
-    await pool.query("BEGIN");
+    const saved = await pool.accountTransaction(async (client) => {
+      const result = await client.query(
+        `UPDATE user_crops
+         SET farm_id=$1, plant_id=$2, planting_date=$3, harvest_date=$4,
+             field_size=$5, status=$6, is_active=$7, is_delete=$8
+         WHERE user_crop_id=$9
+           AND EXISTS (SELECT 1 FROM farms f WHERE f.farm_id=user_crops.farm_id AND (f.user_id=$10 OR current_user='agrhi_admin'))
+           AND EXISTS (SELECT 1 FROM farms f WHERE f.farm_id=$1 AND (f.user_id=$10 OR current_user='agrhi_admin'))
+         RETURNING *`,
+        [
+          farm_id,
+          plant_id,
+          planting_date,
+          harvest_date,
+          field_size,
+          status,
+          is_active,
+          is_delete,
+          id,
+          req.user_id,
+        ],
+      );
 
-    const result = await pool.query(
-      `UPDATE user_crops
-       SET farm_id=$1, plant_id=$2, planting_date=$3, harvest_date=$4,
-           field_size=$5, status=$6, is_active=$7, is_delete=$8
-       WHERE user_crop_id=$9
-       RETURNING *`,
-      [
-        farm_id,
-        plant_id,
-        planting_date,
-        harvest_date,
-        field_size,
-        status,
-        is_active,
-        is_delete,
-        id,
-      ],
-    );
-
-    if (result.rowCount === 0) {
-      throw new Error(`Crop with ID ${id} not found`);
-    }
-
-    await pool.query("COMMIT");
+      if (result.rowCount === 0) {
+        throw unavailable();
+      }
+      return result.rows[0];
+    });
     logger.info("updateCrop - Success", { id });
-    res.json({ message: "Crop updated", crop: result.rows[0] });
+    res.json({ message: "Crop updated", crop: saved });
   } catch (error) {
-    await pool.query("ROLLBACK");
-    logger.error("updateCrop - Error:", { id, error });
-    res
-      .status(500)
-      .json({ message: "Error updating crop", error: error.message || error });
+    return farmError(res, "Error updating crop", error);
   }
 };
 
@@ -628,8 +637,10 @@ exports.isdeleteCrop = async (req, res) => {
 
   try {
     const result = await pool.query(
-      `UPDATE user_crops SET is_delete = true WHERE user_crop_id = $1 RETURNING *`,
-      [id],
+      `UPDATE user_crops SET is_delete = true WHERE user_crop_id = $1
+        AND EXISTS (SELECT 1 FROM farms f WHERE f.farm_id=user_crops.farm_id AND (f.user_id=$2 OR current_user='agrhi_admin'))
+        RETURNING *`,
+      [id, req.user_id],
     );
     if (result.rowCount === 0) {
       logger.warn("isdeleteCrop - Not found", { id });

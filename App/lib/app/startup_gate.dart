@@ -8,9 +8,11 @@ class StartupGate extends StatefulWidget {
     super.key,
     required this.initialize,
     required this.builder,
+    this.afterFirstAppFrame,
   });
   final Future<String?> Function() initialize;
   final Widget Function(String? payload) builder;
+  final VoidCallback? afterFirstAppFrame;
 
   @override
   State<StartupGate> createState() => _StartupGateState();
@@ -19,6 +21,7 @@ class StartupGate extends StatefulWidget {
 class _StartupGateState extends State<StartupGate> {
   late Future<String?> _startup;
   bool _starting = false;
+  bool _scheduledAppFrame = false;
   @override
   void initState() {
     super.initState();
@@ -60,6 +63,12 @@ class _StartupGateState extends State<StartupGate> {
             },
           ),
         );
+      }
+      if (!_scheduledAppFrame && widget.afterFirstAppFrame != null) {
+        _scheduledAppFrame = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) widget.afterFirstAppFrame?.call();
+        });
       }
       return widget.builder(snapshot.data);
     },

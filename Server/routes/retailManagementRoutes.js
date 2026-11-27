@@ -2,13 +2,14 @@ const express = require("express");
 const router = express.Router();
 const retailService = require("../services/retailManagementServices");
 const jwtChecker = require("../middleware/jwtChecker");
+const { requireTerms } = require("../services/termsServices");
 const adminChecker = require("../middleware/adminChecker");
 const logger = require("../utils/logger");
 
 // ─── Retailer Routes ───────────────────────────────────────────────
 
 // Farmer/user creates their own retailer profile
-router.post("/createretailers", jwtChecker, (req, res, next) => {
+router.post("/createretailers", jwtChecker, requireTerms, (req, res, next) => {
   retailService.createRetailer(req, res, next);
 });
 
@@ -17,6 +18,7 @@ router.post(
   "/createretailersadmin",
   jwtChecker,
   adminChecker,
+  requireTerms,
   (req, res, next) => {
     retailService.createRetailerAdmin(req, res, next);
   },
@@ -35,7 +37,7 @@ router.get("/getretail/:id", jwtChecker, (req, res, next) => {
   retailService.getRetailerByRetailId(req, res, next);
 });
 
-router.put("/updateretailers/:id", jwtChecker, (req, res, next) => {
+router.put("/updateretailers/:id", jwtChecker, requireTerms, (req, res, next) => {
   retailService.updateRetailer(req, res, next);
 });
 
@@ -51,7 +53,7 @@ router.get("/retailers-with-products", jwtChecker, (req, res, next) => {
 
 // ─── Product Routes ────────────────────────────────────────────────
 
-router.post("/createproducts", jwtChecker, (req, res, next) => {
+router.post("/createproducts", jwtChecker, requireTerms, (req, res, next) => {
   retailService.createProduct(req, res, next);
 });
 
@@ -59,7 +61,7 @@ router.get("/getproducts/retailer/:id", jwtChecker, (req, res, next) => {
   retailService.getProductsByRetailer(req, res, next);
 });
 
-router.put("/updateproducts/:id", jwtChecker, (req, res, next) => {
+router.put("/updateproducts/:id", jwtChecker, requireTerms, (req, res, next) => {
   retailService.updateProduct(req, res, next);
 });
 

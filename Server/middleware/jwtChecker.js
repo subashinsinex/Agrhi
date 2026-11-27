@@ -1,6 +1,55 @@
 const jwt = require("jsonwebtoken");
-const { asyncLocalStorage } = require("../db/database");
+const { asyncLocalStorage, basePool } = require("../db/database");
+const { validBinding } = require("../services/credentialBinding");
 const SECRET_KEY = process.env.SECRET_KEY;
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+async function canAccessAccount(req, res, token) {
+  const deletionConfigured = Boolean(process.env.AGRHI_DELETION_SECRET);
+  const writesFile = deletionConfigured && req.method === 'POST' && /^\/api\/(?:community\/createPost|profile\/upload-photo|sync\/images\/upload|shop-images\/upload|product-images\/upload(?:-farm)?)\/?(?:\?|$)/i.test(req.originalUrl);
+  let client;
+  try {
+    if (writesFile) {
+      client = await basePool.connect();
+      await client.query('BEGIN');
+    }
+    const result = await (client || basePool).query(
+      `SELECT password${deletionConfigured ? ', deletion_started_at' : ''}
+       FROM users_auth WHERE user_id=$1 ${client ? 'FOR KEY SHARE' : ''}`,
+      [req.user_id],
+    );
+    const account = result.rows[0];
+    if (deletionConfigured && (!account || account.deletion_started_at)) {
+      res.status(410).json({ success: false, code: 'ACCOUNT_REMOVAL', message: 'Account access has ended' });
+      return false;
+    }
+    if (!validBinding(token, account?.password, SECRET_KEY, "access")) {
+      res.status(401).json({ success: false, message: "Invalid or expired account session" });
+      return false;
+    }
+    if (client) {
+      const held = client;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        held.query('ROLLBACK').then(() => held.release(), () => held.release(true));
+      };
+      res.once('finish', release);
+      res.once('close', release);
+      client = null;
+    }
+    return true;
+  } catch {
+    res.status(503).json({ success: false, message: 'Account access is temporarily unavailable' });
+    return false;
+  } finally {
+    if (client) {
+      try { await client.query('ROLLBACK'); client.release(); }
+      catch { client.release(true); }
+    }
+  }
+}
 
 const jwtChecker = (req, res, next) => {
   const authorizationHeader = req.headers["authorization"];
@@ -12,7 +61,7 @@ const jwtChecker = (req, res, next) => {
     });
   }
 
-  const token = authorizationHeader.split(" ")[1];
+  const token = /^Bearer (\S+)$/i.exec(authorizationHeader)?.[1];
 
   if (!token) {
     return res.status(401).json({
@@ -21,8 +70,8 @@ const jwtChecker = (req, res, next) => {
     });
   }
 
-  jwt.verify(token, SECRET_KEY, (err, decoded) => {
-    if (err) {
+  jwt.verify(token, SECRET_KEY, { algorithms: ["HS256"] }, async (err, decoded) => {
+    if (err || !decoded || typeof decoded !== "object") {
       return res
         .status(401)
         .json({
@@ -31,13 +80,13 @@ const jwtChecker = (req, res, next) => {
         });
     }
 
-    req.user_id = decoded.user_id || decoded.id;
-    console.log("✅ jwtChecker userId:", req.user_id);
+    req.user_id = decoded.user_id;
+    if (typeof req.user_id !== "string" || !uuid.test(req.user_id)) {
+      return res.status(401).json({ success: false, message: 'Invalid account session' });
+    }
+    if (!await canAccessAccount(req, res, decoded)) return;
 
     asyncLocalStorage.run({ userId: req.user_id }, () => {
-      // Verify the store is accessible immediately inside run()
-      const store = asyncLocalStorage.getStore();
-      console.log("✅ ALS store inside run():", store);
       next();
     });
   });

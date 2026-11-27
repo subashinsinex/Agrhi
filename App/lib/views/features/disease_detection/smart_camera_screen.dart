@@ -43,6 +43,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
   }
 
   CameraController? _cameraController;
+  bool _initializationFailed = false;
   bool _isInitialized = false;
   bool _isDetecting = false;
   bool _isPlantDetected = false;
@@ -127,11 +128,15 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
               return;
             }
             _cameraController = controller;
-            setState(() => _isInitialized = true);
+            setState(() {
+              _isInitialized = true;
+              _initializationFailed = false;
+            });
             _startLiveDetection();
           } catch (error) {
             await controller?.dispose();
-            if (mounted && _cameraActive) {
+            if (mounted && _cameraActive && generation == _cameraGeneration) {
+              setState(() => _initializationFailed = true);
               _showErrorSnackBar(AppFailure.from(error).message);
             }
           }
@@ -257,7 +262,9 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
     if (!_canCapture()) return;
 
     setState(() => _isCapturing = true);
-    _captureController.forward().then((_) => _captureController.reverse());
+    _captureController.forward().then((_) {
+      if (mounted) _captureController.reverse();
+    });
 
     String? tempImagePath;
     String? tempCroppedPath;
@@ -266,8 +273,11 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
       _detectionTimer?.cancel();
       await Future.delayed(const Duration(milliseconds: 100));
 
-      final imageFile = await _cameraController!.takePicture();
+      final camera = _cameraController;
+      if (!mounted || camera == null || !camera.value.isInitialized) return;
+      final imageFile = await camera.takePicture();
       tempImagePath = imageFile.path;
+      if (!mounted) return;
 
       tempCroppedPath = await _cropImageToFocusBox(tempImagePath);
       if (tempCroppedPath == null) {
@@ -275,6 +285,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
       }
 
       // ✅ Save to permanent location
+      if (!mounted) return;
       final permanentPath = await _savePermanentImage(tempCroppedPath);
       if (permanentPath == null) {
         throw Exception('Failed to save permanent image');
@@ -423,17 +434,43 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
   Widget _buildLoadingScreen() {
     return Scaffold(
       backgroundColor: Colors.black,
-      body: Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: const [
-            CircularProgressIndicator(color: AppColors.primaryGreen),
-            SizedBox(height: 16),
-            SmartReTranslator(
-              text: 'Initializing smart camera...',
-              style: TextStyle(color: Colors.white, fontSize: 16),
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!_initializationFailed)
+                  const CircularProgressIndicator(
+                    color: Colors.white,
+                    semanticsLabel: 'Starting camera',
+                  ),
+                const SizedBox(height: 16),
+                SmartReTranslator(
+                  text: _initializationFailed
+                      ? 'Camera unavailable. Check camera permission in Settings, or go back to choose a photo.'
+                      : 'Starting camera',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 16),
+                ),
+                const SizedBox(height: 16),
+                if (_initializationFailed)
+                  FilledButton(
+                    onPressed: () {
+                      setState(() => _initializationFailed = false);
+                      _initializeCamera();
+                    },
+                    child: const SmartReTranslator(text: 'Retry camera'),
+                  ),
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: TextButton.styleFrom(foregroundColor: Colors.white),
+                  child: const SmartReTranslator(text: 'Back'),
+                ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -562,6 +599,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
         borderRadius: BorderRadius.circular(12),
       ),
       child: IconButton(
+        tooltip: 'Close camera',
         icon: const Icon(Icons.close, color: Colors.white),
         onPressed: () => Navigator.pop(context),
       ),
@@ -674,51 +712,55 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
   }
 
   Widget _buildCaptureButton() {
-    return GestureDetector(
-      onTap: _isCapturing ? null : _captureImage,
-      child: AnimatedOpacity(
-        opacity: _isCapturing ? 0.5 : 1.0,
-        duration: const Duration(milliseconds: 200),
-        child: Container(
-          width: 80,
-          height: 80,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: Colors.white,
-            border: Border.all(
-              color: _isPlantDetected ? _getBoxColor() : Colors.white70,
-              width: 5,
+    return Tooltip(
+      message: _isCapturing ? 'Capturing photo' : 'Capture photo',
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: _isCapturing ? null : _captureImage,
+        child: AnimatedOpacity(
+          opacity: _isCapturing ? 0.5 : 1.0,
+          duration: const Duration(milliseconds: 200),
+          child: Container(
+            width: 80,
+            height: 80,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.white,
+              border: Border.all(
+                color: _isPlantDetected ? _getBoxColor() : Colors.white70,
+                width: 5,
+              ),
+              boxShadow: _isPlantDetected && !_isCapturing
+                  ? [
+                      BoxShadow(
+                        color: _getBoxColor().withOpacity(0.5),
+                        blurRadius: 20,
+                        spreadRadius: 5,
+                      ),
+                    ]
+                  : [],
             ),
-            boxShadow: _isPlantDetected && !_isCapturing
-                ? [
-                    BoxShadow(
-                      color: _getBoxColor().withOpacity(0.5),
-                      blurRadius: 20,
-                      spreadRadius: 5,
-                    ),
-                  ]
-                : [],
-          ),
-          child: _isCapturing
-              ? const Center(
-                  child: SizedBox(
-                    width: 30,
-                    height: 30,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 3,
-                      valueColor: AlwaysStoppedAnimation(
-                        AppColors.primaryGreen,
+            child: _isCapturing
+                ? const Center(
+                    child: SizedBox(
+                      width: 30,
+                      height: 30,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 3,
+                        valueColor: AlwaysStoppedAnimation(
+                          AppColors.primaryGreen,
+                        ),
                       ),
                     ),
+                  )
+                : Icon(
+                    Icons.camera_alt,
+                    size: 36,
+                    color: _isPlantDetected
+                        ? AppColors.primaryGreen
+                        : Colors.grey,
                   ),
-                )
-              : Icon(
-                  Icons.camera_alt,
-                  size: 36,
-                  color: _isPlantDetected
-                      ? AppColors.primaryGreen
-                      : Colors.grey,
-                ),
+          ),
         ),
       ),
     );
@@ -786,6 +828,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: IconButton(
+                  tooltip: 'Close camera',
                   icon: const Icon(Icons.close, color: Colors.white),
                   onPressed: () => Navigator.pop(context),
                 ),
@@ -980,8 +1023,8 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
         backgroundColor: isGoodQuality
             ? Colors.white.withOpacity(0.2)
             : const Color(0xFFFF9800),
-        foregroundColor: Colors.white,
-        padding: const EdgeInsets.symmetric(vertical: 16),
+        foregroundColor: isGoodQuality ? Colors.white : Colors.black87,
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 10),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
           side: BorderSide(
@@ -1002,7 +1045,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
         style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
       ),
       style: ElevatedButton.styleFrom(
-        backgroundColor: const Color(0xFF4CAF50),
+        backgroundColor: AppColors.primaryGreen,
         foregroundColor: Colors.white,
         padding: const EdgeInsets.symmetric(vertical: 16),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),

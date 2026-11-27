@@ -36,13 +36,6 @@ class _CropHistoryScreenState extends State<CropHistoryScreen> {
     return '0';
   }
 
-  double _toDouble(dynamic value) {
-    if (value == null) return 0.0;
-    if (value is num) return value.toDouble();
-    if (value is String) return double.tryParse(value) ?? 0.0;
-    return 0.0;
-  }
-
   String _formatDateOnly(String? dateTimeString) {
     if (dateTimeString == null || dateTimeString.isEmpty) return '';
     try {

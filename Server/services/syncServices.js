@@ -2,6 +2,15 @@ const { basePool } = require("../db/database");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("../utils/logger");
 
+const exclusiveDiagnosisImage = `
+  EXISTS (SELECT 1 FROM disease_analysis_results d WHERE d.image_id=i.image_id AND d.user_id=$2)
+  AND NOT EXISTS (SELECT 1 FROM disease_analysis_results d WHERE d.image_id=i.image_id AND d.user_id IS DISTINCT FROM $2)
+  AND NOT EXISTS (SELECT 1 FROM farmer_products WHERE image_id=i.image_id)
+  AND NOT EXISTS (SELECT 1 FROM retailer_products WHERE image_id=i.image_id)
+  AND NOT EXISTS (SELECT 1 FROM retailers WHERE image_id=i.image_id)`;
+
+const unavailableImage = () => Object.assign(new Error("Analysis image unavailable"), { status: 404 });
+
 // Generate unique UUID for any table
 async function generateUniqueId(client, tableName, idColumn) {
   logger.info("Generating unique ID", { tableName, idColumn });
@@ -43,14 +52,12 @@ async function batchUploadAnalyses(userId, analyses) {
       // Validate required fields
       if (
         !analysis.id ||
-        !analysis.user_id ||
+        analysis.user_id !== userId ||
         !analysis.plant_id ||
         !analysis.disease_id ||
         analysis.confidence === undefined
       ) {
-        logger.error("Invalid analysis data", analysis);
-
-        throw new Error(`Invalid analysis data: ${JSON.stringify(analysis)}`);
+        throw Object.assign(new Error("Invalid analysis data"), { status: 400 });
       }
 
       // Create image placeholder if image_id is provided
@@ -59,30 +66,22 @@ async function batchUploadAnalyses(userId, analyses) {
           imageId: analysis.image_id,
         });
 
-        const existingImage = await client.query(
-          "SELECT image_id FROM images WHERE image_id = $1",
+        const inserted = await client.query(
+          `INSERT INTO images (image_id, image_url) VALUES ($1, '/uploads/images/pending')
+           ON CONFLICT (image_id) DO NOTHING`,
           [analysis.image_id],
         );
-
-        if (existingImage.rows.length === 0) {
-          await client.query(
-            `INSERT INTO images (image_id, image_url)
-             VALUES ($1, $2)`,
-            [analysis.image_id, "/uploads/images/pending"],
+        if (!inserted.rowCount) {
+          const existing = await client.query(
+            `SELECT 1 FROM images i WHERE i.image_id=$1 AND ${exclusiveDiagnosisImage} FOR UPDATE OF i`,
+            [analysis.image_id, userId],
           );
-
-          logger.info("Image placeholder created", {
-            imageId: analysis.image_id,
-          });
-        } else {
-          logger.info("Image already exists", {
-            imageId: analysis.image_id,
-          });
+          if (!existing.rowCount) throw unavailableImage();
         }
       }
 
       // Insert/update analysis
-      await client.query(
+      const saved = await client.query(
         `INSERT INTO disease_analysis_results
         (
           id,
@@ -96,7 +95,8 @@ async function batchUploadAnalyses(userId, analyses) {
         VALUES ($1, $2, $3, $4, $5, $6, $7)
         ON CONFLICT (id) DO UPDATE SET
           confidence = EXCLUDED.confidence,
-          disease_id = EXCLUDED.disease_id`,
+          disease_id = EXCLUDED.disease_id
+        WHERE disease_analysis_results.user_id = EXCLUDED.user_id`,
         [
           analysis.id,
           analysis.user_id,
@@ -107,6 +107,7 @@ async function batchUploadAnalyses(userId, analyses) {
           analysis.created_at || new Date().toISOString(),
         ],
       );
+      if (!saved.rowCount) throw unavailableImage();
 
       uploadedIds.push(analysis.id);
     }
@@ -208,24 +209,26 @@ async function getAnalysisChanges(userId, since = null) {
   };
 }
 
-// Save uploaded image metadata
-async function saveImageMetadata(imageId, imageUrl) {
-  logger.info("Saving image metadata", {
-    imageId,
-    imageUrl,
-  });
-
-  await basePool.query(
-    `INSERT INTO images (image_id, image_url)
-     VALUES ($1, $2)
-     ON CONFLICT (image_id) DO UPDATE SET
-       image_url = EXCLUDED.image_url`,
-    [imageId, imageUrl],
+async function ownsDiagnosisMedia(actorId, url) {
+  const { rowCount } = await basePool.query(
+    `SELECT 1 FROM images i WHERE i.image_url=$1 AND ${exclusiveDiagnosisImage}
+     AND NOT EXISTS (
+       SELECT 1 FROM images other WHERE lower(other.image_url)=lower(i.image_url) AND other.image_id<>i.image_id
+     )`,
+    [url, actorId],
   );
+  return rowCount === 1;
+}
 
-  logger.info("Image metadata saved", {
-    imageId,
-  });
+// Preserve the existing image URL for a retried upload after a lost response.
+async function saveImageMetadata(imageId, imageUrl, userId) {
+  const { rows: [image] } = await basePool.query(
+    `UPDATE images i SET image_url=COALESCE(NULLIF(i.image_url, '/uploads/images/pending'), $3)
+     WHERE i.image_id=$1 AND ${exclusiveDiagnosisImage} RETURNING image_url`,
+    [imageId, userId, imageUrl],
+  );
+  if (!image) throw unavailableImage();
+  return image.image_url;
 }
 
 module.exports = {
@@ -233,4 +236,5 @@ module.exports = {
   batchUploadAnalyses,
   getAnalysisChanges,
   saveImageMetadata,
+  ownsDiagnosisMedia,
 };

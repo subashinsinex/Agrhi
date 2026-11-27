@@ -1,21 +1,19 @@
-import 'dart:convert';
-import 'dart:io';
-import 'package:agrhi/core/utils/system_ui.dart';
+import 'package:agrhi/views/components/dashboard_hero_header.dart';
+import 'dart:async';
+import 'package:agrhi/services/farm_store_service.dart';
 import 'package:agrhi/services/session_coordinator.dart';
-import 'package:agrhi/controllers/post_upload_controller.dart';
+import 'dart:convert';
+import 'package:agrhi/core/utils/system_ui.dart';
+import 'package:agrhi/services/session_data_service.dart';
+import 'package:agrhi/core/errors/app_failure.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
-import 'package:agrhi/data/database/database_helper.dart';
 import 'package:agrhi/controllers/connectivity_controller.dart';
 import 'package:agrhi/controllers/language_controller.dart';
-import 'package:agrhi/services/notification_service.dart';
-import 'package:agrhi/services/reminders_manager.dart';
-import 'package:agrhi/services/retail_service.dart';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/auth/login_screen.dart';
 import 'package:agrhi/views/components/feature_grid.dart';
@@ -24,6 +22,7 @@ import 'package:agrhi/views/components/upcoming_notification_card.dart';
 import 'package:agrhi/views/components/weather_card.dart';
 import 'package:agrhi/views/features/feedback_screen.dart';
 import 'package:agrhi/views/shared/language_switcher.dart';
+import 'package:agrhi/views/features/moderation/account_safety_screen.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/features/about_screen.dart';
 import 'package:agrhi/views/features/map.dart';
@@ -37,12 +36,16 @@ import 'package:agrhi/views/features/disease_detection/model_manager_screen.dart
 import 'package:agrhi/views/features/farm_store/farm_product_screen.dart';
 import 'package:agrhi/views/features/farm_store/setup_screen.dart';
 import 'package:agrhi/views/features/market_place/market_place_screen.dart';
+import 'package:agrhi/views/features/community/community_screen.dart';
 import 'package:agrhi/views/features/subsidy_screen.dart';
+import 'package:agrhi/views/features/moderation/my_reported_content_screen.dart';
 
 import 'package:agrhi/core/utils/page_transitions.dart';
 
 class DashboardScreen extends StatefulWidget {
-  const DashboardScreen({super.key});
+  const DashboardScreen({super.key, this.profileRefresh});
+
+  final Future<void>? profileRefresh;
 
   @override
   State<DashboardScreen> createState() => _DashboardScreenState();
@@ -55,6 +58,9 @@ class _DashboardScreenState extends State<DashboardScreen>
   bool isLoadingProfile = true;
   bool isRefreshingDashboard = false;
   bool _loggingOut = false;
+  bool _openingFarmStore = false;
+  bool _checkedShopStatus = false;
+  int _profileRead = 0;
 
   final GlobalKey<WeatherCardState> weatherCardKey =
       GlobalKey<WeatherCardState>();
@@ -73,10 +79,13 @@ class _DashboardScreenState extends State<DashboardScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.profileRefresh?.then((_) {
+      if (mounted) unawaited(loadUserData());
+    });
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      refreshDashboard();
+      unawaited(loadUserData());
       preloadDashboardPhrases();
     });
   }
@@ -97,33 +106,21 @@ class _DashboardScreenState extends State<DashboardScreen>
   Future<void> refreshDashboard({bool forceWeatherRefresh = false}) async {
     if (!mounted || isRefreshingDashboard) return;
 
-    setState(() => isRefreshingDashboard = true);
+    isRefreshingDashboard = true;
 
     try {
-      await loadUserData();
-      if (!mounted) return;
-
-      final weatherState = weatherCardKey.currentState;
-      if (weatherState != null) {
-        await weatherState.refreshWeather(
-          forceRefresh: forceWeatherRefresh,
-          showLoaderOnlyIfEmpty: false,
-        );
-      }
-      if (!mounted) return;
-
-      setState(() {
-        notificationRefreshKey++;
-      });
+      final weather = weatherCardKey.currentState;
+      setState(() => notificationRefreshKey++);
+      await Future.wait([
+        loadUserData(),
+        if (weather != null)
+          weather.refreshWeather(forceRefresh: forceWeatherRefresh),
+      ]);
     } catch (e, stackTrace) {
       debugPrint('DASHBOARD_REFRESH_ERROR: $e');
       debugPrintStack(stackTrace: stackTrace);
     } finally {
-      if (mounted) {
-        setState(() => isRefreshingDashboard = false);
-      } else {
-        isRefreshingDashboard = false;
-      }
+      isRefreshingDashboard = false;
     }
   }
 
@@ -223,6 +220,7 @@ class _DashboardScreenState extends State<DashboardScreen>
 
   Future<void> loadUserData() async {
     if (!mounted) return;
+    final request = ++_profileRead;
 
     if (userData == null) {
       setState(() => isLoadingProfile = true);
@@ -299,7 +297,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           (normalizedProfile['category']?.toString().trim().isNotEmpty ??
               false);
 
-      if (!mounted) return;
+      if (!mounted || request != _profileRead) return;
 
       setState(() {
         userData = hasUsefulData
@@ -328,7 +326,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       debugPrint('Error loading user data: $e');
       debugPrintStack(stackTrace: stackTrace);
 
-      if (!mounted) return;
+      if (!mounted || request != _profileRead) return;
 
       setState(() {
         userData = {
@@ -377,22 +375,55 @@ class _DashboardScreenState extends State<DashboardScreen>
       return;
     }
 
+    if (_openingFarmStore) return;
+    _openingFarmStore = true;
     try {
-      final allValues = await storage.readAll();
-      final hasShopPlace =
-          allValues['hasshopplace'] ?? allValues['has_shop_place'];
+      final hasShopPlace = await SessionCoordinator.instance.run(() async {
+        if (!_checkedShopStatus) {
+          final result = await FarmStoreService.getMyShopPlace();
+          if (result['success'] == true) {
+            final hasLocation = result['hasLocation'] == true;
+            await storage.write(
+              key: 'has_shop_place',
+              value: hasLocation.toString(),
+            );
+            if (hasLocation) {
+              await storage.write(
+                key: 'shop_place_data',
+                value: jsonEncode(result['shopPlace']),
+              );
+            } else {
+              await storage.delete(key: 'shop_place_data');
+            }
+            _checkedShopStatus = true;
+            return hasLocation;
+          }
+        }
+        final stored =
+            await storage.read(key: 'has_shop_place') ??
+            await storage.read(key: 'hasshopplace');
+        if (stored == null) {
+          throw const AppFailure(
+            'Farm Store unavailable',
+            'Could not check your shop setup. Please try again.',
+          );
+        }
+        return stored == 'true';
+      });
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
 
-      if (!mounted) return;
-
-      if (hasShopPlace == 'true') {
-        Navigator.push(context, smoothPageRoute(const FarmProductsScreen()));
-      } else {
-        Navigator.push(context, smoothPageRoute(const SetupScreen()));
+      Navigator.push(
+        context,
+        smoothPageRoute(
+          hasShopPlace ? const FarmProductsScreen() : const SetupScreen(),
+        ),
+      );
+    } catch (error) {
+      if (mounted) {
+        showSnackBar(AppFailure.from(error).message, AppColors.errorColor);
       }
-    } catch (e) {
-      debugPrint('Error reading shop place flag: $e');
-      if (!mounted) return;
-      Navigator.push(context, smoothPageRoute(const SetupScreen()));
+    } finally {
+      _openingFarmStore = false;
     }
   }
 
@@ -404,6 +435,15 @@ class _DashboardScreenState extends State<DashboardScreen>
     final isConsumer = category == 'consumer';
 
     return [
+      if (!isConsumer)
+        FeatureItem(
+          title: 'Crop Care',
+          icon: Icons.agriculture_rounded,
+          onTap: () =>
+              Navigator.push(context, smoothPageRoute(const CropCareScreen())),
+          backgroundColor: const Color(0xFFF8FAF4),
+          iconColor: const Color(0xFF497F2C),
+        ),
       FeatureItem(
         title: 'Plant Doctor',
         icon: Icons.biotech_rounded,
@@ -413,6 +453,14 @@ class _DashboardScreenState extends State<DashboardScreen>
         ),
         backgroundColor: const Color(0xFFF8FAF4),
         iconColor: const Color(0xFF2E6B2E),
+      ),
+      FeatureItem(
+        title: 'Marketplace',
+        icon: Icons.shopping_cart_rounded,
+        onTap: () =>
+            Navigator.push(context, smoothPageRoute(const MarketplaceScreen())),
+        backgroundColor: const Color(0xFFFDF8F1),
+        iconColor: const Color(0xFFB6641B),
       ),
       FeatureItem(
         title: 'Detection History',
@@ -435,21 +483,13 @@ class _DashboardScreenState extends State<DashboardScreen>
         iconColor: const Color(0xFF236C9E),
       ),
       FeatureItem(
-        title: 'Marketplace',
-        icon: Icons.shopping_cart_rounded,
-        onTap: () => navigateWithOnlineCheck(const MarketplaceScreen()),
-        backgroundColor: const Color(0xFFFDF8F1),
-        iconColor: const Color(0xFFB6641B),
+        title: 'Community',
+        icon: Icons.forum_rounded,
+        onTap: () =>
+            Navigator.push(context, smoothPageRoute(const CommunityScreen())),
+        backgroundColor: const Color(0xFFF2F8F3),
+        iconColor: const Color(0xFF287A45),
       ),
-      if (!isConsumer)
-        FeatureItem(
-          title: 'Crop Care',
-          icon: Icons.agriculture_rounded,
-          onTap: () =>
-              Navigator.push(context, smoothPageRoute(const CropCareScreen())),
-          backgroundColor: const Color(0xFFF8FAF4),
-          iconColor: const Color(0xFF497F2C),
-        ),
       if (!isConsumer)
         FeatureItem(
           title: 'Crop History',
@@ -485,9 +525,20 @@ class _DashboardScreenState extends State<DashboardScreen>
           iconColor: const Color(0xFF356F31),
         ),
       FeatureItem(
+        title: 'My reported content',
+        icon: Icons.flag_outlined,
+        onTap: () => Navigator.push(
+          context,
+          smoothPageRoute(const MyReportedContentScreen()),
+        ),
+        backgroundColor: const Color(0xFFFFF8F2),
+        iconColor: const Color(0xFFB6641B),
+      ),
+      FeatureItem(
         title: 'Subsidy',
         icon: Icons.account_balance_wallet_rounded,
-        onTap: () => navigateWithOnlineCheck(const SubsidyScreen()),
+        onTap: () =>
+            Navigator.push(context, smoothPageRoute(const SubsidyScreen())),
         backgroundColor: const Color(0xFFF9F7FC),
         iconColor: const Color(0xFF6B4594),
       ),
@@ -585,49 +636,15 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  Future<void> performBackgroundCleanup() async {
-    try {
-      await RetailService.clearCache();
-
-      await RemindersManager.instance.clearAllNotificationsOnLogout();
-      await NotificationService.debugPendingNotifications();
-
-      await DatabaseHelper.instance.resetDatabase();
-
-      await deleteDirectoryIfExists(
-        await getApplicationDocumentsDirectory(),
-        'diseaseimages',
-      );
-
-      await deleteDirectoryIfExists(
-        await getApplicationSupportDirectory(),
-        'diseaseimages',
-      );
-
-      await clearCacheDirectory();
-      // Remove credentials last, only after cleanup has actually completed.
-      await storage.deleteAll();
-    } catch (e, stackTrace) {
-      debugPrint('Error during background cleanup: $e');
-      debugPrintStack(stackTrace: stackTrace);
-      rethrow;
-    }
-  }
-
   Future<void> _logout() async {
     if (_loggingOut) return;
     setState(() => _loggingOut = true);
-    final session = SessionCoordinator.instance;
-    var ownsClose = false;
     try {
       showSnackBar(
         'Finishing active work before logout...',
         AppColors.infoColor,
       );
-      await session.beginClose();
-      ownsClose = true;
-      await performBackgroundCleanup();
-      PostUploadController.instance.clearFinishedTasks();
+      await SessionDataService.instance.signOut();
       if (!mounted) return;
       Navigator.of(context).pushAndRemoveUntil(
         smoothPageRoute(const LoginScreen()),
@@ -636,46 +653,14 @@ class _DashboardScreenState extends State<DashboardScreen>
     } catch (e) {
       if (mounted) {
         showSnackBar(
-          'Logout could not finish. Please try again.',
+          e is AppFailure
+              ? e.message
+              : 'Logout could not finish. Please try again.',
           AppColors.errorColor,
         );
       }
     } finally {
-      if (ownsClose) session.reopen();
       if (mounted) setState(() => _loggingOut = false);
-    }
-  }
-
-  Future<void> deleteDirectoryIfExists(
-    Directory baseDir,
-    String subPath,
-  ) async {
-    try {
-      final dir = Directory('${baseDir.path}/$subPath');
-      if (await dir.exists()) {
-        await dir.delete(recursive: true);
-      }
-    } catch (e) {
-      debugPrint('Error deleting $subPath: $e');
-    }
-  }
-
-  Future<void> clearCacheDirectory() async {
-    try {
-      final cacheDir = await getTemporaryDirectory();
-      if (await cacheDir.exists()) {
-        await for (final entity in cacheDir.list()) {
-          try {
-            if (entity is File) {
-              await entity.delete();
-            } else if (entity is Directory) {
-              await entity.delete(recursive: true);
-            }
-          } catch (_) {}
-        }
-      }
-    } catch (e) {
-      debugPrint('Error clearing cache: $e');
     }
   }
 
@@ -825,6 +810,15 @@ class _DashboardScreenState extends State<DashboardScreen>
       case 'about':
         Navigator.push(context, smoothPageRoute(const AboutScreen()));
         break;
+      case 'blocked_users':
+        Navigator.push(context, smoothPageRoute(const AccountSafetyScreen()));
+        break;
+      case 'account_notices':
+        Navigator.push(
+          context,
+          smoothPageRoute(const AccountSafetyScreen(notices: true)),
+        );
+        break;
       case 'logout':
         showLogoutConfirmation();
         break;
@@ -841,6 +835,9 @@ class _DashboardScreenState extends State<DashboardScreen>
     final isConsumer = category == 'consumer';
 
     final bool showDashboardSkeleton = isLoadingProfile && userData == null;
+    final features = showDashboardSkeleton
+        ? const <FeatureItem>[]
+        : buildFeatures();
 
     return AbsorbPointer(
       absorbing: _loggingOut,
@@ -861,8 +858,6 @@ class _DashboardScreenState extends State<DashboardScreen>
                     children: [
                       DashboardHeroHeader(onMenuSelected: onMenuSelected),
                       const SizedBox(height: 12),
-                      WeatherCard(key: weatherCardKey, useDeviceLocation: true),
-                      const SizedBox(height: 10),
                       if (!isConsumer) ...[
                         AnimatedSwitcher(
                           duration: const Duration(milliseconds: 300),
@@ -876,6 +871,20 @@ class _DashboardScreenState extends State<DashboardScreen>
                         ),
                         const SizedBox(height: 10),
                       ],
+                      AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 300),
+                        child: showDashboardSkeleton
+                            ? buildFeaturesSkeleton()
+                            : buildModernFeatureBoard(
+                                features.take(3).toList(),
+                                ValueKey(
+                                  'primary-$currentLanguageCode-$category',
+                                ),
+                              ),
+                      ),
+                      const SizedBox(height: 12),
+                      WeatherCard(key: weatherCardKey, useDeviceLocation: true),
+                      const SizedBox(height: 10),
                       AnimatedSwitcher(
                         duration: const Duration(milliseconds: 300),
                         child: showDashboardSkeleton
@@ -896,13 +905,13 @@ class _DashboardScreenState extends State<DashboardScreen>
                                 },
                               ),
                       ),
-                      const SizedBox(height: 10),
-                      AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 300),
-                        child: showDashboardSkeleton
-                            ? buildFeaturesSkeleton()
-                            : buildModernFeatureBoard(currentLanguageCode),
-                      ),
+                      if (features.length > 3) ...[
+                        const SizedBox(height: 16),
+                        buildModernFeatureBoard(
+                          features.skip(3).toList(),
+                          ValueKey('other-$currentLanguageCode-$category'),
+                        ),
+                      ],
                       const SizedBox(height: 20),
                     ],
                   ),
@@ -915,69 +924,10 @@ class _DashboardScreenState extends State<DashboardScreen>
     );
   }
 
-  Widget buildModernFeatureBoard(String currentLanguageCode) {
+  Widget buildModernFeatureBoard(List<FeatureItem> features, Key key) {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14),
-      child: FeatureGrid(
-        key: ValueKey('$currentLanguageCode${userData?['category'] ?? 'none'}'),
-        features: buildFeatures(),
-        childAspectRatio: 1.02,
-        spacing: 10,
-      ),
-    );
-  }
-
-  Widget buildWeatherSkeleton() {
-    return Container(
-      key: const ValueKey('weatherskeleton'),
-      margin: const EdgeInsets.symmetric(horizontal: 14),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFFD6DFC7)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.green.withOpacity(0.04),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 72,
-            height: 72,
-            decoration: BoxDecoration(
-              color: const Color(0xFFDDE7B8),
-              borderRadius: BorderRadius.circular(18),
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                skeletonLine(width: 120, height: 14),
-                const SizedBox(height: 8),
-                skeletonLine(width: 100, height: 26),
-                const SizedBox(height: 8),
-                skeletonLine(width: 130, height: 12),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Container(
-            width: 38,
-            height: 38,
-            decoration: const BoxDecoration(
-              color: Color(0xFFF0F5E4),
-              shape: BoxShape.circle,
-            ),
-          ),
-        ],
-      ),
+      child: FeatureGrid(key: key, features: features, spacing: 10),
     );
   }
 
@@ -1107,7 +1057,7 @@ class _DashboardScreenState extends State<DashboardScreen>
           border: Border.all(color: const Color(0xFFD5DEC5)),
         ),
         child: GridView.builder(
-          itemCount: 9,
+          itemCount: 3,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
           gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
@@ -1143,412 +1093,6 @@ class _DashboardScreenState extends State<DashboardScreen>
             ? Colors.white.withOpacity(0.22)
             : AppColors.primaryGreen.withOpacity(0.10),
         borderRadius: BorderRadius.circular(999),
-      ),
-    );
-  }
-}
-
-class DashboardHeroHeader extends StatelessWidget {
-  final ValueChanged<String> onMenuSelected;
-
-  const DashboardHeroHeader({super.key, required this.onMenuSelected});
-
-  @override
-  Widget build(BuildContext context) {
-    final topInset = MediaQuery.of(context).padding.top;
-
-    return Container(
-      height: 205 + topInset,
-      width: double.infinity,
-      decoration: const BoxDecoration(
-        borderRadius: BorderRadius.only(
-          bottomLeft: Radius.circular(26),
-          bottomRight: Radius.circular(26),
-        ),
-        image: DecorationImage(
-          image: AssetImage('assets/images/dashboard_bg.jpg'),
-          fit: BoxFit.cover,
-        ),
-      ),
-      child: Container(
-        decoration: BoxDecoration(
-          borderRadius: const BorderRadius.only(
-            bottomLeft: Radius.circular(26),
-            bottomRight: Radius.circular(26),
-          ),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              const Color(0xFF0A3B1F).withOpacity(0.60),
-              const Color(0xFF1C5A2A).withOpacity(0.30),
-              const Color(0xFFB6A64A).withOpacity(0.10),
-            ],
-          ),
-        ),
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(18, topInset + 14, 18, 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Spacer(),
-                  _DashboardSettingsButton(onSelected: onMenuSelected),
-                ],
-              ),
-              const Spacer(),
-              Icon(
-                Icons.eco_outlined,
-                color: Colors.lightGreen.shade300,
-                size: 36,
-              ),
-              const SizedBox(height: 6),
-              const SmartReTranslator(
-                text: 'Welcome',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 28,
-                  fontWeight: FontWeight.w800,
-                  height: 1.0,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Row(
-                children: [
-                  const Expanded(
-                    child: SmartReTranslator(
-                      text: 'Better Farming, Better Harvest.',
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: Color(0xFFFFF27E),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Icon(
-                    Icons.spa_rounded,
-                    color: Colors.lightGreen.shade300,
-                    size: 15,
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DashboardSettingsButton extends StatelessWidget {
-  final ValueChanged<String> onSelected;
-
-  const _DashboardSettingsButton({required this.onSelected});
-
-  static const double _menuWidth = 198;
-  static const double _gapBelowButton = 6;
-
-  Future<void> _openMenu(BuildContext buttonContext) async {
-    final overlay =
-        Overlay.of(buttonContext).context.findRenderObject() as RenderBox;
-    final button = buttonContext.findRenderObject() as RenderBox;
-
-    final buttonBottomRight = button.localToGlobal(
-      button.size.bottomRight(Offset.zero),
-      ancestor: overlay,
-    );
-
-    final screenSize = overlay.size;
-
-    double left = buttonBottomRight.dx - _menuWidth;
-    if (left < 12) left = 12;
-    if (left + _menuWidth > screenSize.width - 12) {
-      left = screenSize.width - _menuWidth - 12;
-    }
-
-    final top = buttonBottomRight.dy + _gapBelowButton;
-
-    final selected = await showGeneralDialog<String>(
-      context: buttonContext,
-      barrierLabel: 'Dashboard menu',
-      barrierDismissible: true,
-      barrierColor: Colors.black.withOpacity(0.08),
-      transitionDuration: const Duration(milliseconds: 220),
-      pageBuilder: (context, animation, secondaryAnimation) {
-        return SafeArea(
-          child: Stack(
-            children: [
-              Positioned.fill(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.translucent,
-                  onTap: () => Navigator.of(context).pop(),
-                ),
-              ),
-              Positioned(
-                left: left,
-                top: top,
-                width: _menuWidth,
-                child: _DashboardDropdownMenu(
-                  onSelected: (value) => Navigator.of(context).pop(value),
-                ),
-              ),
-            ],
-          ),
-        );
-      },
-      transitionBuilder: (context, animation, secondaryAnimation, child) {
-        final curved = CurvedAnimation(
-          parent: animation,
-          curve: Curves.easeOutCubic,
-          reverseCurve: Curves.easeInCubic,
-        );
-
-        return FadeTransition(
-          opacity: Tween<double>(begin: 0, end: 1).animate(curved),
-          child: SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, -0.08),
-              end: Offset.zero,
-            ).animate(curved),
-            child: child,
-          ),
-        );
-      },
-    );
-
-    if (selected != null) {
-      onSelected(selected);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Builder(
-      builder: (buttonContext) {
-        return Semantics(
-          button: true,
-          label: 'Open dashboard menu',
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: () => _openMenu(buttonContext),
-              customBorder: const CircleBorder(),
-              child: Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: LinearGradient(
-                    colors: [
-                      Colors.green.shade900.withOpacity(0.88),
-                      Colors.green.shade700.withOpacity(0.76),
-                    ],
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                  ),
-                  border: Border.all(
-                    color: Colors.white.withOpacity(0.16),
-                    width: 1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.16),
-                      blurRadius: 12,
-                      offset: const Offset(0, 6),
-                    ),
-                  ],
-                ),
-                child: const Icon(
-                  Icons.settings_outlined,
-                  color: Colors.white,
-                  size: 20,
-                ),
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _DashboardDropdownMenu extends StatelessWidget {
-  final ValueChanged<String> onSelected;
-
-  const _DashboardDropdownMenu({required this.onSelected});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: Container(
-        padding: const EdgeInsets.all(0),
-        decoration: BoxDecoration(
-          color: const Color(0xFFFDFEF9),
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFD7E3C8), width: 1),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withOpacity(0.12),
-              blurRadius: 18,
-              offset: const Offset(0, 8),
-            ),
-            BoxShadow(
-              color: Colors.green.withOpacity(0.06),
-              blurRadius: 10,
-              offset: const Offset(0, 3),
-            ),
-          ],
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _DashboardMenuAction(
-              value: 'language',
-              onSelected: onSelected,
-              child: const _DashboardMenuTile(
-                icon: Icons.language_outlined,
-                iconColor: Color(0xFF7A4BC2),
-                iconBg: Color(0xFFEDE4FB),
-                text: 'Language',
-              ),
-            ),
-            _DashboardMenuAction(
-              value: 'sync',
-              onSelected: onSelected,
-              child: const _DashboardMenuTile(
-                icon: Icons.sync_rounded,
-                iconColor: Color(0xFF2D8A57),
-                iconBg: Color(0xFFE2F4E8),
-                text: 'Sync',
-              ),
-            ),
-            _DashboardMenuAction(
-              value: 'feedback',
-              onSelected: onSelected,
-              child: const _DashboardMenuTile(
-                icon: Icons.feedback_rounded,
-                iconColor: Color(0xFF2D8A57),
-                iconBg: Color(0xFFE2F4E8),
-                text: 'Feedback',
-              ),
-            ),
-            _DashboardMenuAction(
-              value: 'about',
-              onSelected: onSelected,
-              child: const _DashboardMenuTile(
-                icon: Icons.info_outline_rounded,
-                iconColor: Color(0xFFE08A1E),
-                iconBg: Color(0xFFFFF0D9),
-                text: 'About Us',
-              ),
-            ),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: Divider(height: 1, thickness: 1, color: Color(0xFFE2EAD7)),
-            ),
-            _DashboardMenuAction(
-              value: 'logout',
-              onSelected: onSelected,
-              child: const _DashboardMenuTile(
-                icon: Icons.logout_rounded,
-                iconColor: Color(0xFFC44545),
-                iconBg: Color(0xFFFBE4E4),
-                text: 'Logout',
-                isDanger: true,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DashboardMenuAction extends StatelessWidget {
-  final String value;
-  final Widget child;
-  final ValueChanged<String> onSelected;
-
-  const _DashboardMenuAction({
-    required this.value,
-    required this.child,
-    required this.onSelected,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => onSelected(value),
-        child: child,
-      ),
-    );
-  }
-}
-
-class _DashboardMenuTile extends StatelessWidget {
-  final IconData icon;
-  final Color iconColor;
-  final Color iconBg;
-  final String text;
-  final bool isDanger;
-
-  const _DashboardMenuTile({
-    required this.icon,
-    required this.iconColor,
-    required this.iconBg,
-    required this.text,
-    this.isDanger = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 1, vertical: 3),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FBF4),
-        borderRadius: BorderRadius.circular(13),
-        border: Border.all(color: const Color(0xFFDCE7D0), width: 1),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: iconBg,
-              borderRadius: BorderRadius.circular(9),
-            ),
-            child: Icon(icon, color: iconColor, size: 16),
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: SmartReTranslator(
-              text: text,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: isDanger
-                    ? const Color(0xFFB53D3D)
-                    : const Color(0xFF244628),
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-          Icon(
-            Icons.chevron_right_rounded,
-            size: 16,
-            color: isDanger ? const Color(0xFFCC6B6B) : const Color(0xFF8AA07E),
-          ),
-        ],
       ),
     );
   }

@@ -1,9 +1,15 @@
 import { render, screen } from "@testing-library/react";
 import "@testing-library/jest-dom";
-import Feedback from "../components/feedback.jsx"; // note: match exact path/name
+import Feedback from "../components/feedback.jsx";
+import { axiosInstance } from "../api/login";
 
-test("renders feedback heading", () => {
+jest.mock("../api/login", () => ({
+  axiosInstance: { get: jest.fn() },
+}));
+
+test("renders the feedback heading after the inbox loads", async () => {
+  axiosInstance.get.mockResolvedValue({ data: [] });
   render(<Feedback />);
-  // Change text to something that is definitely on the page, e.g. the main title
-  expect(screen.getByText(/feedback/i)).toBeInTheDocument();
+  expect(await screen.findByText("Your inbox is clear")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Feedback & requests" })).toBeInTheDocument();
 });

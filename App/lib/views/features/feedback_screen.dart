@@ -1,3 +1,4 @@
+import 'package:agrhi/views/shared/screen_state_notice.dart';
 import 'package:agrhi/controllers/feedback_controller.dart';
 import 'package:agrhi/models/feedback_item.dart';
 import 'package:flutter/material.dart';
@@ -360,25 +361,27 @@ class _FeedbackScreenState extends State<FeedbackScreen>
             color: Colors.transparent,
             child: TabBar(
               controller: _tabController,
-              indicatorColor: Colors.black,
-              indicatorWeight: 4,
-              labelColor: Colors.black,
-              unselectedLabelColor: Colors.black.withOpacity(0.30),
+              indicatorColor: AppColors.primaryGreen,
+
+              labelColor: AppColors.primaryGreen,
+              unselectedLabelColor: AppColors.textPrimary,
               labelStyle: const TextStyle(
                 fontWeight: FontWeight.w600,
                 fontSize: 14,
               ),
-              tabs: const [
+              tabs: [
                 Tab(
-                  icon: Icon(Icons.feedback_outlined, size: 20),
-                  child: SmartReTranslator(
+                  height: 46 + MediaQuery.textScalerOf(context).scale(14),
+                  icon: const Icon(Icons.feedback_outlined, size: 20),
+                  child: const SmartReTranslator(
                     text: 'Feedback',
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                   ),
                 ),
                 Tab(
-                  icon: Icon(Icons.history, size: 20),
-                  child: SmartReTranslator(
+                  height: 46 + MediaQuery.textScalerOf(context).scale(14),
+                  icon: const Icon(Icons.history, size: 20),
+                  child: const SmartReTranslator(
                     text: 'History',
                     style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
                   ),
@@ -592,6 +595,9 @@ class _FeedbackScreenState extends State<FeedbackScreen>
               maxLines: 8,
               maxLength: 500,
               decoration: InputDecoration(
+                labelText: _currentShopReference == null
+                    ? 'Feedback'
+                    : 'Reason',
                 hintText: _currentShopReference != null
                     ? (isDeleteRequest
                           ? 'Explain why you want to delete this shop...'
@@ -656,6 +662,7 @@ class _FeedbackScreenState extends State<FeedbackScreen>
                       height: 20,
                       width: 20,
                       child: CircularProgressIndicator(
+                        semanticsLabel: 'Submitting feedback',
                         strokeWidth: 2.5,
                         color: Colors.white,
                       ),
@@ -847,27 +854,10 @@ class _FeedbackScreenState extends State<FeedbackScreen>
           _setHistoryError();
           return const SizedBox.shrink();
         } else if (!snapshot.hasData || snapshot.data!.isEmpty) {
-          return Center(
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  Icons.feedback_outlined,
-                  size: 80,
-                  color: Colors.grey[400],
-                ),
-                const SizedBox(height: 16),
-                SmartReTranslator(
-                  text: 'No feedback history yet',
-                  style: TextStyle(fontSize: 16, color: Colors.grey[600]),
-                ),
-                const SizedBox(height: 8),
-                SmartReTranslator(
-                  text: 'Your submitted feedback will appear here',
-                  style: TextStyle(fontSize: 14, color: Colors.grey[500]),
-                ),
-              ],
-            ),
+          return const ScreenStateNotice(
+            icon: Icons.feedback_outlined,
+            title: 'No feedback history yet',
+            message: 'Your submitted feedback will appear here.',
           );
         } else {
           return ListView.builder(

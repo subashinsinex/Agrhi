@@ -1,3 +1,6 @@
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/core/errors/app_failure.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
@@ -31,6 +34,8 @@ class _SetupScreenState extends State<SetupScreen> {
   bool _hasAcknowledged = false;
   String _currentAddress = '';
   bool _isLoadingAddress = false;
+  int _addressRequest = 0;
+  bool _isSavingLocation = false;
   final double _currentZoom = 17.0;
   final double _maxAdjustmentRadius = 100.0;
 
@@ -111,6 +116,8 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _getAddressFromCoordinates(LatLng position) async {
+    if (!mounted) return;
+    final request = ++_addressRequest;
     setState(() => _isLoadingAddress = true);
 
     try {
@@ -119,6 +126,7 @@ class _SetupScreenState extends State<SetupScreen> {
         position.longitude,
       );
 
+      if (!mounted || request != _addressRequest) return;
       if (placemarks.isNotEmpty) {
         final place = placemarks.first;
 
@@ -153,6 +161,7 @@ class _SetupScreenState extends State<SetupScreen> {
         });
       }
     } catch (e) {
+      if (!mounted || request != _addressRequest) return;
       debugPrint('❌ Error getting address: $e');
       setState(() {
         _currentAddress = 'Address not available';
@@ -197,9 +206,11 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _getCurrentLocation() async {
     if (_isLoadingLocation) return;
 
+    final addressRequest = _addressRequest;
     setState(() => _isLoadingLocation = true);
 
     final hasPermission = await _handleLocationPermission();
+    if (!mounted) return;
     if (!hasPermission) {
       setState(() => _isLoadingLocation = false);
       return;
@@ -214,16 +225,18 @@ class _SetupScreenState extends State<SetupScreen> {
       final currentPos = LatLng(position.latitude, position.longitude);
 
       if (mounted) {
+        final selectionUnchanged = addressRequest == _addressRequest;
         setState(() {
           _currentPosition = currentPos;
-          _selectedPosition = currentPos;
+          if (selectionUnchanged) _selectedPosition = currentPos;
           _isLoadingLocation = false;
         });
 
-        if (_isMapReady) {
+        if (_isMapReady && selectionUnchanged) {
           _mapController.move(currentPos, _currentZoom);
         }
 
+        if (!selectionUnchanged) return;
         _logLocationDetails(currentPos, label: 'GPS ACQUIRED');
         await _getAddressFromCoordinates(currentPos);
         _showSnackBar('Location acquired successfully', isError: false);
@@ -671,68 +684,79 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   Future<void> _saveLocationToBackend(BuildContext dialogContext) async {
+    final position = _selectedPosition;
+    if (!mounted ||
+        !dialogContext.mounted ||
+        _isSavingLocation ||
+        position == null) {
+      return;
+    }
+    _isSavingLocation = true;
     Navigator.pop(dialogContext);
 
-    showDialog(
+    final navigator = Navigator.of(context, rootNavigator: true);
+    final progress = DialogRoute<void>(
       context: context,
       barrierDismissible: false,
-      builder: (context) => const Center(
-        child: Card(
-          child: Padding(
-            padding: EdgeInsets.all(20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircularProgressIndicator(color: AppColors.primaryGreen),
-                SizedBox(height: 16),
-                Text(
-                  'Saving location...',
-                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500),
-                ),
-              ],
+      builder: (_) => const PopScope(
+        canPop: false,
+        child: Center(
+          child: Card(
+            child: Padding(
+              padding: EdgeInsets.all(20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CircularProgressIndicator(color: AppColors.primaryGreen),
+                  SizedBox(height: 16),
+                  SmartReTranslator(text: 'Saving location...'),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
-
-    final result = await FarmStoreService.addFarmerShopPlace(
-      latitude: _selectedPosition!.latitude,
-      longitude: _selectedPosition!.longitude,
-    );
-
-    if (mounted) {
-      Navigator.pop(context);
-
-      if (result['success'] == true) {
-        await _storage.write(key: 'has_shop_place', value: 'true');
-        await _storage.write(
-          key: 'shop_place_data',
-          value: jsonEncode(result['shopPlace']),
+    navigator.push(progress);
+    Map<String, dynamic>? result;
+    try {
+      result = await SessionCoordinator.instance.run(() async {
+        final response = await withPublishingTerms(
+          context,
+          () => FarmStoreService.addFarmerShopPlace(
+            latitude: position.latitude,
+            longitude: position.longitude,
+          ),
         );
-
-        debugPrint('✅ Shop place flag updated in storage');
-
-        _showSnackBar('Location confirmed successfully!', isError: false);
-
-        await Future.delayed(const Duration(milliseconds: 1500));
-
-        if (mounted) {
-          Navigator.pop(context);
+        if (response['success'] == true) {
+          await _storage.write(key: 'has_shop_place', value: 'true');
+          await _storage.write(
+            key: 'shop_place_data',
+            value: jsonEncode(response['shopPlace']),
+          );
         }
-      } else {
-        String errorMessage = 'Failed to save location';
-
-        if (result['isOffline'] == true) {
-          errorMessage = 'No internet connection. Please try again.';
-        } else if (result['needsAuth'] == true) {
-          errorMessage = 'Session expired. Please login again.';
-        } else {
-          errorMessage = result['message'] ?? errorMessage;
-        }
-
-        _showSnackBar(errorMessage, isError: true);
+        return response;
+      });
+    } catch (error) {
+      if (mounted) _showSnackBar(AppFailure.from(error).message, isError: true);
+    } finally {
+      if (navigator.mounted && progress.isActive) {
+        navigator.removeRoute(progress);
       }
+      _isSavingLocation = false;
+    }
+
+    if (!mounted || result == null) return;
+    if (result['success'] == true) {
+      _showSnackBar('Location confirmed successfully!', isError: false);
+      Navigator.pop(context);
+    } else {
+      final message = result['isOffline'] == true
+          ? 'No internet connection. Please try again.'
+          : result['needsAuth'] == true
+          ? 'Session expired. Please login again.'
+          : 'Failed to save location. Please try again.';
+      _showSnackBar(message, isError: true);
     }
   }
 

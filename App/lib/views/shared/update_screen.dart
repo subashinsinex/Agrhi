@@ -7,6 +7,8 @@ import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/services/sync_service.dart';
 import 'package:agrhi/services/crop_care_sync_service.dart';
 import 'package:agrhi/services/auth_service.dart';
+import 'package:agrhi/services/app_config_service.dart';
+import 'package:agrhi/services/pending_work_service.dart';
 import 'package:agrhi/data/database/database_helper.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 
@@ -47,7 +49,6 @@ class _UpdateScreenState extends State<UpdateScreen>
     super.initState();
     _setupAnimation();
     _determineInitialPhase();
-    _preloadPhrases();
   }
 
   void _setupAnimation() {
@@ -70,13 +71,8 @@ class _UpdateScreenState extends State<UpdateScreen>
     });
   }
 
-  // ✅ NEW: Preload translations
-  Future<void> _preloadPhrases() async {
-    // Translation preloading can be added here if needed
-    // For now, SmartReTranslator handles it automatically
-  }
-
   Future<void> _performSync() async {
+    if (!mounted || _phase == UpdatePhase.syncing) return;
     setState(() {
       _phase = UpdatePhase.syncing;
       _syncStatus = 'Preparing to sync...';
@@ -84,85 +80,59 @@ class _UpdateScreenState extends State<UpdateScreen>
     });
 
     try {
-      // ✅ Use AuthService to get valid token (it handles refresh automatically)
-      final accessToken = await _storage.read(key: 'access_token');
-
-      if (accessToken == null || accessToken.isEmpty) {
-        // Try to refresh token
-        try {
-          await _authService.refreshAccessToken();
-          final newToken = await _storage.read(key: 'access_token');
-
-          if (newToken == null || newToken.isEmpty) {
-            setState(() {
-              _phase = UpdatePhase.syncFailed;
-              _syncStatus = 'Authentication failed';
-            });
-            return;
-          }
-        } catch (e) {
-          setState(() {
-            _phase = UpdatePhase.syncFailed;
-            _syncStatus = 'Authentication failed';
-          });
-          return;
-        }
+      var token = await _storage.read(key: 'access_token');
+      if (!mounted) return;
+      if (token == null || token.isEmpty) {
+        await _authService.refreshAccessToken();
+        token = await _storage.read(key: 'access_token');
       }
-
-      final validToken = await _storage.read(key: 'access_token');
+      if (!mounted) return;
+      if (token == null || token.isEmpty) {
+        setState(() {
+          _phase = UpdatePhase.syncFailed;
+          _syncStatus = 'Authentication failed';
+        });
+        return;
+      }
 
       setState(() {
         _syncStatus = 'Syncing disease analyses...';
         _syncProgress = 0.3;
       });
-
-      // ✅ Sync disease analyses first
-      final diseaseResult = await SyncService.instance.performFullSync(
-        validToken!,
-      );
+      final diseaseResult = await SyncService.instance.performFullSync(token);
+      if (!mounted) return;
 
       setState(() {
         _syncStatus = 'Syncing farms and crops...';
         _syncProgress = 0.6;
       });
-
-      // ✅ Sync farms and crops
       final cropCareResult = await CropCareSyncService.instance.performFullSync(
-        validToken,
+        token,
       );
+      if (!mounted) return;
 
       if (diseaseResult['success'] == true &&
-          cropCareResult['success'] == true) {
-        setState(() {
-          _syncStatus = 'Cleaning up database...';
-          _syncProgress = 0.9;
-        });
-
-        // Drop database
-        await DatabaseHelper.instance.close();
-        final dbPath = await getDatabasesPath();
-        final path = join(dbPath, 'agrhi_offline.db');
-        await deleteDatabase(path);
-
+          cropCareResult['success'] == true &&
+          !await PendingWorkService.hasPendingWork()) {
+        if (!mounted) return;
+        // Keep the offline database for the next version's existing migrations.
         setState(() {
           _syncProgress = 1.0;
           _phase = UpdatePhase.syncComplete;
           _syncStatus = 'Sync complete!';
         });
 
-        await Future.delayed(const Duration(milliseconds: 800));
-
-        if (mounted) {
-          setState(() => _phase = UpdatePhase.readyToUpdate);
-        }
+        await Future<void>.delayed(const Duration(milliseconds: 800));
+        if (mounted) setState(() => _phase = UpdatePhase.readyToUpdate);
       } else {
+        if (!mounted) return;
         setState(() {
           _phase = UpdatePhase.syncFailed;
           _syncStatus = 'Sync failed - please check your internet connection';
         });
       }
-    } catch (e) {
-      debugPrint('❌ Sync error: $e');
+    } catch (_) {
+      if (!mounted) return;
       setState(() {
         _phase = UpdatePhase.syncFailed;
         _syncStatus = 'An error occurred during sync';
@@ -171,26 +141,25 @@ class _UpdateScreenState extends State<UpdateScreen>
   }
 
   Future<void> _launchUpdate() async {
-    final storeUrl = widget.config['store_url'] ?? '';
-    if (storeUrl.isNotEmpty) {
-      final uri = Uri.parse(storeUrl);
-      if (await canLaunchUrl(uri)) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
-      } else {
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: const SmartReTranslator(
-                text: 'Could not open app store',
-                style: TextStyle(color: Colors.white),
-              ),
-              backgroundColor: AppColors.errorColor,
-              behavior: SnackBarBehavior.floating,
-            ),
-          );
-        }
+    final uri = AppConfigService.approvedStoreUri(widget.config['store_url']);
+    if (uri != null) {
+      try {
+        if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+      } catch (error) {
+        debugPrint('Store launch failed (${error.runtimeType})');
       }
     }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const SmartReTranslator(
+          text: 'Could not open app store',
+          style: TextStyle(color: Colors.white),
+        ),
+        backgroundColor: AppColors.errorColor,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   void _skipSync() {

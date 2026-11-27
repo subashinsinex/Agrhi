@@ -5,6 +5,11 @@ const jwtChecker = require("../middleware/jwtChecker");
 const adminChecker = require("../middleware/adminChecker");
 const logger = require("../utils/logger");
 
+router.use((_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+
 // Farm CRUD routes
 router.get("/farms", jwtChecker, adminChecker, (req, res, next) => {
   
@@ -16,7 +21,7 @@ router.get("/farms/:id", jwtChecker, (req, res, next) => {
   farmCropService.getFarmById(req, res, next);
 });
 
-router.get("/farms/:id/options", (req, res, next) => {
+router.get("/farms/:id/options", jwtChecker, (req, res, next) => {
   
   farmCropService.getFarmCropOptions(req, res, next);
 });

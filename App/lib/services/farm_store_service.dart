@@ -1,9 +1,9 @@
+import 'package:agrhi/core/errors/app_failure.dart';
 // lib/services/farm_store_service.dart
 
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'dart:convert';
 import 'package:agrhi/services/api_service.dart';
@@ -26,7 +26,7 @@ class FarmStoreService {
       final profile = jsonDecode(profileJson) as Map<String, dynamic>;
       return profile['user_id'];
     } catch (e) {
-      debugPrint('❌ Error getting user ID: $e');
+      debugPrint('❌ Error getting user ID (${e.runtimeType})');
       return null;
     }
   }
@@ -78,7 +78,7 @@ class FarmStoreService {
         }
       }
     } catch (e) {
-      debugPrint('❌ Exception in addFarmerShopPlace: $e');
+      debugPrint('❌ Exception in addFarmerShopPlace (${e.runtimeType})');
       return {'success': false, 'message': 'Error saving location: $e'};
     }
   }
@@ -130,7 +130,7 @@ class FarmStoreService {
         };
       }
     } catch (e) {
-      debugPrint('❌ Error fetching my shop place: $e');
+      debugPrint('❌ Error fetching my shop place (${e.runtimeType})');
       return {'success': false, 'message': 'Error: $e'};
     }
   }
@@ -167,7 +167,7 @@ class FarmStoreService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error creating product: $e');
+      debugPrint('❌ Error creating product (${e.runtimeType})');
       rethrow;
     }
   }
@@ -177,133 +177,49 @@ class FarmStoreService {
     String productId,
     File imageFile,
   ) async {
-    try {
-      debugPrint('📤 Starting farm product image upload...');
-      debugPrint('🆔 Product ID: $productId');
-      debugPrint('📷 Image path: ${imageFile.path}');
-      debugPrint('📊 File size: ${await imageFile.length()} bytes');
-
-      // ✅ Check if file exists
-      if (!await imageFile.exists()) {
-        throw Exception('Image file does not exist');
-      }
-
-      final token = await _storage.read(key: 'access_token');
-      final uri = Uri.parse('${ApiService.baseUrl}/product-images/upload-farm');
-
-      debugPrint('🌐 Upload URL: $uri');
-
-      var request = http.MultipartRequest('POST', uri);
-
-      // ✅ Add authorization header
-      if (token != null) {
-        request.headers['Authorization'] = 'Bearer $token';
-        debugPrint('🔐 Authorization header added');
-      }
-
-      // ✅ Add product_id field
-      request.fields['product_id'] = productId;
-
-      // ✅ Add image file with proper content type
-      final multipartFile = await http.MultipartFile.fromPath(
-        'image',
-        imageFile.path,
-        contentType: MediaType('image', 'jpeg'),
-        filename:
-            'farm_product_${productId}_${DateTime.now().millisecondsSinceEpoch}.jpg',
-      );
-
-      request.files.add(multipartFile);
-      debugPrint('📎 Multipart file added: ${multipartFile.filename}');
-
-      // ✅ Send request with timeout
-      debugPrint('⏳ Sending upload request...');
-      final streamedResponse = await request.send().timeout(
-        _uploadTimeout,
-        onTimeout: () {
-          debugPrint(
-            '⏰ Upload request timed out after ${_uploadTimeout.inSeconds}s',
-          );
-          throw Exception('Image upload timed out. Please try again.');
-        },
-      );
-
-      final response = await http.Response.fromStream(
-        streamedResponse,
-      ).timeout(const Duration(seconds: 30));
-
-      debugPrint('📥 Upload response status: ${response.statusCode}');
-      debugPrint('📥 Upload response body: ${response.body}');
-
-      if (response.statusCode == 200 || response.statusCode == 201) {
-        debugPrint('✅ Farm product image uploaded successfully');
-
-        try {
-          final responseData =
-              jsonDecode(response.body) as Map<String, dynamic>;
-          return responseData;
-        } catch (e) {
-          return {'success': true, 'message': 'Image uploaded successfully'};
-        }
-      } else {
-        final errorMsg =
-            'Failed to upload product image: ${response.statusCode} - ${response.body}';
-        debugPrint('❌ $errorMsg');
-        throw Exception(errorMsg);
-      }
-    } on SocketException catch (e) {
-      debugPrint('❌ Network error uploading product image: $e');
-      throw Exception('Network error. Please check your connection.');
-    } on http.ClientException catch (e) {
-      debugPrint('❌ HTTP client error uploading product image: $e');
-      throw Exception('Connection failed. Please try again.');
-    } catch (e) {
-      debugPrint('❌ Error uploading product image: $e');
-      rethrow;
-    }
+    final response = await _apiService.uploadFile(
+      endpoint: '/product-images/upload-farm',
+      file: imageFile,
+      fieldName: 'image',
+      additionalFields: {'product_id': productId},
+      contentType: MediaType('image', 'jpeg'),
+      filename:
+          'farm_product_${productId}_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      timeout: _uploadTimeout,
+    );
+    if (!response.isSuccess) throw Exception(response.error);
+    final data = response.data;
+    return data is Map<String, dynamic>
+        ? data
+        : {'success': true, 'message': 'Image uploaded successfully'};
   }
 
   /// Get all products for current farmer
-  static Future<List<Map<String, dynamic>>> getAllFarmProducts() async {
-    try {
-      final userId = await _getCurrentUserId();
-
-      if (userId == null) {
-        throw Exception('User ID not found in profile');
-      }
-
-      debugPrint('🔍 Fetching all farm products for user_id: $userId');
-
-      final response = await _apiService.get(
-        'farmstore/farm-products/farmer/$userId',
-        requiresAuth: true,
+  static Future<List<Map<String, dynamic>>> getAllFarmProducts([
+    String? farmerId,
+  ]) async {
+    final userId = farmerId ?? await _getCurrentUserId();
+    if (userId == null) {
+      throw const AppFailure(
+        'Profile unavailable',
+        'Sign in again to load your products.',
       );
-
-      if (response.isSuccess) {
-        final data = response.data;
-
-        if (data is Map<String, dynamic> && data['products'] is List) {
-          final products = data['products'] as List;
-          debugPrint('✅ Found ${products.length} farm products');
-          return products.cast<Map<String, dynamic>>();
-        } else if (data is List) {
-          debugPrint('✅ Found ${data.length} farm products');
-          return data.cast<Map<String, dynamic>>();
-        }
-
-        debugPrint('⚠️ Unexpected response format');
-        return [];
-      } else if (response.isOffline) {
-        debugPrint('⚠️ Offline - Cannot fetch products');
-        return [];
-      } else {
-        debugPrint('❌ Failed to fetch products: ${response.error}');
-        return [];
-      }
-    } catch (e) {
-      debugPrint('❌ Error getting farm products: $e');
-      return [];
     }
+
+    final response = await _apiService.get(
+      'farmstore/farm-products/farmer/$userId',
+      requiresAuth: true,
+    );
+    if (response.isOffline) throw AppFailure.offline;
+    final data = response.data;
+    final products = data is Map ? data['products'] : data;
+    if (!response.isSuccess || products is! List) {
+      throw const AppFailure(
+        'Products unavailable',
+        'Could not load products. Please try again.',
+      );
+    }
+    return List<Map<String, dynamic>>.from(products);
   }
 
   /// Update existing product
@@ -329,7 +245,7 @@ class FarmStoreService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error updating product: $e');
+      debugPrint('❌ Error updating product (${e.runtimeType})');
       rethrow;
     }
   }
@@ -360,7 +276,7 @@ class FarmStoreService {
         throw Exception(errorMsg);
       }
     } catch (e) {
-      debugPrint('❌ Error toggling product status: $e');
+      debugPrint('❌ Error toggling product status (${e.runtimeType})');
       rethrow;
     }
   }

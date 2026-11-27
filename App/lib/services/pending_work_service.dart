@@ -1,8 +1,14 @@
+import 'package:agrhi/controllers/post_upload_controller.dart';
 import 'package:agrhi/data/database/database_helper.dart';
-import 'package:agrhi/core/utils/storage_helper.dart';
+import 'package:agrhi/services/profile_edits.dart';
 
 class PendingWorkService {
   static Future<bool> hasPendingWork() async {
+    if (PostUploadController.instance.activeTasks.any(
+      (task) => task.isFailed,
+    )) {
+      return true;
+    }
     final db = DatabaseHelper.instance;
     final rows = await Future.wait([
       db.getPendingFarms(),
@@ -10,10 +16,10 @@ class PendingWorkService {
       db.getPendingAnalyses(),
       db.getPendingFarmDeletions(),
       db.getPendingCropDeletions(),
+      db.getPendingAnalysisImages(limit: 1),
     ]);
     if (rows.any((items) => items.isNotEmpty)) return true;
-    final storage = StorageHelper();
-    return await storage.read('profile_data_pending') == 'true' ||
-        await storage.read('profile_picture_pending_upload') == 'true';
+    return await ProfileEdits.hasPendingData() ||
+        await ProfileEdits.hasPendingPhoto();
   }
 }

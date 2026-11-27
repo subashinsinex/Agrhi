@@ -1,3 +1,4 @@
+import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -24,6 +25,7 @@ class UpcomingNotificationCard extends StatefulWidget {
 class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
   final PageController _pageController = PageController();
 
+  bool _loadFailed = false;
   bool isLoading = true;
   bool isRefreshing = false;
 
@@ -93,7 +95,7 @@ class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
   }
 
   Future<void> loadCardData({bool showRefresh = false}) async {
-    if (!mounted) return;
+    if (!mounted || isRefreshing) return;
 
     setState(() {
       if (reminders.isEmpty) {
@@ -115,6 +117,7 @@ class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
       if (!mounted) return;
 
       setState(() {
+        _loadFailed = false;
         reminders = filtered;
         currentIndex = 0;
         isLoading = false;
@@ -148,8 +151,7 @@ class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
       setState(() {
         isLoading = false;
         isRefreshing = false;
-        reminders = [];
-        currentIndex = 0;
+        _loadFailed = true;
       });
     }
   }
@@ -235,8 +237,22 @@ class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
   @override
   Widget build(BuildContext context) {
     if (isLoading) return buildLoadingCard();
-    if (reminders.isEmpty) return buildEmptyCard();
+    if (reminders.isEmpty) {
+      return _loadFailed ? _loadNotice() : buildEmptyCard();
+    }
+    return Column(
+      children: [if (_loadFailed) _loadNotice(), _buildReminders(context)],
+    );
+  }
 
+  Widget _loadNotice() => LoadErrorNotice(
+    message: reminders.isEmpty
+        ? 'Could not load harvest reminders.'
+        : 'Could not refresh harvest reminders. Showing previous reminders.',
+    onRetry: isLoading || isRefreshing ? null : loadCardData,
+  );
+
+  Widget _buildReminders(BuildContext context) {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 14),
       decoration: BoxDecoration(
@@ -257,7 +273,7 @@ class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
       child: Column(
         children: [
           SizedBox(
-            height: 112,
+            height: 63 + MediaQuery.textScalerOf(context).scale(17) * 3,
             child: PageView.builder(
               controller: _pageController,
               itemCount: reminders.length,
@@ -461,6 +477,7 @@ class _UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
           child: CircularProgressIndicator(
             strokeWidth: 2.2,
             color: Colors.white,
+            semanticsLabel: 'Loading harvest reminders',
           ),
         ),
       ),

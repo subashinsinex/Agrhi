@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import { login } from "../api/login";
+import React, { useEffect, useRef, useState } from "react";
+import { login, storeSession } from "../api/login";
 import { useNavigate } from "react-router-dom";
 
 const formStyles = `
@@ -91,6 +91,11 @@ const formStyles = `
   align-items: center;
   height: 100%;
 }
+.password-input-wrapper button.eye-icon-btn:focus-visible {
+  outline: 2px solid #246332;
+  outline-offset: 3px;
+  border-radius: 4px;
+}
 
 `;
 
@@ -101,20 +106,21 @@ const LoginForm = () => {
   const [showPassword, setShowPassword] = useState(false);
 
   const navigate = useNavigate();
+  const attempt = useRef(0);
+  useEffect(() => () => { attempt.current++; }, []);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const currentAttempt = ++attempt.current;
+    const previousSession = localStorage.getItem("refresh_token");
     const platform = "web";
     const result = await login(phone_number, password, platform);
-    if (result.success) {
-      localStorage.setItem("access_token", result.access_token);
-      localStorage.setItem("refresh_token", result.refresh_token);
-      setMessage("Login successful. Redirecting...");
-      setTimeout(() => {
-        navigate("/dashboard");
-      }, 1000);
+    if (currentAttempt !== attempt.current ||
+        previousSession !== localStorage.getItem("refresh_token")) return;
+    if (result.success && storeSession(result)) {
+      navigate("/dashboard", { replace: true });
     } else {
-      setMessage(result.message);
+      setMessage(result.message || "Could not sign in.");
     }
   };
 
@@ -127,6 +133,8 @@ const LoginForm = () => {
         <input
           type="text"
           placeholder="Phone Number"
+          aria-label="Phone Number"
+          autoComplete="username"
           value={phone_number}
           onChange={(e) => setUserId(e.target.value)}
           required
@@ -135,6 +143,8 @@ const LoginForm = () => {
           <input
             type={showPassword ? "text" : "password"}
             placeholder="Password"
+            aria-label="Password"
+            autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             required
@@ -143,7 +153,6 @@ const LoginForm = () => {
             type="button"
             className="eye-icon-btn"
             onClick={() => setShowPassword((prev) => !prev)}
-            tabIndex={-1}
             aria-label={showPassword ? "Hide password" : "Show password"}
           >
             {/* Eye Icon SVG */}
@@ -174,7 +183,7 @@ const LoginForm = () => {
         </div>
 
         <button type="submit">Login</button>
-        {message && <div className="login-message">{message}</div>}
+        {message && <div className="login-message" role="alert">{message}</div>}
       </form>
     </div>
   );

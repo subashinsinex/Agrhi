@@ -1,3 +1,4 @@
+import 'package:agrhi/core/utils/storage_helper.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 // lib/views/features/disease_detection/disease_detection_screen.dart
 import 'dart:io';
@@ -7,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:agrhi/services/disease_analysis_service.dart';
 import 'package:agrhi/services/sync_service.dart';
@@ -43,19 +43,13 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
   Map<String, dynamic>? result;
   bool _isLoading = false;
   bool _isModelLoading = false;
+  bool _choosingImage = false;
+  int _modelRequest = 0;
   double _analysisProgress = 0.0;
 
   final ImagePicker _picker = ImagePicker();
   late AnimationController _progressController;
   late AnimationController _resultController;
-
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock,
-      synchronizable: false,
-    ),
-  );
 
   @override
   void initState() {
@@ -258,21 +252,6 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
     );
   }
 
-  Future<String?> _readWithRetry(String key, {int maxRetries = 3}) async {
-    for (int i = 0; i < maxRetries; i++) {
-      try {
-        final value = await _storage.read(key: key);
-        if (value != null && value.isNotEmpty) return value;
-        if (i < maxRetries - 1) {
-          await Future.delayed(Duration(milliseconds: 100 * (i + 1)));
-        }
-      } catch (_) {
-        if (i == maxRetries - 1) rethrow;
-      }
-    }
-    return null;
-  }
-
   Map<String, dynamic>? _decodeJwtPayload(String token) {
     try {
       final parts = token.split('.');
@@ -291,10 +270,10 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
   }
 
   Future<String?> _readUserId() async {
-    final direct = await _readWithRetry('user_id');
+    final direct = await StorageHelper().read('user_id');
     if (direct != null && direct.isNotEmpty) return direct;
 
-    final profileJson = await _readWithRetry('user_profile');
+    final profileJson = await StorageHelper().getUserProfile();
     if (profileJson != null && profileJson.isNotEmpty) {
       try {
         final map = jsonDecode(profileJson);
@@ -306,7 +285,7 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
       } catch (_) {}
     }
 
-    final token = await _readWithRetry('access_token');
+    final token = await StorageHelper().getAccessToken();
     if (token != null && token.isNotEmpty) {
       final payload = _decodeJwtPayload(token);
       final fromJwt =
@@ -330,81 +309,73 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
   }
 
   Future<void> _loadModelForCrop(String cropName) async {
+    if (!mounted) return;
+    final request = ++_modelRequest;
     setState(() => _isModelLoading = true);
     try {
-      if (modelMap.containsKey(cropName)) {
-        final modelPath = await modelMap[cropName]!();
-        await ModelService.loadModel(modelPath);
-      }
+      final resolveModel = modelMap[cropName];
+      if (resolveModel == null) return;
+      final modelPath = await resolveModel();
+      if (!mounted || request != _modelRequest) return;
+      await ModelService.loadModel(modelPath);
     } catch (_) {
-      if (!mounted) return;
-      _showErrorSnackBar('Failed to load model for $cropName');
+      if (mounted && request == _modelRequest) {
+        _showErrorSnackBar('Failed to load model for $cropName');
+      }
     } finally {
-      if (!mounted) return;
-      setState(() => _isModelLoading = false);
+      if (mounted && request == _modelRequest) {
+        setState(() => _isModelLoading = false);
+      }
     }
   }
 
-  Future<void> _pickImage(ImageSource source) async {
-    if (_isLoading || selectedCrop == null) return;
-    try {
-      final picked = await _picker.pickImage(
-        source: source,
-        maxWidth: 800,
-        maxHeight: 800,
-        imageQuality: 85,
-      );
-      if (picked == null) return;
+  Future<void> _pickImage(ImageSource source) => _chooseImage(() async {
+    final picked = await _picker.pickImage(
+      source: source,
+      maxWidth: 800,
+      maxHeight: 800,
+      imageQuality: 85,
+    );
+    return picked?.path;
+  });
 
-      setState(() {
-        _isLoading = true;
-        result = null;
-        imagePath = picked.path;
-        _analysisProgress = 0.0;
-      });
-
-      imageBytes = await picked.readAsBytes();
-      _progressController
-        ..reset()
-        ..forward();
-
-      await _analyzeImage(picked.path);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-        result = {
-          'label': 'Error',
-          'confidence': 0.0,
-          'error': AppFailure.from(e).message,
-        };
-      });
-      _showErrorSnackBar(AppFailure.from(e).message);
-    }
-  }
-
-  Future<void> _openSmartCamera() async {
-    if (selectedCrop == null) return;
-
-    final imagePath = await Navigator.push<String>(
+  Future<void> _openSmartCamera() => _chooseImage(
+    () => Navigator.push<String>(
       context,
       smoothPageRoute(SmartCameraScreen(cropName: _getCropName(selectedCrop!))),
-    );
+    ),
+  );
 
-    if (imagePath != null && mounted) {
+  Future<void> _chooseImage(Future<String?> Function() choose) async {
+    if (!mounted ||
+        _choosingImage ||
+        _isLoading ||
+        _isModelLoading ||
+        selectedCrop == null) {
+      return;
+    }
+    final cropName = selectedCrop!;
+    setState(() => _choosingImage = true);
+    try {
+      final path = await choose();
+      if (!mounted || path == null) return;
+      final bytes = await File(path).readAsBytes();
+      if (!mounted) return;
       setState(() {
-        this.imagePath = imagePath;
         _isLoading = true;
         result = null;
-        _analysisProgress = 0.0;
+        imagePath = path;
+        imageBytes = bytes;
+        _analysisProgress = 0;
       });
-
-      imageBytes = await File(imagePath).readAsBytes();
       _progressController
         ..reset()
         ..forward();
-
-      await _analyzeImage(imagePath);
+      await _analyzeImage(path, cropName);
+    } catch (error) {
+      if (mounted) _showErrorSnackBar(AppFailure.from(error).message);
+    } finally {
+      if (mounted) setState(() => _choosingImage = false);
     }
   }
 
@@ -415,6 +386,7 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
     required String localImagePath,
   }) async {
     final userId = await _readUserId();
+    if (!mounted) return;
     if (userId == null || userId.isEmpty) {
       _showErrorSnackBar('User not found in secure storage');
       return;
@@ -466,7 +438,7 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
 
   Future<void> _triggerForcedSync() async {
     try {
-      final accessToken = await _storage.read(key: 'access_token');
+      final accessToken = await StorageHelper().getAccessToken();
 
       if (accessToken == null || accessToken.isEmpty) {
         debugPrint('No access token - sync will happen later');
@@ -554,7 +526,7 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
   }
 
   // ✅ OPTIMIZED _analyzeImage method
-  Future<void> _analyzeImage(String path) async {
+  Future<void> _analyzeImage(String path, String cropName) async {
     try {
       // ✅ Show initial progress immediately
       if (!mounted) return;
@@ -569,7 +541,7 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
         _analysisProgress = 0.1;
       });
 
-      final preprocessor = preprocessMap[selectedCrop];
+      final preprocessor = preprocessMap[cropName];
       final processedPath = preprocessor != null
           ? await preprocessor(path)
           : path;
@@ -580,7 +552,6 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
         _analysisProgress = 0.2;
       });
 
-      final cropName = selectedCrop!;
       final labels = diseaseLabels[cropName] ?? const ['Healthy', 'Unknown'];
 
       // ✅ Step 3: Running inference (40%)
@@ -622,7 +593,7 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
 
         // Save to database
         await _persistResultUsingPlant(
-          plantName: selectedCrop!,
+          plantName: cropName,
           detectedLabel: label,
           confidence0to1: conf,
           localImagePath: path,
@@ -659,10 +630,11 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
       });
       _showErrorSnackBar(AppFailure.from(e).message);
     } finally {
-      if (!mounted) return;
-      setState(() {
-        _isLoading = false;
-      });
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+        });
+      }
     }
   }
 
@@ -770,7 +742,11 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
       );
     }
 
-    final isEnabled = selectedCrop != null && !_isLoading && !_isModelLoading;
+    final isEnabled =
+        selectedCrop != null &&
+        !_isLoading &&
+        !_isModelLoading &&
+        !_choosingImage;
 
     return Card(
       elevation: 3,
@@ -921,7 +897,11 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
                   ),
                 );
               }).toList(),
-              onChanged: (_isModelLoading || availableCrops.isEmpty)
+              onChanged:
+                  (_isModelLoading ||
+                      _isLoading ||
+                      _choosingImage ||
+                      availableCrops.isEmpty)
                   ? null
                   : (val) async {
                       if (val != null && val != selectedCrop) {
@@ -1125,11 +1105,11 @@ class _DetectDiseaseScreenState extends State<DetectDiseaseScreen>
                 ],
               ),
               child: IconButton(
+                tooltip: 'Remove selected image',
                 icon: const Icon(Icons.close, color: Colors.white, size: 20),
                 onPressed: _resetAnalysis,
                 padding: const EdgeInsets.all(8),
-                constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                tooltip: 'Remove image',
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               ),
             ),
           ),

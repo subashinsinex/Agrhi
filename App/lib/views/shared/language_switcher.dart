@@ -90,15 +90,16 @@ class _LanguageSwitcherBottomSheetState
             children: [
               Icon(Icons.language, color: AppColors.primaryGreen),
               const SizedBox(width: 8),
-              const Text(
-                'Language',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: AppColors.primaryGreen,
+              const Expanded(
+                child: Text(
+                  'Language',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.primaryGreen,
+                  ),
                 ),
               ),
-              const Spacer(),
               IconButton(
                 icon: Icon(
                   Icons.info_outline,

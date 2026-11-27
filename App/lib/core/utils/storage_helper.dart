@@ -1,38 +1,35 @@
-import 'package:flutter/foundation.dart';
-// lib/core/utils/storage_helper.dart
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class StorageHelper {
   // Singleton pattern - ensure only one configured instance
-  static final StorageHelper _instance = StorageHelper._internal();
-  factory StorageHelper() => _instance;
-  StorageHelper._internal();
-
-  // Properly configured storage instance
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock,
-      synchronizable: false,
+  static final StorageHelper _instance = StorageHelper.withStorage(
+    const FlutterSecureStorage(
+      aOptions: AndroidOptions(encryptedSharedPreferences: true),
+      iOptions: IOSOptions(
+        accessibility: KeychainAccessibility.first_unlock,
+        synchronizable: false,
+      ),
     ),
   );
+  factory StorageHelper() => _instance;
 
-  /// Read with retry mechanism
+  @visibleForTesting
+  StorageHelper.withStorage(this._storage);
+
+  final FlutterSecureStorage _storage;
+
+  /// A successful read of an absent or empty value needs no retry.
   Future<String?> read(String key, {int maxRetries = 3}) async {
     for (int i = 0; i < maxRetries; i++) {
       try {
         final value = await _storage.read(key: key);
-        if (value != null && value.isNotEmpty) {
-          return value;
-        }
-        // Wait before retry
-        if (i < maxRetries - 1) {
-          await Future.delayed(Duration(milliseconds: 100 * (i + 1)));
-        }
-      } catch (e) {
-        debugPrint('❌ Storage read attempt ${i + 1} failed for $key: $e');
+        return value == null || value.isEmpty ? null : value;
+      } on Exception {
         if (i == maxRetries - 1) rethrow;
+        await Future<void>.delayed(Duration(milliseconds: 100 * (i + 1)));
       }
     }
     return null;
@@ -72,8 +69,8 @@ class StorageHelper {
           jsonDecode(profileJson) as Map<String, dynamic>,
         );
         return profileMap['user_id'] as String?;
-      } catch (e) {
-        debugPrint('❌ Failed to parse user profile JSON: $e');
+      } catch (_) {
+        debugPrint('Could not read the stored profile identifier');
       }
     }
     return null;

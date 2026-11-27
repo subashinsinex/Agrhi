@@ -4,6 +4,14 @@ const bcrypt = require("bcrypt");
 const { v4: uuidv4 } = require("uuid");
 const logger = require("../utils/logger"); // Import shared logger
 const pool = basePool;
+const { isAdministrator } = require("./accountRoles");
+const { invalidateResetTokens } = require("./forgotPasswordService");
+
+async function requireAdministrator(client, actorId) {
+  if (!await isAdministrator(client, actorId, true)) {
+    throw Object.assign(new Error("Administrator access required"), { status: 403 });
+  }
+}
 
 // Utility: generate unique user_id using UUID
 async function generateUniqueUserId(client) {
@@ -45,7 +53,7 @@ async function getUsers() {
 }
 
 // Create new user (auth + details)
-async function postUser(newUser) {
+async function postUser(actorId, newUser) {
   const client = await pool.connect();
   logger.info("Starting user creation", {
     phone_number: newUser.phone_number,
@@ -54,6 +62,7 @@ async function postUser(newUser) {
 
   try {
     await client.query("BEGIN");
+    await requireAdministrator(client, actorId);
 
     const user_id = await generateUniqueUserId(client);
 
@@ -95,6 +104,7 @@ async function postUser(newUser) {
     logger.info("Inserted into user_details", user_id);
 
     await client.query("COMMIT");
+    logger.info("Administrator created account", { actorId, user_id, categoryId: newUser.category_id });
     logger.info("User created successfully", user_id);
     return { message: "User created successfully" };
   } catch (error) {
@@ -108,12 +118,17 @@ async function postUser(newUser) {
 }
 
 // Update existing user (auth + details)
-async function putUser(user_id, updatedUser) {
+async function putUser(actorId, user_id, updatedUser) {
   const client = await pool.connect();
   logger.info("Starting user update", { user_id });
 
   try {
     await client.query("BEGIN");
+    await requireAdministrator(client, actorId);
+    const { rows: [current] } = await client.query(
+      "SELECT email FROM users_auth WHERE user_id=$1 FOR UPDATE", [user_id],
+    );
+    if (!current) throw Object.assign(new Error("User not found"), { status: 404 });
 
     if (updatedUser.password) {
       const hashedPassword = await bcrypt.hash(updatedUser.password, 10);
@@ -131,6 +146,9 @@ async function putUser(user_id, updatedUser) {
       [updatedUser.phone_number, updatedUser.email, user_id],
     );
     logger.info("Updated users_auth for user", user_id);
+    if (updatedUser.password || current.email !== updatedUser.email) {
+      await invalidateResetTokens(client, user_id);
+    }
 
     await client.query(
       `UPDATE user_details
@@ -148,6 +166,7 @@ async function putUser(user_id, updatedUser) {
     logger.info("Updated user_details for user", user_id);
 
     await client.query("COMMIT");
+    logger.info("Administrator updated account", { actorId, user_id, categoryId: updatedUser.category_id });
     logger.info("User updated successfully", user_id);
     return { message: "User updated successfully" };
   } catch (error) {
@@ -157,35 +176,6 @@ async function putUser(user_id, updatedUser) {
   } finally {
     client.release();
     logger.info("Released DB client after user update", user_id);
-  }
-}
-
-// Delete user (details then auth)
-async function deleteUser(user_id) {
-  const client = await pool.connect();
-  logger.info("Starting user delete", { user_id });
-
-  try {
-    await client.query("BEGIN");
-
-    await client.query("DELETE FROM user_details WHERE user_id = $1", [
-      user_id,
-    ]);
-    logger.info("Deleted from user_details", user_id);
-
-    await client.query("DELETE FROM users_auth WHERE user_id = $1", [user_id]);
-    logger.info("Deleted from users_auth", user_id);
-
-    await client.query("COMMIT");
-    logger.info("User deleted successfully", user_id);
-    return { message: "User deleted successfully" };
-  } catch (error) {
-    logger.error("Error deleting user, rolling back", { user_id, error });
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-    logger.info("Released DB client after user delete", user_id);
   }
 }
 
@@ -210,6 +200,5 @@ module.exports = {
   getUsers,
   postUser,
   putUser,
-  deleteUser,
   getReferenceTableVersions,
 };

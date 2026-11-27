@@ -89,8 +89,10 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
   }
 
   Future<void> _loadData() async {
+    if (!mounted) return;
     try {
       final cachedSubsidies = await _loadFromCache();
+      if (!mounted) return;
 
       if (cachedSubsidies.isNotEmpty) {
         setState(() {
@@ -111,9 +113,11 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
         }
         _preloadTranslations();
       }
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Failed to load subsidies: $error');
       final cachedSubsidies = await _loadFromCache();
 
+      if (!mounted) return;
       if (cachedSubsidies.isNotEmpty) {
         setState(() {
           _allSubsidies = cachedSubsidies;
@@ -132,6 +136,7 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
   }
 
   Future<void> _preloadTranslations() async {
+    if (!mounted) return;
     final languageService = Provider.of<LanguageController>(
       context,
       listen: false,
@@ -142,24 +147,38 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
     _translatedTitles.clear();
     _translatedStates.clear();
 
-    for (final subsidy in _allSubsidies) {
-      if (!_translatedTitles.containsKey(subsidy.title)) {
-        try {
-          final translated = await languageService.translate(subsidy.title);
-          _translatedTitles[subsidy.title] = translated;
-        } catch (_) {}
-      }
+    final texts = <String>{
+      for (final subsidy in _allSubsidies) ...[
+        if (subsidy.title.isNotEmpty &&
+            !_translatedTitles.containsKey(subsidy.title))
+          subsidy.title,
+        if (subsidy.stateName.isNotEmpty &&
+            !_translatedStates.containsKey(subsidy.stateName))
+          subsidy.stateName,
+      ],
+    }.toList();
 
-      if (!_translatedStates.containsKey(subsidy.stateName)) {
-        try {
-          final translated = await languageService.translate(subsidy.stateName);
-          _translatedStates[subsidy.stateName] = translated;
-        } catch (_) {}
+    for (var start = 0; start < texts.length; start += 5) {
+      final batch = texts.skip(start).take(5);
+      final results = await Future.wait(
+        batch.map((text) async {
+          try {
+            return MapEntry(text, await languageService.translate(text));
+          } catch (error) {
+            debugPrint('Subsidy translation failed: $error');
+            return MapEntry(text, text);
+          }
+        }),
+      );
+      for (final result in results) {
+        if (_allSubsidies.any((subsidy) => subsidy.title == result.key)) {
+          _translatedTitles[result.key] = result.value;
+        }
+        if (_allSubsidies.any((subsidy) => subsidy.stateName == result.key)) {
+          _translatedStates[result.key] = result.value;
+        }
       }
-    }
-
-    if (mounted) {
-      setState(() {});
+      if (mounted) setState(() {});
     }
   }
 
@@ -167,7 +186,8 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
     try {
       final cachedData = await _db.getCachedSubsidies();
       return cachedData.map((json) => Subsidy.fromJson(json)).toList();
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Failed to read cached subsidies: $error');
       return [];
     }
   }
@@ -175,11 +195,13 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
   Future<void> _saveToCache(List<Subsidy> subsidies) async {
     try {
       await _db.cacheSubsidies(subsidies.map((s) => s.toJson()).toList());
-    } catch (_) {}
+    } catch (error) {
+      debugPrint('Failed to save subsidies to offline cache: $error');
+    }
   }
 
   Future<void> _refreshInBackground() async {
-    if (_isRefreshing) return;
+    if (!mounted || _isRefreshing) return;
 
     setState(() {
       _isRefreshing = true;
@@ -188,7 +210,8 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
     try {
       await fetchSubsidies();
       _preloadTranslations();
-    } catch (_) {
+    } catch (error) {
+      debugPrint('Background subsidy refresh failed: $error');
     } finally {
       if (mounted) {
         setState(() {
@@ -199,7 +222,7 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
   }
 
   Future<void> _handleRetry() async {
-    if (_isRetrying) return;
+    if (!mounted || _isRetrying) return;
 
     setState(() {
       _isRetrying = true;
@@ -220,6 +243,7 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
       await _loadData();
     } catch (e) {
       final errorMsg = e.toString().toLowerCase();
+      if (!mounted) return;
       setState(() {
         _isRetrying = false;
         _errorMessage =
@@ -243,21 +267,26 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
         List<dynamic> subsidyList;
         if (data is List) {
           subsidyList = data;
-        } else if (data is Map && data['data'] != null) {
+        } else if (data is Map && data['data'] is List) {
           subsidyList = data['data'] as List;
         } else {
-          subsidyList = [];
+          throw const FormatException('Unexpected subsidy response format');
         }
 
         final subsidies = subsidyList
             .map((json) => Subsidy.fromJson(json))
             .toList();
 
-        setState(() {
-          _allSubsidies = subsidies;
-          _filteredSubsidies = _applyFilter(_searchController.text, subsidies);
-          _hasError = false;
-        });
+        if (mounted) {
+          setState(() {
+            _allSubsidies = subsidies;
+            _filteredSubsidies = _applyFilter(
+              _searchController.text,
+              subsidies,
+            );
+            _hasError = false;
+          });
+        }
 
         await _saveToCache(subsidies);
       } else if (response.statusCode == 401) {
@@ -475,13 +504,15 @@ class SubsidySearchSection extends StatelessWidget {
             controller: controller,
             textInputAction: TextInputAction.search,
             decoration: InputDecoration(
-              hintText: 'Search by title or state',
+              labelText: 'Search subsidies',
+              hintText: 'Title or state',
               prefixIcon: const Icon(
                 Icons.search_rounded,
                 color: AppColors.primaryGreen,
               ),
               suffixIcon: hasQuery
                   ? IconButton(
+                      tooltip: 'Clear subsidy search',
                       onPressed: controller.clear,
                       icon: const Icon(Icons.close_rounded, size: 20),
                     )

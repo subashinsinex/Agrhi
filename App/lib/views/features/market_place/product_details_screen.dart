@@ -1,3 +1,6 @@
+import 'package:agrhi/views/shared/load_error_notice.dart';
+import 'package:agrhi/services/account_cache.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'dart:convert';
 
@@ -12,6 +15,10 @@ import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
+import 'package:agrhi/views/shared/report_content_dialog.dart';
+import 'package:agrhi/views/shared/user_safety_actions.dart';
+import 'package:agrhi/services/user_safety_service.dart';
+import 'package:agrhi/core/utils/storage_helper.dart';
 
 class ProductDetailsScreen extends StatefulWidget {
   final String productId;
@@ -28,26 +35,51 @@ class ProductDetailsScreen extends StatefulWidget {
 }
 
 class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
+  final _accountGeneration = SessionCoordinator.instance.generation;
+  final _safety = UserSafetyService.instance;
+  String? _viewerId;
+  bool _checkingContact = false;
   Map<String, dynamic>? _product;
   bool _isLoading = false;
+  bool _locating = false;
+  AppFailure? _loadError;
   bool _isLoadingAddress = false;
   Position? _currentPosition;
   double? _distanceToShop;
   String? _formattedAddress;
 
-  static const String _locationCacheKey = 'product_detail_location_cache';
-  static const String _addressCachePrefix = 'geocode_cache_';
+  static const String _locationCacheKey = AccountCache.productLocation;
+  static const String _addressCachePrefix = AccountCache.geocodePrefix;
 
   @override
   void initState() {
     super.initState();
+    _safety.changes.addListener(_onVisibilityChanged);
     _loadCachedDataThenFetch();
   }
 
+  @override
+  void dispose() {
+    _safety.changes.removeListener(_onVisibilityChanged);
+    super.dispose();
+  }
+
+  void _onVisibilityChanged() {
+    if (!mounted) return;
+    setState(() {
+      _product = null;
+      _formattedAddress = null;
+      _isLoading = false;
+    });
+    _loadProductDetails();
+  }
+
   Future<void> _loadCachedDataThenFetch() async {
+    _viewerId = await StorageHelper().getUserId();
     await _loadCachedLocation();
+    if (!mounted) return;
     await _loadProductDetails();
-    _updateLocationInBackground();
+    if (mounted) _updateLocationInBackground();
   }
 
   Future<void> _loadCachedLocation() async {
@@ -60,7 +92,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         final cachedTime = DateTime.parse(data['timestamp']);
         final age = DateTime.now().difference(cachedTime);
 
-        if (age.inHours < 1) {
+        if (age.inHours < 1 && mounted) {
           setState(() {
             _currentPosition = Position(
               latitude: data['latitude'],
@@ -84,22 +116,26 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
 
   Future<void> _cacheLocation(Position position) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final locationData = {
         'latitude': position.latitude,
         'longitude': position.longitude,
         'timestamp': DateTime.now().toIso8601String(),
       };
-      await prefs.setString(_locationCacheKey, jsonEncode(locationData));
+      await AccountCache.write(_accountGeneration, {
+        _locationCacheKey: jsonEncode(locationData),
+      });
     } catch (e) {
       debugPrint('❌ Error caching location: $e');
     }
   }
 
   Future<void> _updateLocationInBackground() async {
+    if (!mounted || _locating) return;
+    _locating = true;
     try {
       Position? position = await Geolocator.getLastKnownPosition();
 
+      if (!mounted) return;
       if (position != null && _currentPosition == null) {
         setState(() {
           _currentPosition = position;
@@ -108,11 +144,13 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         _calculateDistance();
       }
 
+      if (!mounted) return;
       final accuratePosition = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.medium,
         timeLimit: const Duration(seconds: 5),
       );
 
+      if (!mounted) return;
       setState(() {
         _currentPosition = accuratePosition;
       });
@@ -120,6 +158,8 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       _calculateDistance();
     } catch (e) {
       debugPrint('⚠️ Background location update failed: $e');
+    } finally {
+      _locating = false;
     }
   }
 
@@ -128,17 +168,17 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
   }
 
   void _calculateDistance() {
-    if (_currentPosition == null || _product == null) return;
+    if (!mounted || _currentPosition == null || _product == null) return;
 
-    final shopLat = _product!['shop_latitude'];
-    final shopLng = _product!['shop_longitude'];
+    final shopLat = double.tryParse(_product!['shop_latitude'].toString());
+    final shopLng = double.tryParse(_product!['shop_longitude'].toString());
 
     if (shopLat != null && shopLng != null) {
       final distance = Geolocator.distanceBetween(
         _currentPosition!.latitude,
         _currentPosition!.longitude,
-        shopLat is String ? double.parse(shopLat) : shopLat.toDouble(),
-        shopLng is String ? double.parse(shopLng) : shopLng.toDouble(),
+        shopLat,
+        shopLng,
       );
 
       setState(() {
@@ -163,7 +203,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         final cachedTime = DateTime.parse(data['timestamp']);
         final age = DateTime.now().difference(cachedTime);
 
-        if (age.inDays < 7) {
+        if (age.inDays < 7 && mounted) {
           setState(() {
             _formattedAddress = data['address'];
           });
@@ -174,6 +214,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       debugPrint('⚠️ Error loading cached address: $e');
     }
 
+    if (!mounted) return;
     setState(() => _isLoadingAddress = true);
 
     try {
@@ -182,6 +223,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         longitude,
       );
 
+      if (!mounted) return;
       if (placemarks.isNotEmpty) {
         Placemark place = placemarks.first;
         List<String> addressParts = [];
@@ -214,83 +256,67 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         });
 
         try {
-          final prefs = await SharedPreferences.getInstance();
           final addressData = {
             'address': formattedAddress,
             'timestamp': DateTime.now().toIso8601String(),
           };
-          await prefs.setString(cacheKey, jsonEncode(addressData));
+          await AccountCache.write(_accountGeneration, {
+            cacheKey: jsonEncode(addressData),
+          });
         } catch (e) {
           debugPrint('⚠️ Error caching address: $e');
         }
       }
     } catch (e) {
       debugPrint('❌ Error getting address: $e');
-      setState(() {
-        _formattedAddress = 'Address not available';
-      });
+      if (mounted) setState(() => _formattedAddress = 'Address not available');
     } finally {
-      setState(() => _isLoadingAddress = false);
+      if (mounted) setState(() => _isLoadingAddress = false);
     }
   }
 
   Future<void> _loadProductDetails() async {
-    setState(() => _isLoading = true);
-
+    if (!mounted || !_safety.isCurrent(_accountGeneration) || _isLoading) {
+      return;
+    }
+    final revision = _safety.changes.value;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final product = await MarketplaceService.getProductDetails(
         productId: widget.productId,
         productType: widget.productType,
       );
-
-      if (product != null) {
-        setState(() {
-          _product = product;
-        });
-
-        _calculateDistance();
-
-        final shopLat = product['shop_latitude'];
-        final shopLng = product['shop_longitude'];
-
-        if (widget.productType == 'farm') {
-          if (shopLat != null && shopLng != null) {
-            final lat = shopLat is String
-                ? double.parse(shopLat)
-                : shopLat.toDouble();
-            final lng = shopLng is String
-                ? double.parse(shopLng)
-                : shopLng.toDouble();
-            await _getAddressFromCoordinates(lat, lng);
-          }
-        } else {
-          final sellerAddress = product['seller_address'];
-          if (sellerAddress == null ||
-              sellerAddress.toString().trim().isEmpty) {
-            if (shopLat != null && shopLng != null) {
-              final lat = shopLat is String
-                  ? double.parse(shopLat)
-                  : shopLat.toDouble();
-              final lng = shopLng is String
-                  ? double.parse(shopLng)
-                  : shopLng.toDouble();
-              await _getAddressFromCoordinates(lat, lng);
-            }
-          }
-        }
-      } else {
-        if (mounted) {
-          _showSnackBar('Product not found', isError: true);
-          Navigator.pop(context);
-        }
+      if (!mounted ||
+          !_safety.isCurrent(_accountGeneration) ||
+          revision != _safety.changes.value) {
+        return;
       }
-    } catch (e) {
-      debugPrint('❌ Error loading product details: $e');
-      if (mounted) {
-        _showSnackBar(AppFailure.from(e).message, isError: true);
+      if (product == null) {
+        setState(() => _product = null);
+        return;
+      }
+      setState(() => _product = product);
+      _calculateDistance();
+
+      final lat = double.tryParse(product['shop_latitude'].toString());
+      final lng = double.tryParse(product['shop_longitude'].toString());
+      final sellerAddress = product['seller_address']?.toString().trim() ?? '';
+      if (lat != null &&
+          lng != null &&
+          (widget.productType == 'farm' || sellerAddress.isEmpty)) {
+        await _getAddressFromCoordinates(lat, lng);
+      }
+    } catch (error) {
+      if (mounted && revision == _safety.changes.value) {
+        setState(() => _loadError = AppFailure.from(error));
       }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted && revision == _safety.changes.value) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
@@ -314,20 +340,61 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     );
   }
 
-  Future<void> _makePhoneCall(String phoneNumber) async {
+  Future<Map<String, dynamic>?> _currentContact() async {
+    if (_checkingContact || !_safety.isCurrent(_accountGeneration)) return null;
+    final revision = _safety.changes.value;
+    _checkingContact = true;
+    try {
+      final product = await MarketplaceService.getProductDetails(
+        productId: widget.productId,
+        productType: widget.productType,
+      );
+      if (!mounted ||
+          !_safety.isCurrent(_accountGeneration) ||
+          revision != _safety.changes.value) {
+        return null;
+      }
+      if (product == null) {
+        setState(() => _product = null);
+        _showSnackBar('Seller contact unavailable', isError: true);
+      }
+      return product;
+    } catch (_) {
+      if (mounted) {
+        _showSnackBar(
+          'Could not verify seller contact. Please try again.',
+          isError: true,
+        );
+      }
+      return null;
+    } finally {
+      _checkingContact = false;
+    }
+  }
+
+  Future<void> _makePhoneCall() async {
+    final revision = _safety.changes.value;
+    final product = await _currentContact();
+    final phoneNumber = _safeText(product?['seller_phone']);
+    if (phoneNumber.isEmpty) return;
     final Uri launchUri = Uri(scheme: 'tel', path: phoneNumber);
     if (await canLaunchUrl(launchUri)) {
-      await launchUrl(launchUri);
-    } else {
+      if (mounted &&
+          _safety.isCurrent(_accountGeneration) &&
+          revision == _safety.changes.value) {
+        await launchUrl(launchUri);
+      }
+    } else if (mounted) {
       _showSnackBar('Could not launch phone dialer', isError: true);
     }
   }
 
   Future<void> _openMaps() async {
-    if (_product == null) return;
-
-    final shopLat = _product!['shop_latitude'];
-    final shopLng = _product!['shop_longitude'];
+    final revision = _safety.changes.value;
+    final product = await _currentContact();
+    if (product == null) return;
+    final shopLat = product['shop_latitude'];
+    final shopLng = product['shop_longitude'];
 
     if (shopLat == null || shopLng == null) {
       _showSnackBar('Location not available', isError: true);
@@ -343,8 +410,12 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
 
     try {
       if (await canLaunchUrl(googleMapsUri)) {
-        await launchUrl(googleMapsUri, mode: LaunchMode.externalApplication);
-      } else {
+        if (mounted &&
+            _safety.isCurrent(_accountGeneration) &&
+            revision == _safety.changes.value) {
+          await launchUrl(googleMapsUri, mode: LaunchMode.externalApplication);
+        }
+      } else if (mounted) {
         _showSnackBar('Could not open maps', isError: true);
       }
     } catch (e) {
@@ -367,15 +438,50 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final sellerId = _product?['seller_user_id'];
     return Scaffold(
-      appBar: const CustomAppBar(
+      appBar: CustomAppBar(
         showOnlineStatus: true,
         title: 'Product Details',
+        actions: _product == null
+            ? null
+            : [
+                if (_viewerId != null &&
+                    sellerId is String &&
+                    sellerId != _viewerId)
+                  UserSafetyActions(
+                    userId: sellerId,
+                    sourceType: widget.productType == 'farm'
+                        ? 'farm_product'
+                        : 'retail_product',
+                    sourceId: widget.productId,
+                  ),
+                IconButton(
+                  tooltip: 'Report product',
+                  icon: const Icon(Icons.flag_outlined),
+                  onPressed: () => showReportContentDialog(
+                    context,
+                    contentType: widget.productType == 'farm'
+                        ? 'farm_product'
+                        : 'retail_product',
+                    contentId: widget.productId,
+                  ),
+                ),
+              ],
       ),
       backgroundColor: Colors.transparent,
       body: _isLoading
           ? const Center(
               child: CircularProgressIndicator(color: AppColors.primaryGreen),
+            )
+          : _loadError != null
+          ? Center(
+              child: LoadErrorNotice(
+                message: identical(_loadError, AppFailure.offline)
+                    ? 'You are offline. Check your connection and try again.'
+                    : _loadError!.message,
+                onRetry: _loadProductDetails,
+              ),
             )
           : _product == null
           ? _buildErrorState()
@@ -1005,7 +1111,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
                     ],
                   ),
                   child: IconButton(
-                    onPressed: () => _makePhoneCall(sellerPhone),
+                    onPressed: _makePhoneCall,
                     icon: const Icon(
                       Icons.phone,
                       color: Colors.white,

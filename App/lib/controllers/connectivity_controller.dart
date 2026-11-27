@@ -28,8 +28,6 @@ class ConnectivityController extends ChangeNotifier {
   DateTime? _lastSyncTime;
 
   bool _bootSyncInProgress = false;
-  // ignore: unused_field
-  bool _bootSyncCompleted = false;
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -83,7 +81,6 @@ class ConnectivityController extends ChangeNotifier {
     if (_isOnline == online) return;
 
     _isOnline = online;
-    _connectivityService.clearCache();
     debugPrint('🌐 Connectivity changed: ${online ? "ONLINE" : "OFFLINE"}');
     notifyListeners();
 
@@ -152,11 +149,15 @@ class ConnectivityController extends ChangeNotifier {
   Future<_SyncResult> _runSync(
     String token, {
     bool includeReminderSync = false,
+    bool refreshProfile = true,
   }) async {
     // Requests have their own deadlines. Keep the operation owned until all
     // commits finish; Future.timeout would abandon only the waiter, not work.
     final results = await Future.wait([
-      SyncService.instance.performFullSync(token),
+      SyncService.instance.performFullSync(
+        token,
+        refreshProfile: refreshProfile,
+      ),
       CropCareSyncService.instance.performFullSync(token),
     ], eagerError: false);
 
@@ -266,6 +267,7 @@ class ConnectivityController extends ChangeNotifier {
 
   Future<Map<String, dynamic>> performManualSync({
     bool isBootSync = false,
+    bool refreshProfile = true,
   }) async {
     if (SessionCoordinator.instance.isClosing) {
       return {'success': false, 'error': 'Logout in progress'};
@@ -309,7 +311,11 @@ class ConnectivityController extends ChangeNotifier {
         }
 
         debugPrint('✅ Token validated, starting sync...');
-        final r = await _runSync(token, includeReminderSync: true);
+        final r = await _runSync(
+          token,
+          includeReminderSync: true,
+          refreshProfile: refreshProfile,
+        );
 
         if (r.fullSuccess) {
           await _saveLastSyncTime();
@@ -361,7 +367,6 @@ class ConnectivityController extends ChangeNotifier {
 
         if (isBootSync) {
           _bootSyncInProgress = false;
-          _bootSyncCompleted = true;
         }
 
         notifyListeners();

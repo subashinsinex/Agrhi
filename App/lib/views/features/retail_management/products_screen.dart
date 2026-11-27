@@ -1,3 +1,6 @@
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
+import 'package:agrhi/views/shared/screen_state_notice.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -27,6 +30,8 @@ class ManageProductsScreen extends StatefulWidget {
 class _ManageProductsScreenState extends State<ManageProductsScreen> {
   List<Map<String, dynamic>> _products = [];
   bool _isLoading = false;
+  AppFailure? _loadError;
+  final Set<String> _updatingProducts = {};
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
 
@@ -47,37 +52,25 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
   }
 
   Future<void> _loadProducts() async {
-    if (!mounted) return;
-    setState(() => _isLoading = true);
-
+    if (!mounted || _isLoading) return;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final products = await RetailService.getProductsByRetailer(
         widget.retailerId,
       );
       if (!mounted) return;
-
-      setState(() {
-        _products = products;
-      });
-
-      // ✅ Preload translations for current language
+      setState(() => _products = products);
       _preloadProductTranslations();
-    } catch (e) {
-      debugPrint('Error loading products: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: SmartReTranslator(text: AppFailure.from(e).message),
-            backgroundColor: AppColors.errorColor,
-          ),
-        );
-      }
+    } catch (error) {
+      if (mounted) setState(() => _loadError = AppFailure.from(error));
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  // ✅ Preload all product name translations
   Future<void> _preloadProductTranslations() async {
     final languageService = Provider.of<LanguageController>(
       context,
@@ -127,8 +120,12 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
     String productId,
     bool currentStatus,
   ) async {
+    if (!_updatingProducts.add(productId)) return;
     try {
-      final response = await RetailService.toggleProductStatus(productId);
+      final response = await withPublishingTerms(
+        context,
+        () => RetailService.toggleProductStatus(productId),
+      );
 
       if (mounted) {
         // Update local state
@@ -162,6 +159,8 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
           ),
         );
       }
+    } finally {
+      _updatingProducts.remove(productId);
     }
   }
 
@@ -333,7 +332,8 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
                           });
                         },
                         decoration: InputDecoration(
-                          hintText: 'Search products...',
+                          labelText: 'Search products',
+                          hintText: 'Product name',
                           hintStyle: TextStyle(
                             color: Colors.grey[400],
                             fontSize: 14,
@@ -345,6 +345,7 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
                           ),
                           suffixIcon: _searchController.text.isNotEmpty
                               ? IconButton(
+                                  tooltip: 'Clear product search',
                                   icon: Icon(
                                     Icons.clear,
                                     color: Colors.grey[400],
@@ -372,14 +373,21 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
             ),
           ),
 
-          // ✅ Products list
+          if (_products.isNotEmpty && _isLoading)
+            const LinearProgressIndicator(),
+          if (_products.isNotEmpty && _loadError != null)
+            _loadNotice(previouslyLoaded: true),
+
+          // Products list
           Expanded(
-            child: _isLoading
+            child: _isLoading && _products.isEmpty
                 ? Center(
                     child: CircularProgressIndicator(
                       color: AppColors.primaryGreen,
                     ),
                   )
+                : _products.isEmpty && _loadError != null
+                ? Center(child: _loadNotice())
                 : _products.isEmpty
                 ? _buildEmptyState()
                 : _filteredProducts.isEmpty
@@ -388,6 +396,7 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
                     onRefresh: _loadProducts,
                     color: AppColors.primaryGreen,
                     child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                       itemCount: _filteredProducts.length,
                       itemBuilder: (context, index) {
@@ -426,79 +435,30 @@ class _ManageProductsScreenState extends State<ManageProductsScreen> {
     );
   }
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(32),
-              decoration: BoxDecoration(
-                color: AppColors.primaryGreen.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                Icons.inventory_2_outlined,
-                size: 80,
-                color: AppColors.primaryGreen,
-              ),
-            ),
-            const SizedBox(height: 24),
-            const SmartReTranslator(
-              text: 'No products yet',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: SmartReTranslator(
-                text:
-                    'Start building your inventory by adding your first product',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: Colors.grey[600],
-                  height: 1.4,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ],
-        ),
-      ),
+  Widget _loadNotice({bool previouslyLoaded = false}) {
+    final failure = _loadError!;
+    final message = identical(failure, AppFailure.offline)
+        ? 'You are offline. Check your connection and try again.'
+        : failure.message;
+    return LoadErrorNotice(
+      message: previouslyLoaded
+          ? '$message Showing previous products.'
+          : message,
+      onRetry: _loadProducts,
     );
   }
 
-  Widget _buildNoResults() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.search_off, size: 80, color: Colors.grey[400]),
-          const SizedBox(height: 16),
-          SmartReTranslator(
-            text: 'No products found',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: Colors.grey[700],
-            ),
-          ),
-          const SizedBox(height: 8),
-          SmartReTranslator(
-            text: 'Try searching with different keywords',
-            style: TextStyle(fontSize: 14, color: Colors.grey[500]),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildEmptyState() => const ScreenStateNotice(
+    icon: Icons.inventory_2_outlined,
+    title: 'No products yet',
+    message: 'Start building your inventory by adding your first product',
+  );
+
+  Widget _buildNoResults() => const ScreenStateNotice(
+    icon: Icons.search_off,
+    title: 'No products found',
+    message: 'Try searching with different keywords',
+  );
 
   Widget _buildProductCard(Map<String, dynamic> product) {
     // Safely parse stock_qty as a number

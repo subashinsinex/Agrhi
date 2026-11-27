@@ -1,3 +1,4 @@
+import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:agrhi/models/post_upload_task.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 import 'dart:io';
@@ -7,10 +8,23 @@ import 'package:path_provider/path_provider.dart';
 import 'package:agrhi/services/video_processing_service.dart';
 import 'package:agrhi/services/community_service.dart';
 
-class PostUploadController extends ChangeNotifier {
-  PostUploadController._();
-  static final PostUploadController instance = PostUploadController._();
+typedef _CreatePost =
+    Future<Map<String, dynamic>> Function({
+      required String content,
+      required String category,
+      File? mediaFile,
+      void Function(int, int)? onSendProgress,
+    });
 
+class PostUploadController extends ChangeNotifier {
+  @visibleForTesting
+  PostUploadController({required this._createPost});
+
+  static final instance = PostUploadController(
+    createPost: CommunityService.createPost,
+  );
+
+  final _CreatePost _createPost;
   final List<PostUploadTask> _tasks = [];
   List<PostUploadTask> get activeTasks => List.unmodifiable(_tasks);
 
@@ -74,7 +88,7 @@ class PostUploadController extends ChangeNotifier {
       }
     } catch (e) {
       // Compression failed — fall back to original file, upload continues
-      debugPrint('[PostUploadController] Compression error: $e');
+      debugPrint('[PostUploadController] Compression error (${e.runtimeType})');
     }
 
     return original; // fallback
@@ -91,7 +105,7 @@ class PostUploadController extends ChangeNotifier {
   }) async {
     return SessionCoordinator.instance.run(() async {
       final task = PostUploadTask(
-        tempId: DateTime.now().millisecondsSinceEpoch.toString(),
+        tempId: DateTime.now().microsecondsSinceEpoch.toString(),
         content: content,
         category: category,
         mediaFile: mediaFile,
@@ -100,97 +114,51 @@ class PostUploadController extends ChangeNotifier {
       _tasks.add(task);
       _notify();
 
-      try {
-        // ── Compression phase ────────────────────────────────────────────────
-        File? fileToUpload = mediaFile;
-        if (mediaFile != null) {
-          task.phase = UploadPhase.compressing;
-          task.compressProgress = 0.0;
-          _notify();
-
-          fileToUpload = await _compress(task, mediaFile, _notify);
-
-          task.compressProgress = 1.0;
-          _notify();
-        }
-
-        // ── Upload phase ─────────────────────────────────────────────────────
-        task.phase = UploadPhase.uploading;
-        task.uploadProgress = 0.0;
-        _notify();
-
-        final created = await CommunityService.createPost(
-          content: content,
-          category: category,
-          mediaFile: fileToUpload,
-          onSendProgress: (sent, total) {
-            if (total > 0) {
-              task.uploadProgress = sent / total;
-              _notify();
-            }
-          },
-        );
-
-        task.phase = UploadPhase.done;
-        task.uploadProgress = 1.0;
-        _notify();
-
-        onSuccess(created);
-
-        // Keep task visible briefly so listeners see the done state
-        await Future.delayed(const Duration(seconds: 1));
-        _tasks.removeWhere((t) => t.tempId == task.tempId);
-        _notify();
-      } catch (e) {
-        task.phase = UploadPhase.failed;
-        task.errorMessage = e.toString();
-        _notify();
-        onError(e);
-      }
+      await _upload(task, onSuccess, onError);
     });
   }
 
-  // ── Retry a failed task ───────────────────────────────────────────────────
   Future<void> retryTask(
     String tempId,
     void Function(Map<String, dynamic> post) onSuccess,
     void Function(Object error) onError,
   ) async {
-    final taskIndex = _tasks.indexWhere((t) => t.tempId == tempId);
-    if (taskIndex == -1) return;
+    final session = SessionCoordinator.instance;
+    if (session.isClosing) return;
+    await session.run(() async {
+      final index = _tasks.indexWhere((task) => task.tempId == tempId);
+      if (index == -1 || !_tasks[index].isFailed) return;
+      final task = _tasks[index];
+      task.phase = UploadPhase.preparing;
+      task.compressProgress = 0;
+      task.uploadProgress = 0;
+      task.errorMessage = null;
+      _notify();
+      await _upload(task, onSuccess, onError);
+    });
+  }
 
-    final task = _tasks[taskIndex];
-
-    // Reset state on the same task object
-    task.phase = UploadPhase.preparing;
-    task.compressProgress = 0.0;
-    task.uploadProgress = 0.0;
-    task.errorMessage = null;
-    _notify();
-
+  Future<void> _upload(
+    PostUploadTask task,
+    void Function(Map<String, dynamic>) onSuccess,
+    void Function(Object) onError,
+  ) async {
+    final Map<String, dynamic> post;
     try {
-      // ── Compression phase ────────────────────────────────────────────────
-      File? fileToUpload = task.mediaFile;
-      if (task.mediaFile != null) {
+      var media = task.mediaFile;
+      if (media != null) {
         task.phase = UploadPhase.compressing;
-        task.compressProgress = 0.0;
         _notify();
-
-        fileToUpload = await _compress(task, task.mediaFile!, _notify);
-
-        task.compressProgress = 1.0;
-        _notify();
+        media = await _compress(task, media, _notify);
+        task.compressProgress = 1;
       }
 
-      // ── Upload phase ─────────────────────────────────────────────────────
       task.phase = UploadPhase.uploading;
-      task.uploadProgress = 0.0;
       _notify();
-
-      final created = await CommunityService.createPost(
+      post = await _createPost(
         content: task.content,
         category: task.category,
-        mediaFile: fileToUpload,
+        mediaFile: media,
         onSendProgress: (sent, total) {
           if (total > 0) {
             task.uploadProgress = sent / total;
@@ -198,20 +166,23 @@ class PostUploadController extends ChangeNotifier {
           }
         },
       );
-
-      task.phase = UploadPhase.done;
-      task.uploadProgress = 1.0;
-      _notify();
-      onSuccess(created);
-
-      await Future.delayed(const Duration(seconds: 1));
-      _tasks.removeAt(taskIndex);
-      _notify();
-    } catch (e) {
+    } catch (error) {
       task.phase = UploadPhase.failed;
-      task.errorMessage = e.toString();
+      task.errorMessage = AppFailure.from(error).message;
       _notify();
-      onError(e);
+      onError(error);
+      return;
+    }
+
+    task.phase = UploadPhase.done;
+    task.uploadProgress = 1;
+    _notify();
+    try {
+      onSuccess(post);
+    } finally {
+      await Future.delayed(const Duration(seconds: 1));
+      _tasks.remove(task);
+      _notify();
     }
   }
 

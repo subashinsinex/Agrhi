@@ -1,3 +1,5 @@
+import 'package:agrhi/views/shared/screen_state_notice.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:flutter/material.dart';
 import 'package:agrhi/core/utils/colors.dart';
@@ -20,6 +22,7 @@ class ShopsListScreen extends StatefulWidget {
 class _ShopsListScreenState extends State<ShopsListScreen> {
   List<Map<String, dynamic>> _shops = [];
   bool _isLoading = false;
+  AppFailure? _loadError;
 
   @override
   void initState() {
@@ -28,26 +31,30 @@ class _ShopsListScreenState extends State<ShopsListScreen> {
   }
 
   Future<void> _loadShops() async {
-    setState(() => _isLoading = true);
-
+    if (!mounted || _isLoading) return;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final shops = await RetailService.getAllShops();
-      setState(() {
-        _shops = shops;
-      });
-    } catch (e) {
-      debugPrint('Error loading shops: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: SmartReTranslator(text: AppFailure.from(e).message),
-            backgroundColor: AppColors.errorColor,
-          ),
-        );
-      }
+      if (mounted) setState(() => _shops = shops);
+    } catch (error) {
+      if (mounted) setState(() => _loadError = AppFailure.from(error));
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
+  }
+
+  Widget _loadNotice({bool previouslyLoaded = false}) {
+    final failure = _loadError!;
+    final message = identical(failure, AppFailure.offline)
+        ? 'You are offline. Check your connection and try again.'
+        : failure.message;
+    return LoadErrorNotice(
+      message: previouslyLoaded ? '$message Showing previous shops.' : message,
+      onRetry: _loadShops,
+    );
   }
 
   Future<void> _showDeleteVerifiedShopDialog(Map<String, dynamic> shop) async {
@@ -571,10 +578,12 @@ class _ShopsListScreenState extends State<ShopsListScreen> {
     return Scaffold(
       appBar: const CustomAppBar(showOnlineStatus: true, title: 'My Shops'),
       backgroundColor: Colors.transparent,
-      body: _isLoading
+      body: _isLoading && _shops.isEmpty
           ? Center(
               child: CircularProgressIndicator(color: AppColors.primaryGreen),
             )
+          : _shops.isEmpty && _loadError != null
+          ? Center(child: _loadNotice())
           : _shops.isEmpty
           ? _buildEmptyState()
           : RefreshIndicator(
@@ -587,8 +596,18 @@ class _ShopsListScreenState extends State<ShopsListScreen> {
                   top: 16,
                   bottom: 90,
                 ),
-                itemCount: _shops.length,
+                physics: const AlwaysScrollableScrollPhysics(),
+                itemCount:
+                    _shops.length + (_loadError != null || _isLoading ? 1 : 0),
                 itemBuilder: (context, index) {
+                  if (_loadError != null || _isLoading) {
+                    if (index == 0) {
+                      return _loadError != null
+                          ? _loadNotice(previouslyLoaded: true)
+                          : const LinearProgressIndicator();
+                    }
+                    index--;
+                  }
                   return _buildShopCard(_shops[index]);
                 },
               ),
@@ -619,74 +638,19 @@ class _ShopsListScreenState extends State<ShopsListScreen> {
     );
   }
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(32),
-            decoration: BoxDecoration(
-              color: AppColors.primaryGreen.withOpacity(0.1),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(
-              Icons.store_outlined,
-              size: 80,
-              color: AppColors.primaryGreen,
-            ),
-          ),
-          const SizedBox(height: 24),
-          const SmartReTranslator(
-            text: 'No shops yet',
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.bold,
-              color: AppColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 12),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 48),
-            child: SmartReTranslator(
-              text:
-                  'Start by adding your first shop to get verified and manage products',
-              style: TextStyle(
-                fontSize: 15,
-                color: Colors.grey[600],
-                height: 1.4,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ),
-          const SizedBox(height: 32),
-          ElevatedButton.icon(
-            onPressed: () async {
-              final result = await Navigator.push(
-                context,
-                smoothPageRoute(const ManageShopScreen()),
-              );
-
-              if (result == true) {
-                _loadShops();
-              }
-            },
-            icon: const Icon(Icons.add),
-            label: const SmartReTranslator(text: 'Add Your First Shop'),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.primaryGreen,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 16),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              elevation: 2,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildEmptyState() => ScreenStateNotice(
+    icon: Icons.store_outlined,
+    title: 'No shops yet',
+    message: 'Add a shop to get verified and manage products.',
+    actionLabel: 'Add your first shop',
+    onAction: () async {
+      final result = await Navigator.push(
+        context,
+        smoothPageRoute(const ManageShopScreen()),
+      );
+      if (mounted && result == true) _loadShops();
+    },
+  );
 
   Widget _buildShopCard(Map<String, dynamic> shop) {
     final isVerified = shop['is_verified'] == true;

@@ -54,7 +54,7 @@ class ProfileCard extends StatelessWidget {
           ),
           child: Row(
             children: [
-              _buildAvatar(safeName),
+              _buildAvatar(context, safeName),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -163,7 +163,7 @@ class ProfileCard extends StatelessWidget {
     );
   }
 
-  Widget _buildAvatar(String safeName) {
+  Widget _buildAvatar(BuildContext context, String safeName) {
     final rawPath = profileImagePath?.trim();
     final hasImage = rawPath != null && rawPath.isNotEmpty;
     final file = hasImage ? File(rawPath) : null;
@@ -188,6 +188,8 @@ class ProfileCard extends StatelessWidget {
         child: fileExists
             ? Image.file(
                 file,
+                cacheWidth: (74 * MediaQuery.devicePixelRatioOf(context))
+                    .ceil(),
                 fit: BoxFit.cover,
                 errorBuilder: (_, __, ___) => _buildInitialAvatar(safeName),
               )

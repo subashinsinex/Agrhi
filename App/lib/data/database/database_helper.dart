@@ -1,14 +1,15 @@
+import 'package:agrhi/data/database/database_schema.dart';
+import 'package:agrhi/data/database/queries/farm_queries.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 import 'package:flutter/foundation.dart';
 // lib/data/database/database_helper.dart
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import 'package:uuid/uuid.dart';
-import 'package:http/http.dart' as http;
-import 'dart:convert';
-import 'package:agrhi/core/utils/constants.dart';
 import 'dart:io';
 import 'dart:async';
+import 'dart:convert';
 import 'package:agrhi/data/database/database_migrations.dart';
 
 class DatabaseHelper {
@@ -19,20 +20,6 @@ class DatabaseHelper {
   DatabaseHelper._init() : _providedDatabase = null;
   DatabaseHelper.forDatabase(Database database) : _providedDatabase = database;
   final Database? _providedDatabase;
-
-  static const String baseUrl = AppConstants.baseUrl;
-
-  static const Map<String, String> tableEndpointMap = {
-    'diseases': '$baseUrl/diseaseRemedies/diseases',
-    'remedies': '$baseUrl/diseaseRemedies/remedies',
-    'plants': '$baseUrl/farmcrop/masters/plants',
-    'soil_types': '$baseUrl/farmcrop/masters/soiltypes',
-    'crop_types': '$baseUrl/farmcrop/masters/croptypes',
-    'water_src': '$baseUrl/farmcrop/masters/watersources',
-    'irrigation_method': '$baseUrl/farmcrop/masters/irrigations',
-    'diseases_plants': '$baseUrl/diseaseRemedies/disease-plants',
-    'disease_remedy': '$baseUrl/diseaseRemedies/disease-remedies',
-  };
 
   Future<Database> get database async {
     if (_providedDatabase != null) return _providedDatabase;
@@ -63,270 +50,13 @@ class DatabaseHelper {
         debugPrint('FK enforcement: ${res.first.values.first}');
       },
       onCreate: (db, version) async {
-        await _createDB(db, version);
+        await DatabaseSchema.create(db);
         await DatabaseMigrations.upgrade(db, 1, version);
       },
       onUpgrade: DatabaseMigrations.upgrade,
     );
 
     return db;
-  }
-
-  Future _createDB(Database db, int version) async {
-    await db.execute('''
-      CREATE TABLE reference_table_versions (
-        ref_table_name TEXT PRIMARY KEY,
-        updated_at TEXT
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE croptypes (
-        croptypeid TEXT PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE plants (
-        plantid TEXT PRIMARY KEY,
-        plantname TEXT NOT NULL,
-        croptypeid TEXT NOT NULL,
-        waterrequirement TEXT NOT NULL,
-        FOREIGN KEY (croptypeid) REFERENCES croptypes(croptypeid)
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE soiltypes (
-        soiltypeid TEXT PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE watersrc (
-        watersrcid TEXT PRIMARY KEY,
-        source TEXT NOT NULL UNIQUE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE irrigationmethod (
-        irrigationid TEXT PRIMARY KEY,
-        methodname TEXT NOT NULL UNIQUE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE farms (
-        farmid TEXT PRIMARY KEY,
-        farmsize REAL NOT NULL,
-        surveynumber TEXT NOT NULL UNIQUE,
-        createdat TEXT,
-        isuploaded INTEGER DEFAULT 0,
-        isdirty INTEGER DEFAULT 1,
-        isdeleted INTEGER DEFAULT 0
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE farm_soiltypes (
-        farm_id TEXT NOT NULL,
-        soil_type_id TEXT NOT NULL,
-        PRIMARY KEY (farm_id, soil_type_id),
-        FOREIGN KEY (farm_id) REFERENCES farms(farmid) ON DELETE CASCADE,
-        FOREIGN KEY (soil_type_id) REFERENCES soiltypes(soiltypeid) ON DELETE CASCADE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE farm_irrigations (
-        farm_id TEXT NOT NULL,
-        irrigation_id TEXT NOT NULL,
-        PRIMARY KEY (farm_id, irrigation_id),
-        FOREIGN KEY (farm_id) REFERENCES farms(farmid) ON DELETE CASCADE,
-        FOREIGN KEY (irrigation_id) REFERENCES irrigationmethod(irrigationid) ON DELETE CASCADE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE farm_watersources (
-        farm_id TEXT NOT NULL,
-        water_src_id TEXT NOT NULL,
-        PRIMARY KEY (farm_id, water_src_id),
-        FOREIGN KEY (farm_id) REFERENCES farms(farmid) ON DELETE CASCADE,
-        FOREIGN KEY (water_src_id) REFERENCES watersrc(watersrcid) ON DELETE CASCADE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE usercrops (
-        usercropid TEXT PRIMARY KEY,
-        farmid TEXT NOT NULL,
-        plantid TEXT NOT NULL,
-        plantingdate TEXT NOT NULL,
-        harvestdate TEXT,
-        fieldsize REAL,
-        soiltypeid TEXT NOT NULL,
-        status TEXT CHECK (status IN ('Growing', 'Harvested', 'Planted')),
-        isactive INTEGER DEFAULT 1,
-        createdat TEXT,
-        isuploaded INTEGER DEFAULT 0,
-        isdirty INTEGER DEFAULT 1,
-        isdeleted INTEGER DEFAULT 0,
-        FOREIGN KEY (farmid) REFERENCES farms(farmid) ON DELETE CASCADE,
-        FOREIGN KEY (plantid) REFERENCES plants(plantid) ON DELETE RESTRICT,
-        FOREIGN KEY (soiltypeid) REFERENCES soiltypes(soiltypeid) ON DELETE RESTRICT
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE cropreminders (
-        cropid TEXT PRIMARY KEY,
-        plantname TEXT NOT NULL,
-        harvestreminderdate TEXT,
-        notificationids TEXT,
-        createdat TEXT,
-        FOREIGN KEY (cropid) REFERENCES usercrops(usercropid) ON DELETE CASCADE
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE diseases (
-        diseaseid TEXT PRIMARY KEY,
-        name TEXT NOT NULL UNIQUE,
-        severity TEXT NOT NULL
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE diseasesplants (
-        diseaseid TEXT NOT NULL,
-        plantid TEXT NOT NULL,
-        PRIMARY KEY (diseaseid, plantid),
-        FOREIGN KEY (diseaseid) REFERENCES diseases(diseaseid),
-        FOREIGN KEY (plantid) REFERENCES plants(plantid)
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE remedies (
-        remedyid TEXT PRIMARY KEY,
-        remedy TEXT NOT NULL,
-        prevention TEXT NOT NULL
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE diseaseremedies (
-        diseaseid TEXT NOT NULL,
-        remedyid TEXT NOT NULL,
-        PRIMARY KEY (diseaseid, remedyid),
-        FOREIGN KEY (diseaseid) REFERENCES diseases(diseaseid),
-        FOREIGN KEY (remedyid) REFERENCES remedies(remedyid)
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE images (
-        image_id TEXT PRIMARY KEY,
-        local_path TEXT NOT NULL,
-        server_image_url TEXT,
-        is_uploaded INTEGER DEFAULT 0,
-        created_at TEXT
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE disease_analysis_results (
-        id TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        plant_id TEXT NOT NULL,
-        image_id TEXT NOT NULL,
-        disease_id TEXT NOT NULL,
-        confidence REAL,
-        created_at TEXT,
-        is_uploaded INTEGER DEFAULT 0,
-        is_dirty INTEGER DEFAULT 1,
-        FOREIGN KEY (plant_id) REFERENCES plants(plantid),
-        FOREIGN KEY (image_id) REFERENCES images(image_id),
-        FOREIGN KEY (disease_id) REFERENCES diseases(diseaseid)
-      )
-    ''');
-
-    await db.execute('''
-      CREATE TABLE IF NOT EXISTS subsidies_cache (
-        id TEXT PRIMARY KEY,
-        title TEXT,
-        description TEXT,
-        category TEXT,
-        amount TEXT,
-        link TEXT,
-        cached_at TEXT
-      )
-    ''');
-
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_farms_pending ON farms(isdirty, isuploaded)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_farms_deleted ON farms(isdeleted)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_farms_survey ON farms(surveynumber)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_farms_date ON farms(createdat)',
-    );
-
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_crops_pending ON usercrops(isdirty, isuploaded)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_crops_deleted ON usercrops(isdeleted)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_crops_farm ON usercrops(farmid)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_crops_active ON usercrops(isactive)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_crops_date ON usercrops(createdat)',
-    );
-
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_cropreminders_harvest ON cropreminders(harvestreminderdate)',
-    );
-
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_dar_pending ON disease_analysis_results(is_dirty, is_uploaded)',
-    );
-    await db.execute(
-      'CREATE INDEX IF NOT EXISTS idx_dar_user ON disease_analysis_results(user_id)',
-    );
-
-    final tables = [
-      'diseases',
-      'remedies',
-      'plants',
-      'soil_types',
-      'crop_types',
-      'water_src',
-      'irrigation_method',
-      'diseases_plants',
-      'disease_remedy',
-    ];
-
-    for (var table in tables) {
-      await db.insert('reference_table_versions', {
-        'ref_table_name': table,
-        'updated_at': '2000-01-01T00:00:00Z',
-      });
-    }
-
-    debugPrint('✅ DB created with final schema');
   }
 
   Future<void> resetDatabase() async {
@@ -460,7 +190,9 @@ class DatabaseHelper {
 
   // ==================== SOFT DELETE METHODS ====================
 
-  Future<Map<String, dynamic>> markFarmAsDeleted(String farmId) async {
+  Future<Map<String, dynamic>> markFarmAsDeleted(
+    String farmId,
+  ) => SessionCoordinator.instance.run(() async {
     final db = await database;
 
     return await db.transaction((txn) async {
@@ -541,63 +273,64 @@ class DatabaseHelper {
         };
       }
     });
-  }
+  });
 
-  Future<Map<String, dynamic>> markCropAsDeleted(String cropId) async {
-    final db = await database;
+  Future<Map<String, dynamic>> markCropAsDeleted(String cropId) =>
+      SessionCoordinator.instance.run(() async {
+        final db = await database;
 
-    return await db.transaction((txn) async {
-      final cropRows = await txn.query(
-        'usercrops',
-        where: 'usercropid = ? AND isdeleted = 0',
-        whereArgs: [cropId],
-        limit: 1,
-      );
+        return await db.transaction((txn) async {
+          final cropRows = await txn.query(
+            'usercrops',
+            where: 'usercropid = ? AND isdeleted = 0',
+            whereArgs: [cropId],
+            limit: 1,
+          );
 
-      if (cropRows.isEmpty) {
-        return {
-          'success': false,
-          'message': 'Crop not found or already deleted',
-        };
-      }
+          if (cropRows.isEmpty) {
+            return {
+              'success': false,
+              'message': 'Crop not found or already deleted',
+            };
+          }
 
-      final crop = cropRows.first;
-      final wasUploaded = crop['isuploaded'] == 1;
+          final crop = cropRows.first;
+          final wasUploaded = crop['isuploaded'] == 1;
 
-      if (wasUploaded) {
-        await txn.update(
-          'usercrops',
-          {'isdeleted': 1, 'isdirty': 1},
-          where: 'usercropid = ?',
-          whereArgs: [cropId],
-        );
+          if (wasUploaded) {
+            await txn.update(
+              'usercrops',
+              {'isdeleted': 1, 'isdirty': 1},
+              where: 'usercropid = ?',
+              whereArgs: [cropId],
+            );
 
-        debugPrint('✅ Crop marked as deleted (will sync): $cropId');
+            debugPrint('✅ Crop marked as deleted (will sync): $cropId');
 
-        return {
-          'success': true,
-          'message': 'Crop marked for deletion',
-          'type': 'soft_delete',
-          'cropId': cropId,
-        };
-      } else {
-        await txn.delete(
-          'usercrops',
-          where: 'usercropid = ?',
-          whereArgs: [cropId],
-        );
+            return {
+              'success': true,
+              'message': 'Crop marked for deletion',
+              'type': 'soft_delete',
+              'cropId': cropId,
+            };
+          } else {
+            await txn.delete(
+              'usercrops',
+              where: 'usercropid = ?',
+              whereArgs: [cropId],
+            );
 
-        debugPrint('✅ Crop hard deleted (local only): $cropId');
+            debugPrint('✅ Crop hard deleted (local only): $cropId');
 
-        return {
-          'success': true,
-          'message': 'Crop deleted',
-          'type': 'hard_delete',
-          'cropId': cropId,
-        };
-      }
-    });
-  }
+            return {
+              'success': true,
+              'message': 'Crop deleted',
+              'type': 'hard_delete',
+              'cropId': cropId,
+            };
+          }
+        });
+      });
 
   Future<List<Map<String, dynamic>>> getPendingFarmDeletions() async {
     final db = await database;
@@ -649,7 +382,7 @@ class DatabaseHelper {
     required List<String> irrigationIds,
     required List<String> waterSrcIds,
     String? farmId,
-  }) async {
+  }) => SessionCoordinator.instance.run(() async {
     final db = await database;
 
     final id = farmId ?? const Uuid().v4();
@@ -724,119 +457,15 @@ class DatabaseHelper {
 
       return id;
     });
-  }
+  });
 
-  Future<List<Map<String, dynamic>>> getAllFarmsWithRelations() async {
-    final db = await database;
-    final farms = await db.query(
-      'farms',
-      where: 'isdeleted = 0',
-      orderBy: 'createdat DESC',
-    );
+  Future<List<Map<String, dynamic>>> getAllFarmsWithRelations() async =>
+      FarmQueries.getAllWithRelations(await database);
 
-    List<Map<String, dynamic>> result = [];
-
-    for (var farm in farms) {
-      final farmId = farm['farmid'] as String;
-
-      final soilTypes = await db.rawQuery(
-        '''
-        SELECT st.soiltypeid, st.name
-        FROM farm_soiltypes fst
-        JOIN soiltypes st ON fst.soil_type_id = st.soiltypeid
-        WHERE fst.farm_id = ?
-      ''',
-        [farmId],
+  Future<Map<String, dynamic>?> getFarmWithRelations(String farmId) async =>
+      (await database).transaction(
+        (txn) => FarmQueries.getWithRelations(txn, farmId),
       );
-
-      final irrigations = await db.rawQuery(
-        '''
-        SELECT im.irrigationid, im.methodname
-        FROM farm_irrigations fi
-        JOIN irrigationmethod im ON fi.irrigation_id = im.irrigationid
-        WHERE fi.farm_id = ?
-      ''',
-        [farmId],
-      );
-
-      final waterSources = await db.rawQuery(
-        '''
-        SELECT ws.watersrcid, ws.source
-        FROM farm_watersources fws
-        JOIN watersrc ws ON fws.water_src_id = ws.watersrcid
-        WHERE fws.farm_id = ?
-      ''',
-        [farmId],
-      );
-
-      Map<String, dynamic> farmWithRelations = Map.from(farm);
-      farmWithRelations['soil_types'] = soilTypes;
-      farmWithRelations['irrigations'] = irrigations;
-      farmWithRelations['water_sources'] = waterSources;
-
-      result.add(farmWithRelations);
-    }
-
-    return result;
-  }
-
-  Future<Map<String, dynamic>?> getFarmWithRelations(String farmId) async {
-    final db = await database;
-    final farms = await db.query(
-      'farms',
-      where: 'farmid = ?',
-      whereArgs: [farmId],
-    );
-    if (farms.isEmpty) return null;
-
-    final farm = farms.first;
-
-    final soilTypes = await db.rawQuery(
-      '''
-      SELECT st.soiltypeid, st.name
-      FROM farm_soiltypes fst
-      JOIN soiltypes st ON fst.soil_type_id = st.soiltypeid
-      WHERE fst.farm_id = ?
-    ''',
-      [farmId],
-    );
-
-    final irrigations = await db.rawQuery(
-      '''
-      SELECT im.irrigationid, im.methodname
-      FROM farm_irrigations fi
-      JOIN irrigationmethod im ON fi.irrigation_id = im.irrigationid
-      WHERE fi.farm_id = ?
-    ''',
-      [farmId],
-    );
-
-    final waterSources = await db.rawQuery(
-      '''
-      SELECT ws.watersrcid, ws.source
-      FROM farm_watersources fws
-      JOIN watersrc ws ON fws.water_src_id = ws.watersrcid
-      WHERE fws.farm_id = ?
-    ''',
-      [farmId],
-    );
-
-    Map<String, dynamic> farmWithRelations = Map.from(farm);
-    farmWithRelations['soil_types'] = soilTypes;
-    farmWithRelations['irrigations'] = irrigations;
-    farmWithRelations['water_sources'] = waterSources;
-    farmWithRelations['soil_type_ids'] = soilTypes
-        .map((s) => s['soiltypeid'].toString())
-        .toList();
-    farmWithRelations['irrigation_ids'] = irrigations
-        .map((i) => i['irrigationid'].toString())
-        .toList();
-    farmWithRelations['water_source_ids'] = waterSources
-        .map((w) => w['watersrcid'].toString())
-        .toList();
-
-    return farmWithRelations;
-  }
 
   // ==================== FARMS DATABASE OPERATIONS ====================
 
@@ -851,28 +480,43 @@ class DatabaseHelper {
     required String status,
     int isActive = 1,
     String? cropId,
-  }) async {
+  }) => SessionCoordinator.instance.run(() async {
     final db = await database;
     final id = cropId ?? const Uuid().v4();
+    await db.transaction((txn) async {
+      Map<String, Object?>? existing;
+      if (cropId != null) {
+        final rows = await txn.query(
+          'usercrops',
+          columns: ['createdat', 'isuploaded'],
+          where: 'usercropid = ?',
+          whereArgs: [id],
+          limit: 1,
+        );
+        if (rows.isNotEmpty) existing = rows.first;
+      }
 
-    await db.insert('usercrops', {
-      'usercropid': id,
-      'farmid': farmId,
-      'plantid': plantId,
-      'plantingdate': plantingDate,
-      'harvestdate': harvestDate,
-      'fieldsize': fieldSize,
-      'soiltypeid': soilTypeId,
-      'status': status,
-      'isactive': isActive,
-      'createdat': DateTime.now().toIso8601String(),
-      'isuploaded': 0,
-      'isdirty': 1,
-      'isdeleted': 0,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await txn.insert('usercrops', {
+        'usercropid': id,
+        'farmid': farmId,
+        'plantid': plantId,
+        'plantingdate': plantingDate,
+        'harvestdate': harvestDate,
+        'fieldsize': fieldSize,
+        'soiltypeid': soilTypeId,
+        'status': status,
+        'isactive': isActive,
+        'createdat': existing?['createdat'] ?? DateTime.now().toIso8601String(),
+        'isuploaded': existing?['isuploaded'] ?? 0,
+        'isdirty': 1,
+        'isdeleted': 0,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
 
     return id;
-  }
+  });
+
+  Future<bool> hasFarms() async => FarmQueries.hasFarms(await database);
 
   Future<List<Map<String, dynamic>>> getAllFarms() async {
     final db = await database;
@@ -921,24 +565,41 @@ class DatabaseHelper {
     );
   }
 
-  Future<void> markFarmAsUploaded(String farmId) async {
+  Future<bool> acknowledgeFarmUpload(Map<String, dynamic> submitted) async {
     final db = await database;
-    await db.update(
-      'farms',
-      {'isuploaded': 1, 'isdirty': 0},
-      where: 'farmid = ?',
-      whereArgs: [farmId],
-    );
+    return db.transaction((txn) async {
+      final id = submitted['farmid'] as String;
+      final current = await FarmQueries.getWithRelations(txn, id);
+      final unchanged =
+          current != null && jsonEncode(current) == jsonEncode(submitted);
+      await txn.update(
+        'farms',
+        {'isuploaded': 1, if (unchanged) 'isdirty': 0},
+        where: 'farmid = ?',
+        whereArgs: [id],
+      );
+      return unchanged;
+    });
   }
 
-  Future<void> markCropAsUploaded(String cropId) async {
+  Future<bool> acknowledgeCropUpload(Map<String, dynamic> submitted) async {
     final db = await database;
-    await db.update(
-      'usercrops',
-      {'isuploaded': 1, 'isdirty': 0},
-      where: 'usercropid = ?',
-      whereArgs: [cropId],
-    );
+    return db.transaction((txn) async {
+      final id = submitted['usercropid'];
+      final rows = await txn.query(
+        'usercrops',
+        where: 'usercropid = ?',
+        whereArgs: [id],
+      );
+      final unchanged = rows.isNotEmpty && mapEquals(rows.single, submitted);
+      await txn.update(
+        'usercrops',
+        {'isuploaded': 1, if (unchanged) 'isdirty': 0},
+        where: 'usercropid = ?',
+        whereArgs: [id],
+      );
+      return unchanged;
+    });
   }
 
   // ==================== HELPER METHODS ====================
@@ -1030,7 +691,7 @@ class DatabaseHelper {
     required String detectedLabel,
     required double confidence,
     required String localImagePath,
-  }) async {
+  }) => SessionCoordinator.instance.run(() async {
     final db = await database;
     final diseaseId = await findDiseaseIdByLabel(detectedLabel);
 
@@ -1097,9 +758,24 @@ class DatabaseHelper {
 
       return analysisId;
     });
-  }
+  });
 
   // ==================== QUERIES ====================
+
+  Future<List<Map<String, dynamic>>> getPendingAnalysisImages({
+    int? limit,
+  }) async {
+    final db = await database;
+    return db.query(
+      'images',
+      where: """
+        local_path IS NOT NULL AND local_path != ''
+        AND (is_uploaded = 0 OR server_image_url IS NULL
+             OR server_image_url = '/uploads/images/pending')
+      """,
+      limit: limit,
+    );
+  }
 
   Future<List<Map<String, dynamic>>> getPendingAnalyses() async {
     final db = await database;
@@ -1198,335 +874,6 @@ class DatabaseHelper {
       where: 'ref_table_name = ?',
       whereArgs: [tableName],
     );
-  }
-
-  Future<Map<String, String>> fetchServerTableVersions(
-    String accessToken,
-  ) async {
-    try {
-      final response = await http
-          .get(
-            Uri.parse('$baseUrl/users/rtv'),
-            headers: {'Authorization': 'Bearer $accessToken'},
-          )
-          .timeout(const Duration(seconds: 10));
-
-      debugPrint('📡 rtv: ${response.statusCode}');
-
-      if (response.statusCode == 200) {
-        final List<dynamic> data = jsonDecode(response.body);
-        final serverVersions = <String, String>{};
-
-        for (var item in data) {
-          serverVersions[item['ref_table_name']] = item['updated_at'];
-        }
-
-        debugPrint('🧾 rtv tables: ${serverVersions.length}');
-        return serverVersions;
-      }
-
-      return {};
-    } catch (e) {
-      debugPrint('❌ rtv error: $e');
-      return {};
-    }
-  }
-
-  Future<Map<String, bool>> compareVersionsClientSide(
-    Map<String, String> serverVersions,
-  ) async {
-    try {
-      final localVersions = await getReferenceTableVersions();
-      final needsUpdate = <String, bool>{};
-
-      for (var local in localVersions) {
-        final tableName = local['ref_table_name'] as String;
-        final localTime = DateTime.parse(local['updated_at'] as String);
-        final serverTimeStr =
-            serverVersions[tableName] ?? '2000-01-01T00:00:00Z';
-        final serverTime = DateTime.parse(serverTimeStr);
-        final need = serverTime.isAfter(localTime);
-
-        needsUpdate[tableName] = need;
-        debugPrint(
-          '${need ? '⬇️' : '✅'} $tableName (local: $localTime, server: $serverTime)',
-        );
-      }
-
-      return needsUpdate;
-    } catch (e) {
-      debugPrint('❌ version compare error: $e');
-      return {};
-    }
-  }
-
-  List<dynamic> _extractRecords(dynamic data) {
-    try {
-      if (data is List) return data;
-
-      if (data is Map<String, dynamic>) {
-        if (data.containsKey('data') && data['data'] is List) {
-          return data['data'];
-        }
-        if (data.containsKey('records') && data['records'] is List) {
-          return data['records'];
-        }
-        return data.values.toList();
-      }
-
-      return [];
-    } catch (_) {
-      return [];
-    }
-  }
-
-  Future<bool> _fetchAndUpdateTable(
-    String tableName,
-    String accessToken,
-  ) async {
-    try {
-      final endpoint = tableEndpointMap[tableName];
-      if (endpoint == null) {
-        debugPrint('❌ No endpoint for $tableName');
-        return false;
-      }
-
-      debugPrint('🔗 [$tableName] GET $endpoint');
-      final t0 = DateTime.now();
-
-      final response = await http
-          .get(
-            Uri.parse(endpoint),
-            headers: {'Authorization': 'Bearer $accessToken'},
-          )
-          .timeout(const Duration(seconds: 15));
-
-      final ms = DateTime.now().difference(t0).inMilliseconds;
-      debugPrint(
-        '📡 [$tableName] ${response.statusCode} in ${ms}ms, ${response.bodyBytes.length} bytes',
-      );
-
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        final List<dynamic> records = _extractRecords(data);
-        final preview = records.isNotEmpty && records.first is Map
-            ? (records.first as Map).keys.take(6).join(', ')
-            : 'n/a';
-
-        debugPrint(
-          '🧾 [$tableName] records=${records.length}, firstKeys=[$preview]',
-        );
-
-        String updatedAt = DateTime.now().toIso8601String();
-        if (data is Map) {
-          updatedAt = (data['updated_at'] ?? data['lastUpdated'] ?? updatedAt)
-              .toString();
-        }
-
-        switch (tableName) {
-          case 'diseases':
-            await syncDiseases(records);
-            break;
-          case 'remedies':
-            await syncRemedies(records);
-            break;
-          case 'plants':
-            await syncPlants(records);
-            break;
-          case 'soil_types':
-            await syncSoilTypes(records);
-            break;
-          case 'crop_types':
-            await syncCropTypes(records);
-            break;
-          case 'water_src':
-            await syncWaterSources(records);
-            break;
-          case 'irrigation_method':
-            await syncIrrigationMethods(records);
-            break;
-          case 'diseases_plants':
-            await syncDiseasesPlants(records);
-            break;
-          case 'disease_remedy':
-            await syncDiseaseRemedy(records);
-            break;
-        }
-
-        await updateTableVersion(tableName, updatedAt);
-        debugPrint('✅ [$tableName] applied, version=$updatedAt');
-        return true;
-      } else if (response.statusCode == 404) {
-        debugPrint('ℹ️ [$tableName] 404 not found; skipping');
-        return true;
-      }
-
-      debugPrint('⚠️ [$tableName] HTTP ${response.statusCode}');
-      return false;
-    } catch (e) {
-      debugPrint('❌ [$tableName] fetch/apply error: $e');
-      return false;
-    }
-  }
-
-  Future<void> ensureFarmCatalogsLoaded(String? accessToken) {
-    return _ensureCatalogsLoaded(
-      accessToken: accessToken,
-      catalogName: 'farm',
-      loaders: [
-        getAllSoilTypes,
-        getAllIrrigationTypes,
-        getAllWaterSources,
-      ],
-      referenceTables: const {
-        'soil_types',
-        'irrigation_method',
-        'water_src',
-      },
-    );
-  }
-
-  Future<void> ensureCropCatalogsLoaded(String? accessToken) {
-    return _ensureCatalogsLoaded(
-      accessToken: accessToken,
-      catalogName: 'crop',
-      loaders: [getAllPlants, getAllSoilTypes],
-      referenceTables: const {'plants', 'soil_types'},
-    );
-  }
-
-  Future<void> _ensureCatalogsLoaded({
-    required String? accessToken,
-    required String catalogName,
-    required List<Future<List<Map<String, dynamic>>> Function()> loaders,
-    required Set<String> referenceTables,
-  }) async {
-    Future<bool> catalogsAreLoaded() async {
-      final catalogs = await Future.wait(loaders.map((loader) => loader()));
-      return catalogs.every((catalog) => catalog.isNotEmpty);
-    }
-
-    final catalogsLoaded = await catalogsAreLoaded();
-
-    if (accessToken == null || accessToken.isEmpty) {
-      if (catalogsLoaded) return;
-      throw StateError(
-        'Unable to load $catalogName options without an access token',
-      );
-    }
-
-    final serverVersions = await fetchServerTableVersions(accessToken);
-    if (serverVersions.isEmpty) {
-      throw StateError('Unable to verify $catalogName options');
-    }
-
-    final versionsCurrent = await _referenceTablesAreCurrent(
-      serverVersions,
-      referenceTables,
-    );
-    if (catalogsLoaded && versionsCurrent) return;
-
-    debugPrint('📦 Syncing $catalogName catalogs...');
-    final result = await smartSyncCatalogs(accessToken);
-    final refreshedVersions = await fetchServerTableVersions(accessToken);
-    final refreshedVersionsCurrent = refreshedVersions.isNotEmpty &&
-        await _referenceTablesAreCurrent(refreshedVersions, referenceTables);
-
-    if (result['success'] != true ||
-        !await catalogsAreLoaded() ||
-        !refreshedVersionsCurrent) {
-      throw StateError(
-        result['message'] ?? 'Unable to load $catalogName options',
-      );
-    }
-
-    debugPrint('✅ $catalogName catalogs are loaded and current');
-  }
-
-  Future<bool> _referenceTablesAreCurrent(
-    Map<String, String> serverVersions,
-    Set<String> referenceTables,
-  ) async {
-    final localVersions = await getReferenceTableVersions();
-    final localByTable = {
-      for (final version in localVersions)
-        version['ref_table_name']?.toString(): version['updated_at']?.toString(),
-    };
-
-    for (final tableName in referenceTables) {
-      final serverUpdatedAt = DateTime.tryParse(serverVersions[tableName] ?? '');
-      final localUpdatedAt = DateTime.tryParse(localByTable[tableName] ?? '');
-      if (serverUpdatedAt == null ||
-          localUpdatedAt == null ||
-          serverUpdatedAt.isAfter(localUpdatedAt)) {
-        return false;
-      }
-    }
-
-    return true;
-  }
-
-  Future<Map<String, dynamic>> smartSyncCatalogs(String accessToken) async {
-    try {
-      debugPrint('🔄 smartSyncCatalogs starting...');
-      final serverVersions = await fetchServerTableVersions(accessToken);
-
-      if (serverVersions.isEmpty) {
-        debugPrint('⚠️ table versions empty');
-        return {'success': false, 'message': 'Failed to get server versions'};
-      }
-
-      final needsUpdate = await compareVersionsClientSide(serverVersions);
-      if (needsUpdate.isEmpty) {
-        debugPrint('✅ no table needs update');
-        return {
-          'success': true,
-          'message': 'All catalogs up-to-date',
-          'updated': 0,
-        };
-      }
-
-      int updatedCount = 0;
-      final failedTables = <String>[];
-
-      final order = [
-        'crop_types',
-        'soil_types',
-        'remedies',
-        'diseases',
-        'plants',
-        'diseases_plants',
-        'disease_remedy',
-        'water_src',
-        'irrigation_method',
-      ];
-
-      for (final table in order) {
-        if (needsUpdate[table] == true) {
-          final ok = await _fetchAndUpdateTable(table, accessToken);
-          if (ok) {
-            updatedCount++;
-          } else {
-            failedTables.add(table);
-          }
-        }
-      }
-
-      debugPrint(
-        '✅ smartSync done: updated=$updatedCount, failed=${failedTables.length}',
-      );
-      if (failedTables.isNotEmpty) debugPrint('❌ failed: $failedTables');
-
-      return {
-        'success': failedTables.isEmpty,
-        'message': 'Updated $updatedCount tables',
-        'updated': updatedCount,
-        'failed': failedTables,
-      };
-    } catch (e) {
-      debugPrint('❌ smartSync error: $e');
-      return {'success': false, 'message': 'Sync failed: $e'};
-    }
   }
 
   // ==================== CATALOG SYNC METHODS ====================
@@ -1897,58 +1244,6 @@ class DatabaseHelper {
     );
   }
 
-  // ==================== USER DATA SYNC ====================
-
-  Future<Map<String, dynamic>> _uploadAnalysisToServer(
-    Map<String, dynamic> analysis,
-    String accessToken,
-  ) async {
-    try {
-      final path = analysis['local_path'] as String?;
-      if (path == null || !File(path).existsSync()) {
-        return {'success': false};
-      }
-
-      final req = http.MultipartRequest(
-        'POST',
-        Uri.parse('$baseUrl/disease/analysis/sync'),
-      );
-
-      req.headers['Authorization'] = 'Bearer $accessToken';
-      req.files.add(await http.MultipartFile.fromPath('image', path));
-      req.fields.addAll({
-        'analysisId': analysis['id'].toString(),
-        'userId': analysis['user_id'].toString(),
-        'plantId': analysis['plant_id'].toString(),
-        'imageId': analysis['image_id'].toString(),
-        'diseaseId': analysis['disease_id'].toString(),
-        'confidence': analysis['confidence'].toString(),
-        'createdAt': analysis['created_at'].toString(),
-      });
-
-      final streamed = await req.send().timeout(const Duration(seconds: 30));
-      final resp = await http.Response.fromStream(
-        streamed,
-      ).timeout(const Duration(seconds: 30));
-
-      if (resp.statusCode == 200 || resp.statusCode == 201) {
-        String? serverUrl;
-        try {
-          final body = jsonDecode(resp.body);
-          serverUrl =
-              (body['server_image_url'] ?? body['imageUrl'] ?? body['url'])
-                  ?.toString();
-        } catch (_) {}
-
-        return {'success': true, 'serverImageUrl': serverUrl};
-      }
-
-      return {'success': false};
-    } catch (_) {
-      return {'success': false};
-    }
-  }
-
   // ==================== UTILITIES ====================
 
   Future<Map<String, dynamic>> getSyncStatus() async {
@@ -2092,7 +1387,7 @@ class DatabaseHelper {
     required String cropId,
     required int isActive,
     String? status,
-  }) async {
+  }) => SessionCoordinator.instance.run(() async {
     final db = await database;
 
     final data = <String, dynamic>{
@@ -2111,7 +1406,7 @@ class DatabaseHelper {
       where: 'usercropid = ?',
       whereArgs: [cropId],
     );
-  }
+  });
 
   Future<int> autoDeactivateExpiredCrops() async {
     final db = await database;
@@ -2184,14 +1479,22 @@ class DatabaseHelper {
 
   Future<void> cacheSubsidies(List<Map<String, dynamic>> subsidies) async {
     final db = await database;
-    await db.delete('subsidies_cache');
-
-    for (final subsidy in subsidies) {
-      await db.insert('subsidies_cache', {
-        ...subsidy,
-        'cached_at': DateTime.now().toIso8601String(),
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
-    }
+    await db.transaction((txn) async {
+      await txn.delete('subsidies_cache');
+      final cachedAt = DateTime.now().toIso8601String();
+      final batch = txn.batch();
+      for (final subsidy in subsidies) {
+        batch.insert('subsidies_cache', {
+          'id': subsidy['id'],
+          'title': subsidy['title'],
+          'description': subsidy['description'],
+          'link': subsidy['link'],
+          'state_name': subsidy['state_name'],
+          'cached_at': cachedAt,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   Future<List<Map<String, dynamic>>> getCachedSubsidies() async {

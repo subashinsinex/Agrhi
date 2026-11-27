@@ -1,8 +1,10 @@
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
+import 'package:agrhi/views/shared/screen_state_notice.dart';
+import 'package:agrhi/core/utils/storage_helper.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:provider/provider.dart';
-import 'dart:convert';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
@@ -13,7 +15,12 @@ import 'package:agrhi/views/features/farm_store/add_edit_farm_product_screen.dar
 import 'package:agrhi/core/utils/constants.dart';
 
 class FarmProductsScreen extends StatefulWidget {
-  const FarmProductsScreen({super.key});
+  const FarmProductsScreen({
+    super.key,
+    this.loadProducts = FarmStoreService.getAllFarmProducts,
+  });
+
+  final Future<List<Map<String, dynamic>>> Function(String) loadProducts;
 
   @override
   State<FarmProductsScreen> createState() => _FarmProductsScreenState();
@@ -22,27 +29,18 @@ class FarmProductsScreen extends StatefulWidget {
 class _FarmProductsScreenState extends State<FarmProductsScreen> {
   List<Map<String, dynamic>> _products = [];
   bool _isLoading = false;
+  String? _farmerId;
+  AppFailure? _loadError;
+  final Set<String> _updatingProducts = {};
   String _searchQuery = '';
   final TextEditingController _searchController = TextEditingController();
-  String? _farmerId;
-  // ignore: unused_field
-  Map<String, dynamic>? _shopPlace;
-
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock,
-      synchronizable: false,
-    ),
-  );
-
   final Map<String, String> _translatedProductNames = {};
   final Map<String, String> _translatedVarieties = {};
 
   @override
   void initState() {
     super.initState();
-    _loadFarmerData();
+    _loadProducts();
   }
 
   @override
@@ -51,47 +49,34 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
     super.dispose();
   }
 
-  Future<void> _loadFarmerData() async {
-    try {
-      final profileJson = await _storage.read(key: 'user_profile');
-      if (profileJson != null) {
-        final profile = jsonDecode(profileJson);
-        _farmerId = profile['user_id'] ?? profile['id'];
-      }
-
-      final shopPlaceJson = await _storage.read(key: 'shop_place_data');
-      if (shopPlaceJson != null) {
-        _shopPlace = jsonDecode(shopPlaceJson);
-      }
-
-      if (_farmerId != null) {
-        _loadProducts();
-      }
-    } catch (e) {
-      debugPrint('❌ Error loading farmer data: $e');
-    }
-  }
-
   Future<void> _loadProducts() async {
-    if (_farmerId == null) return;
-
-    setState(() => _isLoading = true);
-
+    if (!mounted || _isLoading) return;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
-      final products = await FarmStoreService.getAllFarmProducts();
-
-      setState(() {
-        _products = products;
-      });
-
-      _preloadProductTranslations();
-    } catch (e) {
-      debugPrint('❌ Error loading products: $e');
-      if (mounted) {
-        _showSnackBar(AppFailure.from(e).message, isError: true);
+      final storage = StorageHelper();
+      final farmerId =
+          _farmerId ??
+          await storage.read('user_id') ??
+          await storage.getUserId();
+      if (!mounted) return;
+      if (farmerId == null) {
+        throw const AppFailure(
+          'Profile unavailable',
+          'Sign in again to load your products.',
+        );
       }
+      _farmerId = farmerId;
+      final products = await widget.loadProducts(farmerId);
+      if (!mounted) return;
+      setState(() => _products = products);
+      _preloadProductTranslations();
+    } catch (error) {
+      if (mounted) setState(() => _loadError = AppFailure.from(error));
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -139,8 +124,12 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
     String productId,
     bool currentStatus,
   ) async {
+    if (!_updatingProducts.add(productId)) return;
     try {
-      final result = await FarmStoreService.toggleFarmProductStatus(productId);
+      final result = await withPublishingTerms(
+        context,
+        () => FarmStoreService.toggleFarmProductStatus(productId),
+      );
 
       if (result['success'] == true && mounted) {
         setState(() {
@@ -164,6 +153,8 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
       if (mounted) {
         _showSnackBar(AppFailure.from(e).message, isError: true);
       }
+    } finally {
+      _updatingProducts.remove(productId);
     }
   }
 
@@ -348,7 +339,8 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
                           });
                         },
                         decoration: InputDecoration(
-                          hintText: 'Search products...',
+                          labelText: 'Search products',
+                          hintText: 'Product name',
                           hintStyle: TextStyle(
                             color: Colors.grey[400],
                             fontSize: 14,
@@ -360,6 +352,7 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
                           ),
                           suffixIcon: _searchController.text.isNotEmpty
                               ? IconButton(
+                                  tooltip: 'Clear product search',
                                   icon: Icon(
                                     Icons.clear,
                                     color: Colors.grey[400],
@@ -387,14 +380,21 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
             ),
           ),
 
+          if (_products.isNotEmpty && _isLoading)
+            const LinearProgressIndicator(),
+          if (_products.isNotEmpty && _loadError != null)
+            _loadNotice(previouslyLoaded: true),
+
           // Products list
           Expanded(
-            child: _isLoading
+            child: _isLoading && _products.isEmpty
                 ? const Center(
                     child: CircularProgressIndicator(
                       color: AppColors.primaryGreen,
                     ),
                   )
+                : _products.isEmpty && _loadError != null
+                ? Center(child: _loadNotice())
                 : _products.isEmpty
                 ? _buildEmptyState()
                 : _filteredProducts.isEmpty
@@ -403,6 +403,7 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
                     onRefresh: _loadProducts,
                     color: AppColors.primaryGreen,
                     child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                       itemCount: _filteredProducts.length,
                       itemBuilder: (context, index) {
@@ -413,7 +414,7 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
           ),
         ],
       ),
-      floatingActionButton: _products.isEmpty
+      floatingActionButton: _products.isEmpty && _farmerId != null
           ? FloatingActionButton.extended(
               onPressed: () async {
                 final result = await Navigator.push(
@@ -441,78 +442,30 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
     );
   }
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32.0),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(32),
-              decoration: BoxDecoration(
-                color: AppColors.primaryGreen.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.agriculture,
-                size: 80,
-                color: AppColors.primaryGreen,
-              ),
-            ),
-            const SizedBox(height: 24),
-            const SmartReTranslator(
-              text: 'No products yet',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 12),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: SmartReTranslator(
-                text: 'Start selling by adding your farm products',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: Colors.grey[600],
-                  height: 1.4,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ),
-          ],
-        ),
-      ),
+  Widget _loadNotice({bool previouslyLoaded = false}) {
+    final failure = _loadError!;
+    final message = identical(failure, AppFailure.offline)
+        ? 'You are offline. Check your connection and try again.'
+        : failure.message;
+    return LoadErrorNotice(
+      message: previouslyLoaded
+          ? '$message Showing previous products.'
+          : message,
+      onRetry: _loadProducts,
     );
   }
 
-  Widget _buildNoResults() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Icon(Icons.search_off, size: 80, color: Colors.grey[400]),
-          const SizedBox(height: 16),
-          SmartReTranslator(
-            text: 'No products found',
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w600,
-              color: Colors.grey[700],
-            ),
-          ),
-          const SizedBox(height: 8),
-          SmartReTranslator(
-            text: 'Try searching with different keywords',
-            style: TextStyle(fontSize: 14, color: Colors.grey[500]),
-          ),
-        ],
-      ),
-    );
-  }
+  Widget _buildEmptyState() => const ScreenStateNotice(
+    icon: Icons.agriculture,
+    title: 'No products yet',
+    message: 'Start selling by adding your farm products',
+  );
+
+  Widget _buildNoResults() => const ScreenStateNotice(
+    icon: Icons.search_off,
+    title: 'No products found',
+    message: 'Try searching with different keywords',
+  );
 
   Widget _buildProductCard(Map<String, dynamic> product) {
     final stockQtyRaw = product['quantity_available'];
@@ -578,6 +531,9 @@ class _FarmProductsScreenState extends State<FarmProductsScreen> {
                           borderRadius: BorderRadius.circular(10),
                           child: Image.network(
                             '${AppConstants.baseUrl.replaceAll('/api', '')}${product['image_url']}',
+                            cacheWidth:
+                                (65 * MediaQuery.devicePixelRatioOf(context))
+                                    .ceil(),
                             fit: BoxFit.cover,
                             errorBuilder: (context, error, stackTrace) {
                               return Icon(

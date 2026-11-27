@@ -3,6 +3,11 @@ const router = express.Router();
 const aiChatServices = require("../services/aiChatServices");
 const jwtChecker = require("../middleware/jwtChecker");
 
+router.use((req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+
 // Create new chat session
 router.post("/createSession", jwtChecker, async (req, res) => {
   try {
@@ -10,7 +15,7 @@ router.post("/createSession", jwtChecker, async (req, res) => {
     const session = await aiChatServices.createSession(req.user_id, title);
     res.status(201).json(session);
   } catch (error) {
-    console.error("Route createSession error:", error);
+    console.warn("Chat createSession failed");
     res.status(500).json({ message: "Error creating session" });
   }
 });
@@ -21,7 +26,7 @@ router.get("/getSessions", jwtChecker, async (req, res) => {
     const sessions = await aiChatServices.getUserSessions(req.user_id);
     res.json(sessions);
   } catch (error) {
-    console.error("Route getSessions error:", error);
+    console.warn("Chat getSessions failed");
     res.status(500).json({ message: "Error fetching sessions" });
   }
 });
@@ -33,7 +38,7 @@ router.delete("/deleteSession/:sessionId", jwtChecker, async (req, res) => {
     const result = await aiChatServices.deleteSession(sessionId, req.user_id);
     res.json(result);
   } catch (error) {
-    console.error("Route deleteSession error:", error);
+    console.warn("Chat deleteSession failed");
     res.status(500).json({ message: "Error deleting session" });
   }
 });
@@ -48,7 +53,7 @@ router.get("/getMessages/:sessionId", jwtChecker, async (req, res) => {
     );
     res.json(messages);
   } catch (error) {
-    console.error("Route getMessages error:", error);
+    console.warn("Chat getMessages failed");
     res.status(500).json({ message: "Error fetching messages" });
   }
 });
@@ -58,7 +63,7 @@ router.post("/chat/:sessionId", jwtChecker, async (req, res) => {
   try {
     const sessionId = req.params.sessionId;
     const { message } = req.body;
-    if (!message || message.trim() === "") {
+    if (typeof message !== "string" || message.trim() === "") {
       return res.status(400).json({ message: "Message cannot be empty" });
     }
     const result = await aiChatServices.chat(
@@ -68,8 +73,8 @@ router.post("/chat/:sessionId", jwtChecker, async (req, res) => {
     );
     res.json(result);
   } catch (error) {
-    console.error("Route chat error:", error);
-    if (error.message === "Session not found or unauthorized") {
+    console.warn("Chat chat failed");
+    if (error.status === 403) {
       return res.status(403).json({ message: error.message });
     }
     res.status(500).json({ message: "Error processing chat" });

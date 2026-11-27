@@ -1,5 +1,9 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:agrhi/services/api_service.dart';
+import 'package:agrhi/services/publishing_terms.dart';
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -62,6 +66,7 @@ class _CreatePostScreenState extends State<CreatePostScreen>
   bool _isVideo = false;
 
   VideoPlayerController? _videoController;
+  int _videoSelection = 0;
   bool _videoInitialized = false;
   bool _videoPreviewPlaying = false;
 
@@ -111,22 +116,20 @@ class _CreatePostScreenState extends State<CreatePostScreen>
 
   // ── Video helpers ────────────────────────────────────────────────────────────
 
-  Future<void> _initVideoPreview(File file) async {
-    _videoController?.removeListener(_onVideoPositionChanged);
-    _videoController?.dispose();
-    final ctrl = VideoPlayerController.file(file);
-    await ctrl.initialize();
-    await ctrl.setLooping(false); // ✅ NO looping — we control the loop manually
-    if (!mounted) {
-      ctrl.dispose();
-      return;
-    }
-    ctrl.addListener(_onVideoPositionChanged); // ✅ attach boundary listener
-    setState(() {
-      _videoController = ctrl;
-      _videoInitialized = true;
-      _videoPreviewPlaying = false;
-    });
+  void _discardVideoPreview() {
+    final previous = _videoController;
+    _videoController = null;
+    previous?.removeListener(_onVideoPositionChanged);
+    previous?.dispose();
+    _videoInitialized = false;
+    _videoPreviewPlaying = false;
+  }
+
+  void _setVideoPreview(VideoPlayerController controller) {
+    _discardVideoPreview();
+    controller.addListener(_onVideoPositionChanged);
+    _videoController = controller;
+    _videoInitialized = true;
   }
 
   /// ✅ Called every frame — stops playback when position passes _trimEnd
@@ -146,18 +149,22 @@ class _CreatePostScreenState extends State<CreatePostScreen>
 
   /// ✅ Always seek to _trimStart before playing (in trimmer mode)
   Future<void> _toggleVideoPreview() async {
-    if (_videoController == null) return;
+    final controller = _videoController;
+    if (controller == null) return;
     if (_videoPreviewPlaying) {
-      await _videoController!.pause();
+      await controller.pause();
+      if (!mounted || controller != _videoController) return;
       setState(() => _videoPreviewPlaying = false);
     } else {
       if (_showTrimmer) {
         // In trimmer: always start from trim start
-        await _videoController!.seekTo(
+        await controller.seekTo(
           Duration(milliseconds: (_trimStart * 1000).round()),
         );
       }
-      await _videoController!.play();
+      if (!mounted || controller != _videoController) return;
+      await controller.play();
+      if (!mounted || controller != _videoController) return;
       setState(() => _videoPreviewPlaying = true);
     }
   }
@@ -166,15 +173,12 @@ class _CreatePostScreenState extends State<CreatePostScreen>
 
   void _clearMedia() {
     HapticFeedback.mediumImpact();
-    _videoController?.removeListener(_onVideoPositionChanged);
-    _videoController?.dispose();
     _mediaEnterAnim.reset();
     setState(() {
+      _videoSelection++;
+      _discardVideoPreview();
       _selectedMedia = null;
       _isVideo = false;
-      _videoController = null;
-      _videoInitialized = false;
-      _videoPreviewPlaying = false;
       _trimStart = 0.0;
       _trimEnd = 30.0;
       _videoDuration = 0.0;
@@ -224,9 +228,10 @@ class _CreatePostScreenState extends State<CreatePostScreen>
         HapticFeedback.selectionClick();
         _mediaEnterAnim.forward(from: 0);
         setState(() {
+          _videoSelection++;
+          _discardVideoPreview();
           _selectedMedia = File(picked.path);
           _isVideo = false;
-          _videoInitialized = false;
         });
       }
     } catch (_) {
@@ -295,9 +300,10 @@ class _CreatePostScreenState extends State<CreatePostScreen>
         HapticFeedback.selectionClick();
         _mediaEnterAnim.forward(from: 0);
         setState(() {
+          _videoSelection++;
+          _discardVideoPreview();
           _selectedMedia = File(picked.path);
           _isVideo = false;
-          _videoInitialized = false;
         });
       }
     } else if (choice == 'video') {
@@ -312,34 +318,31 @@ class _CreatePostScreenState extends State<CreatePostScreen>
   }
 
   Future<void> _handleVideoPicked(File file) async {
-    final probe = VideoPlayerController.file(file);
-    await probe.initialize();
-    final dur = probe.value.duration.inSeconds.toDouble();
-    await probe.dispose();
-    if (!mounted) return;
+    final selection = ++_videoSelection;
+    final controller = VideoPlayerController.file(file);
+    try {
+      await controller.initialize();
+      await controller.setLooping(false);
+      if (!mounted || selection != _videoSelection) return;
 
-    if (dur <= _maxVideoSeconds) {
-      _mediaEnterAnim.forward(from: 0);
+      final duration = controller.value.duration.inSeconds.toDouble();
+      final needsTrim = duration > _maxVideoSeconds;
       setState(() {
         _selectedMedia = file;
         _isVideo = true;
-        _videoDuration = dur;
+        _videoDuration = duration;
         _trimStart = 0.0;
-        _trimEnd = dur;
-        _showTrimmer = false;
+        _trimEnd = needsTrim ? _maxVideoSeconds.toDouble() : duration;
+        _showTrimmer = needsTrim;
+        _setVideoPreview(controller);
       });
-      await _initVideoPreview(file);
-    } else {
-      setState(() {
-        _videoDuration = dur;
-        _trimStart = 0.0;
-        _trimEnd = _maxVideoSeconds.toDouble();
-        _showTrimmer = true;
-        _selectedMedia = file;
-        _isVideo = true;
-      });
-      await _initVideoPreview(file);
       _mediaEnterAnim.forward(from: 0);
+    } catch (_) {
+      if (mounted && selection == _videoSelection) {
+        _showError('Failed to open video');
+      }
+    } finally {
+      if (_videoController != controller) await controller.dispose();
     }
   }
 
@@ -358,6 +361,7 @@ class _CreatePostScreenState extends State<CreatePostScreen>
       _videoPreviewPlaying = false;
     });
 
+    VideoPlayerController? preview;
     try {
       final duration = _trimEnd - _trimStart;
       final trimmed = await VideoProcessingService.process(
@@ -366,6 +370,10 @@ class _CreatePostScreenState extends State<CreatePostScreen>
         end: Duration(milliseconds: (_trimEnd * 1000).round()),
       );
       if (!mounted) return;
+      final controller = preview = VideoPlayerController.file(trimmed);
+      await controller.initialize();
+      await controller.setLooping(false);
+      if (!mounted || _selectedMedia != originalFile) return;
       _mediaEnterAnim.forward(from: 0);
       setState(() {
         _selectedMedia = trimmed;
@@ -374,8 +382,8 @@ class _CreatePostScreenState extends State<CreatePostScreen>
         _trimStart = 0.0;
         _trimEnd = duration;
         _showTrimmer = false;
+        _setVideoPreview(controller);
       });
-      await _initVideoPreview(trimmed);
       if (mounted) _showInfo('Video trimmed to ${_formatDur(_videoDuration)}');
     } catch (_) {
       if (mounted) {
@@ -383,6 +391,9 @@ class _CreatePostScreenState extends State<CreatePostScreen>
         _showError('Failed to process video. Try again.');
       }
     } finally {
+      if (preview != null && _videoController != preview) {
+        await preview.dispose();
+      }
       if (mounted) setState(() => _isTrimming = false);
     }
   }
@@ -395,7 +406,10 @@ class _CreatePostScreenState extends State<CreatePostScreen>
 
   // ── Submit ───────────────────────────────────────────────────────────────────
 
-  void _submitPost() {
+  bool _submitted = false;
+
+  Future<void> _submitPost() async {
+    if (!mounted || _submitted) return;
     final text = _contentController.text.trim();
     if (text.isEmpty) {
       HapticFeedback.heavyImpact();
@@ -403,6 +417,41 @@ class _CreatePostScreenState extends State<CreatePostScreen>
       _contentFocus.requestFocus();
       return;
     }
+    setState(() => _submitted = true);
+    final session = SessionCoordinator.instance;
+    final generation = session.generation;
+    try {
+      // The composer normally returns before compression and upload start.
+      // Review any pending terms here so declining keeps the draft open.
+      final status = await ApiService.instance.get('/terms/status');
+      if (!mounted || session.generation != generation || session.isClosing) {
+        return;
+      }
+      final data = status.data;
+      if (status.isSuccess &&
+          data is Map &&
+          data['policy'] != null &&
+          data['accepted'] != true) {
+        final policy = PublishingPolicy.parse(data['policy']);
+        if (policy == null) {
+          _showError('Unable to load the publishing terms. Try again.');
+          return;
+        }
+        if (!await showPublishingTerms(context, policy)) return;
+        if (!mounted || session.generation != generation || session.isClosing) {
+          return;
+        }
+      }
+      if (status.isAccountRemoved) return;
+      // Offline and older servers still use the existing upload queue.
+      // The publishing endpoint makes the final acceptance decision.
+      _enqueuePost(text);
+    } finally {
+      if (mounted) setState(() => _submitted = false);
+    }
+  }
+
+  void _enqueuePost(String text) {
     HapticFeedback.mediumImpact();
     PostUploadController.instance.submitPost(
       content: text,
@@ -491,7 +540,7 @@ class _CreatePostScreenState extends State<CreatePostScreen>
 
   @override
   Widget build(BuildContext context) {
-    final canPost = !_isTrimming && !_showTrimmer;
+    final canPost = !_isTrimming && !_showTrimmer && !_submitted;
     return Scaffold(
       backgroundColor: _showTrimmer ? Colors.black : Colors.transparent,
       appBar: _showTrimmer ? null : _buildAppBar(canPost),

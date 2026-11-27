@@ -1,3 +1,5 @@
+import 'package:agrhi/services/profile_edits.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/core/utils/text_input.dart';
 import 'package:agrhi/core/utils/phone_number_input.dart';
 import 'package:agrhi/core/utils/validators.dart';
@@ -14,7 +16,7 @@ import 'package:intl/intl.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'package:agrhi/services/api_service.dart';
-import 'package:agrhi/services/sync_service.dart';
+import 'package:agrhi/services/profile_sync_service.dart';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/auth/email_verify_screen.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
@@ -41,6 +43,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   bool _emailVerified = false;
   bool _isEditing = false;
   bool _isSaving = false;
+  int _profileReadRequest = 0;
+  int _photoReadRequest = 0;
   bool _isUploadingImage = false;
   int _pendingProfileUpdatesCount = 0;
 
@@ -92,7 +96,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Future<void> _checkPendingUpdates() async {
-    final count = await SyncService.instance.getPendingProfileUpdatesCount();
+    final count = await ProfileSyncService.instance
+        .getPendingProfileUpdatesCount();
 
     if (!mounted) return;
 
@@ -121,9 +126,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       final accessToken = await _storage.read(key: 'access_token');
 
       if (accessToken != null) {
-        final result = await SyncService.instance.syncAllProfileUpdates(
-          accessToken,
-        );
+        final result = await ProfileSyncService.instance.syncPendingUpdates();
 
         await _checkPendingUpdates();
 
@@ -136,7 +139,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
       }
     } catch (e) {
-      debugPrint('❌ Profile sync error: $e');
+      debugPrint('❌ Profile sync error (${e.runtimeType})');
     } finally {
       if (mounted) {
         setState(() {
@@ -164,10 +167,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
     }
   }
 
-  Future<void> _reloadUserProfileQuietly() async {
+  Future<void> _reloadUserProfileQuietly({bool replaceDraft = false}) async {
+    if (!mounted || (_isEditing && !replaceDraft)) return;
+    final request = ++_profileReadRequest;
     try {
       final profileJson = await _storage.read(key: 'user_profile');
 
+      if (!mounted ||
+          request != _profileReadRequest ||
+          (_isEditing && !replaceDraft)) {
+        return;
+      }
       if (profileJson == null || profileJson.isEmpty) {
         _showError('Profile data not found');
         return;
@@ -210,18 +220,20 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       await _loadProfilePicture();
     } catch (e) {
-      debugPrint('❌ Error loading profile from storage: $e');
+      debugPrint('❌ Error loading profile from storage (${e.runtimeType})');
 
       _showError('Failed to load profile');
     }
   }
 
   Future<void> _loadProfilePicture() async {
+    if (!mounted) return;
+    final request = ++_photoReadRequest;
     try {
       final localPath = await _storage.read(key: 'profile_image_local_path');
 
       if (localPath == null || localPath.isEmpty) {
-        if (mounted) {
+        if (mounted && request == _photoReadRequest) {
           setState(() {
             _profileImagePath = null;
             _profileImageKey = UniqueKey();
@@ -238,26 +250,24 @@ class _ProfileScreenState extends State<ProfileScreen> {
           try {
             await FileImage(File(_profileImagePath!)).evict();
           } catch (e) {
-            debugPrint('⚠️ Failed to evict old image cache: $e');
+            debugPrint('⚠️ Failed to evict old image cache (${e.runtimeType})');
           }
         }
 
         try {
           await FileImage(file).evict();
         } catch (e) {
-          debugPrint('⚠️ Failed to evict new image cache: $e');
+          debugPrint('⚠️ Failed to evict new image cache (${e.runtimeType})');
         }
 
-        if (mounted) {
+        if (mounted && request == _photoReadRequest) {
           setState(() {
             _profileImagePath = localPath;
             _profileImageKey = UniqueKey();
           });
         }
       } else {
-        await _storage.delete(key: 'profile_image_local_path');
-
-        if (mounted) {
+        if (mounted && request == _photoReadRequest) {
           setState(() {
             _profileImagePath = null;
             _profileImageKey = UniqueKey();
@@ -265,7 +275,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
         }
       }
     } catch (e) {
-      debugPrint('❌ Error loading profile picture: $e');
+      debugPrint('❌ Error loading profile picture (${e.runtimeType})');
     }
   }
 
@@ -609,7 +619,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                                   Navigator.pop(dialogContext, file);
                                 }
                               } catch (e) {
-                                debugPrint('❌ Crop error: $e');
+                                debugPrint('❌ Crop error (${e.runtimeType})');
 
                                 if (dialogContext.mounted) {
                                   ScaffoldMessenger.of(
@@ -643,7 +653,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       await _updateProfilePicture(croppedFile);
     } catch (e) {
-      debugPrint('❌ Error picking/cropping image: $e');
+      debugPrint('❌ Error picking/cropping image (${e.runtimeType})');
 
       if (mounted) {
         _showError('Failed to crop profile picture');
@@ -656,70 +666,51 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ============================================================
 
   Future<void> _updateProfilePicture(File image) async {
+    if (!mounted || _isUploadingImage) return;
     try {
       setState(() {
         _isUploadingImage = true;
       });
 
-      final profileJson = await _storage.read(key: 'user_profile');
+      await SessionCoordinator.instance.run(
+        () => ProfileEdits.withStorage(() async {
+          final profileJson = await _storage.read(key: ProfileEdits.profile);
+          if (profileJson == null) throw StateError('Profile data not found');
+          final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
+          final timestamp = DateTime.now().microsecondsSinceEpoch;
+          final savedId = profileData['image_id']?.toString();
+          final imageId = savedId == null || savedId.isEmpty
+              ? 'img_$timestamp'
+              : savedId;
+          final previousPath = await _storage.read(key: ProfileEdits.photoPath);
 
-      if (profileJson == null) {
-        throw 'Profile data not found';
-      }
+          final directory = await getApplicationDocumentsDirectory();
+          final profileDir = Directory('${directory.path}/profile_pictures');
+          await profileDir.create(recursive: true);
+          final extension = image.path.split('.').last;
+          final localPath = '${profileDir.path}/profile_$timestamp.$extension';
+          await image.copy(localPath);
 
-      final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-
-      String imageId = profileData['image_id']?.toString() ?? '';
-
-      if (imageId.isEmpty) {
-        imageId = 'img_${DateTime.now().millisecondsSinceEpoch}';
-      }
-
-      final oldLocalPath = await _storage.read(key: 'profile_image_local_path');
-
-      if (oldLocalPath != null && oldLocalPath.isNotEmpty) {
-        try {
-          await FileImage(File(oldLocalPath)).evict();
-        } catch (e) {
-          debugPrint('⚠️ Failed to evict old image: $e');
-        }
-
-        final oldFile = File(oldLocalPath);
-
-        if (await oldFile.exists()) {
-          await oldFile.delete();
-        }
-      }
-
-      final directory = await getApplicationDocumentsDirectory();
-
-      final profileDir = Directory('${directory.path}/profile_pictures');
-
-      if (!await profileDir.exists()) {
-        await profileDir.create(recursive: true);
-      }
-
-      final timestamp = DateTime.now().millisecondsSinceEpoch;
-
-      final extension = image.path.split('.').last;
-
-      final localPath =
-          '${profileDir.path}/profile_${imageId}_$timestamp.$extension';
-
-      await image.copy(localPath);
-
-      await _storage.write(key: 'profile_image_id', value: imageId);
-
-      await _storage.write(key: 'profile_image_local_path', value: localPath);
-
-      await _storage.write(
-        key: 'profile_picture_pending_upload',
-        value: 'true',
+          await _storage.write(
+            key: ProfileEdits.photoPayload,
+            value: localPath,
+          );
+          await _storage.write(key: ProfileEdits.photoPending, value: 'true');
+          await _storage.write(key: ProfileEdits.photoPath, value: localPath);
+          await _storage.write(key: 'profile_image_id', value: imageId);
+          profileData['image_id'] = imageId;
+          await _storage.write(
+            key: ProfileEdits.profile,
+            value: jsonEncode(profileData),
+          );
+          if (previousPath != null) {
+            await ProfileSyncService.instance.removeSupersededProfilePhoto(
+              previousPath,
+            );
+          }
+        }),
       );
-
-      profileData['image_id'] = imageId;
-
-      await _storage.write(key: 'user_profile', value: jsonEncode(profileData));
+      if (!mounted) return;
 
       imageCache.clear();
       imageCache.clearLiveImages();
@@ -732,7 +723,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       _triggerProfileSync();
     } catch (e) {
-      debugPrint('❌ Error updating profile picture: $e');
+      debugPrint('❌ Error updating profile picture (${e.runtimeType})');
 
       _showError('Failed to update profile picture');
     } finally {
@@ -749,53 +740,64 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ============================================================
 
   Future<void> _removeProfilePicture() async {
+    if (!mounted || _isUploadingImage) return;
     try {
       setState(() {
         _isUploadingImage = true;
       });
 
-      final userId = await _storage.read(key: 'user_id');
+      final removed = await ProfileSyncService.instance.runProfilePhotoRemoval(
+        () async {
+          final userId = await _storage.read(key: 'user_id');
 
-      final response = await ApiService.instance.delete(
-        '/profile/remove-profile-picture/$userId',
-        requiresAuth: true,
-      );
-
-      if (response.isSuccess) {
-        if (_profileImagePath != null) {
-          try {
-            await FileImage(File(_profileImagePath!)).evict();
-          } catch (e) {
-            debugPrint('⚠️ Failed to evict image: $e');
-          }
-
-          final file = File(_profileImagePath!);
-
-          if (await file.exists()) {
-            await file.delete();
-          }
-        }
-
-        await _storage.delete(key: 'profile_image_id');
-
-        await _storage.delete(key: 'profile_image_local_path');
-
-        await _storage.delete(key: 'profile_picture_pending_upload');
-
-        final profileJson = await _storage.read(key: 'user_profile');
-
-        if (profileJson != null) {
-          final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-
-          profileData['image_id'] = null;
-          profileData['pic_url'] = 'no-image';
-
-          await _storage.write(
-            key: 'user_profile',
-            value: jsonEncode(profileData),
+          final response = await ApiService.instance.delete(
+            '/profile/remove-profile-picture/$userId',
+            requiresAuth: true,
           );
-        }
 
+          if (!response.isSuccess) return false;
+          await ProfileEdits.withStorage(() async {
+            if (_profileImagePath != null) {
+              try {
+                await FileImage(File(_profileImagePath!)).evict();
+              } catch (e) {
+                debugPrint('⚠️ Failed to evict image (${e.runtimeType})');
+              }
+
+              final file = File(_profileImagePath!);
+
+              if (await file.exists()) {
+                await file.delete();
+              }
+            }
+
+            await _storage.delete(key: 'profile_image_id');
+
+            await _storage.delete(key: 'profile_image_local_path');
+
+            await _storage.delete(key: ProfileEdits.photoPending);
+            await _storage.delete(key: ProfileEdits.photoPayload);
+
+            final profileJson = await _storage.read(key: 'user_profile');
+
+            if (profileJson != null) {
+              final profileData =
+                  jsonDecode(profileJson) as Map<String, dynamic>;
+
+              profileData['image_id'] = null;
+              profileData['pic_url'] = 'no-image';
+
+              await _storage.write(
+                key: 'user_profile',
+                value: jsonEncode(profileData),
+              );
+            }
+          });
+          return true;
+        },
+      );
+      if (!mounted) return;
+      if (removed) {
         imageCache.clear();
         imageCache.clearLiveImages();
 
@@ -806,9 +808,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
         _showError('Failed to remove profile picture');
       }
     } catch (e) {
-      debugPrint('❌ Error removing profile picture: $e');
+      debugPrint('❌ Error removing profile picture (${e.runtimeType})');
 
-      _showError('Failed to remove profile picture');
+      _showError(
+        e is AppFailure ? e.message : 'Failed to remove profile picture',
+      );
     } finally {
       if (mounted) {
         setState(() {
@@ -875,6 +879,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   // ============================================================
 
   Future<void> _saveProfile() async {
+    if (!mounted || _isSaving) return;
     final Map<String, dynamic> updates = {};
 
     if (normalizeTextInput(_nameCtrl.text) != _name.trim()) {
@@ -942,26 +947,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
     });
 
     try {
-      final currentJson = await _storage.read(key: 'user_profile');
-
-      final profileData = currentJson != null && currentJson.isNotEmpty
-          ? jsonDecode(currentJson) as Map<String, dynamic>
-          : <String, dynamic>{};
-
-      profileData.addAll(updates);
-
-      profileData['updated_at'] = DateTime.now().toIso8601String();
-
-      await _storage.write(key: 'user_profile', value: jsonEncode(profileData));
-
-      await _storage.write(key: 'profile_data_pending', value: 'true');
-
-      await _storage.write(
-        key: 'profile_pending_updates',
-        value: jsonEncode(updates),
+      await SessionCoordinator.instance.run(
+        () => ProfileEdits.saveData(updates),
       );
 
-      await _reloadUserProfileQuietly();
+      await _reloadUserProfileQuietly(replaceDraft: true);
 
       if (mounted) {
         setState(() {
@@ -975,7 +965,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
       _triggerProfileSync();
     } catch (e) {
-      debugPrint('❌ Error saving profile: $e');
+      debugPrint('❌ Error saving profile (${e.runtimeType})');
 
       _showError(AppFailure.from(e).message);
     } finally {
@@ -1214,52 +1204,26 @@ class _ProfileScreenState extends State<ProfileScreen> {
         borderRadius: BorderRadius.circular(12),
         border: Border.all(color: Colors.orange.shade300, width: 1.4),
       ),
-      child: Row(
+      child: Wrap(
+        spacing: 12,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          SizedBox(
-            width: 20,
-            height: 20,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: Colors.orange.shade700,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
+          Icon(Icons.cloud_upload_outlined, color: Colors.orange.shade900),
+          Semantics(
+            liveRegion: true,
             child: SmartReTranslator(
-              text: _pendingProfileUpdatesCount == 1
-                  ? 'Profile update pending sync'
-                  : '$_pendingProfileUpdatesCount profile updates pending sync',
-              style: TextStyle(
-                fontSize: 12,
-                color: Colors.orange.shade900,
-                fontWeight: FontWeight.w600,
-              ),
+              text: _isSyncing
+                  ? 'Syncing profile updates'
+                  : _pendingProfileUpdatesCount == 1
+                  ? 'Profile update saved on this device. Sync pending.'
+                  : '$_pendingProfileUpdatesCount profile updates saved on this device. Sync pending.',
+              style: TextStyle(color: Colors.orange.shade900),
             ),
           ),
           TextButton(
             onPressed: _isSyncing ? null : _triggerProfileSync,
-            style: TextButton.styleFrom(
-              backgroundColor: Colors.orange.shade700,
-              foregroundColor: Colors.white,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(8),
-              ),
-            ),
-            child: _isSyncing
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : const SmartReTranslator(
-                    text: 'Sync Now',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
-                  ),
+            child: const SmartReTranslator(text: 'Sync now'),
           ),
         ],
       ),
@@ -1314,24 +1278,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ).push(EmailVerifyScreen.route());
 
               if (verified == true && mounted) {
-                try {
-                  final profileJson = await _storage.read(key: 'user_profile');
-
-                  if (profileJson != null) {
-                    final profileData =
-                        jsonDecode(profileJson) as Map<String, dynamic>;
-
-                    profileData['email_verified'] = true;
-
-                    await _storage.write(
-                      key: 'user_profile',
-                      value: jsonEncode(profileData),
-                    );
-                  }
-                } catch (e) {
-                  debugPrint('Error updating verification status: $e');
-                }
-
                 setState(() {
                   _emailVerified = true;
                 });

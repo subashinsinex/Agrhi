@@ -91,6 +91,7 @@ exports.getMarketplaceProducts = async (req, res) => {
           ud.pic_url AS seller_pic,
           ua.phone_number AS seller_phone,
           fp.farmer_id AS seller_id,
+          fp.farmer_id AS seller_user_id,
           i.image_url,
           fsp.latitude AS shop_latitude,
           fsp.longitude AS shop_longitude,
@@ -112,6 +113,8 @@ exports.getMarketplaceProducts = async (req, res) => {
         LEFT JOIN users_auth ua ON fp.farmer_id = ua.user_id
         LEFT JOIN images i ON fp.image_id = i.image_id
         WHERE fp.is_available = true
+          AND marketplace_seller_visible(fp.farmer_id)
+          AND content_is_publicly_visible('farm_product', fp.product_id::text)
         ${searchCondition}
       `);
     }
@@ -135,6 +138,7 @@ exports.getMarketplaceProducts = async (req, res) => {
           i_shop.image_url AS seller_pic,
           ua.phone_number AS seller_phone,
           rp.retailer_id AS seller_id,
+          r.user_id AS seller_user_id,
           i.image_url,
           r.latitude AS shop_latitude,
           r.longitude AS shop_longitude,
@@ -156,6 +160,8 @@ exports.getMarketplaceProducts = async (req, res) => {
         LEFT JOIN images i ON rp.image_id = i.image_id
         LEFT JOIN images i_shop ON r.image_id = i_shop.image_id
         WHERE rp.is_active = true
+          AND marketplace_seller_visible(r.user_id)
+          AND content_is_publicly_visible('retail_product', rp.product_id::text)
         ${searchCondition}
       `);
     }
@@ -185,7 +191,7 @@ exports.getMarketplaceProducts = async (req, res) => {
       SELECT *
       FROM all_products
       WHERE distance_km <= $${paramIndex}
-      ORDER BY distance_km ASC, created_at DESC
+      ORDER BY distance_km ASC, created_at DESC, product_type, product_id
     `;
     params.push(maxDistance);
 
@@ -248,6 +254,7 @@ exports.getProductDetails = async (req, res) => {
       sql = `
         SELECT
           fp.*,
+          fp.farmer_id AS seller_user_id,
           'farm' AS product_type,
           ud.name AS seller_name,
           ud.address AS seller_address,
@@ -262,12 +269,15 @@ exports.getProductDetails = async (req, res) => {
         LEFT JOIN images i ON fp.image_id = i.image_id
         LEFT JOIN farmer_shop_place fsp ON fp.farmer_id = fsp.farmer_id
         WHERE fp.product_id = $1
+          AND marketplace_seller_visible(fp.farmer_id)
+          AND content_is_publicly_visible('farm_product', fp.product_id::text)
       `;
     } else {
       sql = `
         SELECT
           rp.product_id,
           rp.retailer_id,
+          r.user_id AS seller_user_id,
           rp.product_name,
           rp.brand AS variety,
           rp.description,
@@ -291,6 +301,8 @@ exports.getProductDetails = async (req, res) => {
         LEFT JOIN images i ON rp.image_id = i.image_id
         LEFT JOIN images i_shop ON r.image_id = i_shop.image_id
         WHERE rp.product_id = $1
+          AND marketplace_seller_visible(r.user_id)
+          AND content_is_publicly_visible('retail_product', rp.product_id::text)
       `;
     }
 
@@ -364,6 +376,8 @@ exports.getMarketplaceStats = async (req, res) => {
           AND fsp.latitude BETWEEN $3 AND $4
           AND fsp.longitude BETWEEN $5 AND $6
         WHERE fp.is_available = true
+          AND marketplace_seller_visible(fp.farmer_id)
+          AND content_is_publicly_visible('farm_product', fp.product_id::text)
         GROUP BY fp.farmer_id, fsp.latitude, fsp.longitude
 
         UNION ALL
@@ -386,6 +400,8 @@ exports.getMarketplaceStats = async (req, res) => {
           AND r.latitude BETWEEN $3 AND $4
           AND r.longitude BETWEEN $5 AND $6
         WHERE rp.is_active = true
+          AND marketplace_seller_visible(r.user_id)
+          AND content_is_publicly_visible('retail_product', rp.product_id::text)
         GROUP BY rp.retailer_id, r.latitude, r.longitude
       )
       SELECT 
@@ -477,6 +493,7 @@ exports.searchSellers = async (req, res) => {
       WITH all_sellers AS (
         SELECT
           fp.farmer_id AS seller_id,
+          fp.farmer_id AS seller_user_id,
           ud.name AS seller_name,
           'farmer' AS seller_type,
           ud.pic_url AS seller_pic,
@@ -500,12 +517,15 @@ exports.searchSellers = async (req, res) => {
         LEFT JOIN user_details ud ON fp.farmer_id = ud.user_id
         LEFT JOIN users_auth ua ON fp.farmer_id = ua.user_id
         WHERE fp.is_available = true
+          AND marketplace_seller_visible(fp.farmer_id)
+          AND content_is_publicly_visible('farm_product', fp.product_id::text)
         GROUP BY fp.farmer_id, ud.name, ud.pic_url, ua.phone_number, fsp.latitude, fsp.longitude
 
         UNION ALL
 
         SELECT
           rp.retailer_id AS seller_id,
+          r.user_id AS seller_user_id,
           r.shop_name AS seller_name,
           'retailer' AS seller_type,
           i.image_url AS seller_pic,
@@ -529,13 +549,15 @@ exports.searchSellers = async (req, res) => {
         LEFT JOIN users_auth ua ON r.user_id = ua.user_id
         LEFT JOIN images i ON r.image_id = i.image_id
         WHERE rp.is_active = true
-        GROUP BY rp.retailer_id, r.shop_name, i.image_url, ua.phone_number, r.latitude, r.longitude
+          AND marketplace_seller_visible(r.user_id)
+          AND content_is_publicly_visible('retail_product', rp.product_id::text)
+        GROUP BY rp.retailer_id, r.user_id, r.shop_name, i.image_url, ua.phone_number, r.latitude, r.longitude
       )
       SELECT *
       FROM all_sellers
       WHERE distance_km <= $${params.length}
       ${searchCondition}
-      ORDER BY distance_km ASC
+      ORDER BY distance_km ASC, seller_type, seller_id
     `;
 
     const result = await pool.query(sql, params);

@@ -1,14 +1,17 @@
 import 'package:agrhi/models/auth_result.dart';
 import 'package:agrhi/models/api_response.dart';
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 import 'package:flutter/foundation.dart';
 import 'package:agrhi/services/connectivity_service.dart';
 import 'package:agrhi/services/auth_service.dart';
+import 'package:agrhi/services/api_transport.dart';
 import 'package:agrhi/core/utils/storage_helper.dart';
 import 'package:agrhi/core/utils/constants.dart';
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/services/publishing_terms.dart';
 
 /// Centralized API service with automatic connectivity checks,
 /// token refresh, and error handling
@@ -20,7 +23,7 @@ class ApiService {
   final _authService = AuthService();
   final _storageHelper = StorageHelper();
 
-  static const String baseUrl = AppConstants.baseUrl;
+  static String get baseUrl => AppConstants.baseUrl;
   static const Duration defaultTimeout = Duration(seconds: 30);
 
   /// GET request with automatic connectivity check and token refresh
@@ -102,7 +105,11 @@ class ApiService {
     Map<String, String>? additionalFields,
     Map<String, String>? headers,
     Duration? timeout,
+    MediaType? contentType,
+    String? filename,
+    bool retryTerms = true,
   }) async {
+    final generation = SessionCoordinator.instance.generation;
     try {
       // Check connectivity
       final isOnline = await _connectivityService.hasInternetConnection();
@@ -131,13 +138,11 @@ class ApiService {
 
       // Verify file exists
       if (!await file.exists()) {
-        return ApiResponse.error('File not found');
+        return ApiResponse.error();
       }
 
       // Build multipart request
-      final path = endpoint.startsWith('/') ? endpoint : '/$endpoint';
-      final uri = Uri.parse('$baseUrl$path');
-      debugPrint('📤 Uploading file to: $uri');
+      final uri = ApiTransport.uri(endpoint, null);
 
       final request = http.MultipartRequest('POST', uri);
 
@@ -162,28 +167,46 @@ class ApiService {
       final multipartFile = await http.MultipartFile.fromPath(
         fieldName,
         file.path,
+        contentType: contentType,
+        filename: filename,
       );
       request.files.add(multipartFile);
 
       debugPrint('📦 File size: ${await file.length()} bytes');
-      debugPrint('📋 Additional fields: $additionalFields');
 
-      final response = await _sendWithDeadline(
+      if (SessionCoordinator.instance.generation != generation) {
+        return ApiResponse.unauthenticated();
+      }
+      final response = await ApiTransport.send(
         request,
         timeout ?? defaultTimeout,
       );
 
-      // Handle response
-      return _handleResponse(response);
-    } on SocketException catch (e) {
-      debugPrint('❌ Network error during upload: $e');
-      return ApiResponse.networkError(e.toString());
-    } on TimeoutException catch (e) {
-      debugPrint('❌ Upload timeout: $e');
+      final result = _decodeAccountResponse(response, generation, true);
+      if (retryTerms &&
+          await PublishingTerms.retryAfterAcceptance(
+            result.statusCode,
+            result.data,
+          )) {
+        return await uploadFile(
+          endpoint: endpoint,
+          file: file,
+          fieldName: fieldName,
+          additionalFields: additionalFields,
+          headers: headers,
+          timeout: timeout,
+          contentType: contentType,
+          filename: filename,
+          retryTerms: false,
+        );
+      }
+      return result;
+    } on SocketException {
+      return ApiResponse.networkError();
+    } on TimeoutException {
       return ApiResponse.timeout();
-    } catch (e) {
-      debugPrint('❌ Upload failed: $e');
-      return ApiResponse.error(e.toString());
+    } catch (_) {
+      return ApiResponse.error();
     }
   }
 
@@ -197,6 +220,7 @@ class ApiService {
     Duration? timeout,
     bool requiresAuth = true,
   }) async {
+    final generation = SessionCoordinator.instance.generation;
     try {
       // ✅ STEP 1: Check connectivity
       final isOnline = await _connectivityService.hasInternetConnection();
@@ -224,13 +248,15 @@ class ApiService {
       }
 
       // ✅ STEP 3: Build request
-      final uri = _buildUri(endpoint, queryParams);
+      final uri = ApiTransport.uri(endpoint, queryParams);
       final requestHeaders = await _buildHeaders(headers, requiresAuth);
-
-      debugPrint('📡 API $method: $uri');
+      if (requiresAuth &&
+          SessionCoordinator.instance.generation != generation) {
+        return ApiResponse.unauthenticated();
+      }
 
       // ✅ STEP 4: Execute request
-      var response = await _executeRequest(
+      var response = await ApiTransport.sendJson(
         method: method,
         uri: uri,
         headers: requestHeaders,
@@ -239,46 +265,64 @@ class ApiService {
       );
 
       if (requiresAuth && response.statusCode == 401) {
+        if (SessionCoordinator.instance.generation != generation) {
+          return ApiResponse.unauthenticated();
+        }
         await _authService.refreshAccessToken();
-        response = await _executeRequest(
+        final refreshedHeaders = await _buildHeaders(headers, true);
+        if (SessionCoordinator.instance.generation != generation) {
+          return ApiResponse.unauthenticated();
+        }
+        response = await ApiTransport.sendJson(
           method: method,
           uri: uri,
-          headers: await _buildHeaders(headers, true),
+          headers: refreshedHeaders,
           body: body,
           timeout: timeout ?? defaultTimeout,
         );
       }
       // ✅ STEP 5: Handle response
-      return _handleResponse(response);
-    } on SocketException catch (e) {
-      debugPrint('❌ Network error: $e');
-      return ApiResponse.networkError(e.toString());
-    } on TimeoutException catch (e) {
-      debugPrint('❌ Request timeout: $e');
+      final result = _decodeAccountResponse(response, generation, requiresAuth);
+      if (requiresAuth &&
+          await PublishingTerms.retryAfterAcceptance(
+            result.statusCode,
+            result.data,
+          )) {
+        final updatedHeaders = await _buildHeaders(headers, true);
+        if (SessionCoordinator.instance.generation != generation) {
+          return ApiResponse.unauthenticated();
+        }
+        response = await ApiTransport.sendJson(
+          method: method,
+          uri: uri,
+          headers: updatedHeaders,
+          body: body,
+          timeout: timeout ?? defaultTimeout,
+        );
+        return _decodeAccountResponse(response, generation, true);
+      }
+      return result;
+    } on SocketException {
+      return ApiResponse.networkError();
+    } on TimeoutException {
       return ApiResponse.timeout();
-    } on FormatException catch (e) {
-      debugPrint('❌ Invalid response format: $e');
-      return ApiResponse.formatError(e.toString());
-    } catch (e) {
-      debugPrint('❌ Unexpected error: $e');
-      return ApiResponse.error(e.toString());
+    } on FormatException {
+      return ApiResponse.formatError();
+    } catch (_) {
+      return ApiResponse.error();
     }
   }
 
-  /// Build URI with query parameters
-  Uri _buildUri(String endpoint, Map<String, dynamic>? queryParams) {
-    final path = endpoint.startsWith('/') ? endpoint : '/$endpoint';
-    final url = '$baseUrl$path';
-
-    if (queryParams != null && queryParams.isNotEmpty) {
-      return Uri.parse(url).replace(
-        queryParameters: queryParams.map(
-          (key, value) => MapEntry(key, value.toString()),
-        ),
-      );
+  ApiResponse _decodeAccountResponse(
+    http.Response response,
+    int generation,
+    bool authenticated,
+  ) {
+    final result = ApiTransport.decode(response);
+    if (authenticated && result.isAccountRemoved) {
+      SessionCoordinator.instance.signalAccountRemoval(generation);
     }
-
-    return Uri.parse(url);
+    return result;
   }
 
   /// Build request headers with authentication
@@ -302,72 +346,21 @@ class ApiService {
   }
 
   /// Execute HTTP request
-  Future<http.Response> _executeRequest({
-    required String method,
-    required Uri uri,
-    required Map<String, String> headers,
+  /// Account verification flows handle structured error fields such as attempt
+  /// counts themselves. Keep the request on the configured API origin.
+  Future<http.Response> sendAccountRequest(
+    String method,
+    String endpoint,
+    String token, {
     Map<String, dynamic>? body,
-    required Duration timeout,
-  }) async {
-    if (!const {'GET', 'POST', 'PUT', 'DELETE'}.contains(method)) {
-      throw UnsupportedError('HTTP method not supported');
-    }
-    final request = http.Request(method, uri)..headers.addAll(headers);
-    if (body != null) request.body = jsonEncode(body);
-    return _sendWithDeadline(request, timeout);
-  }
-
-  Future<http.Response> _sendWithDeadline(
-    http.BaseRequest request,
-    Duration timeout,
-  ) async {
-    final client = http.Client();
-    try {
-      // The deadline covers headers AND body; closing the client aborts I/O.
-      return await (() async {
-        final streamed = await client.send(request);
-        return await http.Response.fromStream(streamed);
-      })().timeout(timeout);
-    } finally {
-      client.close();
-    }
-  }
-
-  /// Handle HTTP response
-  ApiResponse _handleResponse(http.Response response) {
-    debugPrint('📡 Response status: ${response.statusCode}');
-
-    if (response.statusCode >= 200 && response.statusCode < 300) {
-      // Success
-      try {
-        final data = jsonDecode(response.body);
-        debugPrint('✅ Response data: $data');
-        return ApiResponse.success(data, response.statusCode);
-      } catch (e) {
-        // Response is not JSON (might be plain text)
-        debugPrint('✅ Response body: ${response.body}');
-        return ApiResponse.success(response.body, response.statusCode);
-      }
-    } else if (response.statusCode == 401) {
-      // Unauthorized - token might be invalid
-      debugPrint('❌ Unauthorized (401) - Token may be invalid');
-      return ApiResponse.unauthorized();
-    } else if (response.statusCode == 403) {
-      // Forbidden
-      debugPrint('❌ Forbidden (403)');
-      return ApiResponse.forbidden();
-    } else if (response.statusCode == 404) {
-      // Not found
-      debugPrint('❌ Not found (404)');
-      return ApiResponse.notFound();
-    } else if (response.statusCode >= 500) {
-      // Server error
-      debugPrint('❌ Server error (${response.statusCode}): ${response.body}');
-      return ApiResponse.serverError(response.statusCode, response.body);
-    } else {
-      // Other client errors
-      debugPrint('❌ Client error (${response.statusCode}): ${response.body}');
-      return ApiResponse.clientError(response.statusCode, response.body);
-    }
-  }
+  }) => ApiTransport.sendJson(
+    method: method,
+    uri: ApiTransport.uri(endpoint, null),
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $token',
+    },
+    body: body,
+    timeout: const Duration(seconds: 30),
+  );
 }

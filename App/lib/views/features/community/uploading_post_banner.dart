@@ -1,3 +1,4 @@
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:agrhi/models/post_upload_task.dart';
 import 'package:flutter/material.dart';
 import 'package:agrhi/controllers/post_upload_controller.dart';
@@ -35,7 +36,7 @@ class _TaskBanner extends StatelessWidget {
         children: [
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
-            child: SizedBox(width: 44, height: 44, child: _buildThumb()),
+            child: SizedBox(width: 44, height: 44, child: _buildThumb(context)),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -57,6 +58,7 @@ class _TaskBanner extends StatelessWidget {
                     ClipRRect(
                       borderRadius: BorderRadius.circular(4),
                       child: LinearProgressIndicator(
+                        semanticsLabel: _label,
                         value: _progress,
                         minHeight: 4,
                         backgroundColor: Colors.grey.shade200,
@@ -69,8 +71,6 @@ class _TaskBanner extends StatelessWidget {
                   Text(
                     task.errorMessage ?? 'Something went wrong',
                     style: const TextStyle(fontSize: 11, color: Colors.red),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                   ),
               ],
             ),
@@ -80,14 +80,17 @@ class _TaskBanner extends StatelessWidget {
             const Icon(Icons.check_circle, color: Colors.green, size: 22)
           else if (task.isFailed)
             TextButton(
-              onPressed: () => PostUploadController.instance.retryTask(
-                task.tempId,
-                (_) {},
-                (_) {},
+              onPressed: () => withPublishingTerms(
+                context,
+                () => PostUploadController.instance.retryTask(
+                  task.tempId,
+                  (_) {},
+                  (_) {},
+                ),
               ),
               style: TextButton.styleFrom(
                 padding: EdgeInsets.zero,
-                minimumSize: const Size(48, 32),
+                minimumSize: const Size(48, 48),
               ),
               child: const Text('Retry'),
             ),
@@ -97,7 +100,7 @@ class _TaskBanner extends StatelessWidget {
     );
   }
 
-  Widget _buildThumb() {
+  Widget _buildThumb(BuildContext context) {
     final file = task.mediaFile;
 
     if (file == null) {
@@ -121,8 +124,10 @@ class _TaskBanner extends StatelessWidget {
       );
     }
 
+    final pixels = (44 * MediaQuery.devicePixelRatioOf(context)).ceil();
     return Image.file(
       file,
+      cacheWidth: pixels,
       fit: BoxFit.cover,
       errorBuilder: (_, __, ___) => Container(
         color: Colors.grey.shade200,

@@ -1,8 +1,12 @@
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
+import 'package:agrhi/views/shared/screen_state_notice.dart';
+import 'package:agrhi/core/errors/app_failure.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/models/post_upload_task.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:timeago/timeago.dart' as timeago;
-import 'package:video_player/video_player.dart';
+import 'package:agrhi/views/features/community/community_post_card.dart';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
@@ -12,10 +16,11 @@ import 'package:agrhi/controllers/post_upload_controller.dart';
 import 'package:agrhi/views/features/community/uploading_post_banner.dart';
 import 'package:agrhi/views/features/community/create_post_screen.dart';
 import 'package:agrhi/views/features/community/edit_post_screen.dart';
+import 'package:agrhi/views/shared/report_content_dialog.dart';
+import 'package:agrhi/views/shared/user_safety_actions.dart';
+import 'package:agrhi/services/user_safety_service.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
-
-// ─── Active Video Notifier ────────────────────────────────────────────────────
-final _activeVideoId = ValueNotifier<String?>(null);
 
 // ─── Category Config ──────────────────────────────────────────────────────────
 const _kCatIcons = <String, IconData>{
@@ -28,18 +33,20 @@ const _kCatIcons = <String, IconData>{
   'equipment': Icons.agriculture_rounded,
 };
 
-const _kCategoryLabels = <String, String>{
-  'general': 'General',
-  'crop_disease': 'Disease',
-  'tips': 'Tips',
-  'weather': 'Weather',
-  'market': 'Market',
-  'equipment': 'Equipment',
-};
-
 // ─── Main Screen ──────────────────────────────────────────────────────────────
 class CommunityScreen extends StatefulWidget {
-  const CommunityScreen({super.key});
+  const CommunityScreen({
+    super.key,
+    this.loadPosts = CommunityService.getPosts,
+  });
+
+  final Future<List<Map<String, dynamic>>> Function({
+    int page,
+    int limit,
+    String? category,
+  })
+  loadPosts;
+
   @override
   State<CommunityScreen> createState() => _CommunityScreenState();
 }
@@ -47,12 +54,19 @@ class CommunityScreen extends StatefulWidget {
 class _CommunityScreenState extends State<CommunityScreen>
     with SingleTickerProviderStateMixin {
   late TabController _tabController;
+  final _generation = SessionCoordinator.instance.generation;
+  final _safety = UserSafetyService.instance;
 
   List<Map<String, dynamic>> _posts = [];
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String _selectedCategory = 'all';
-  int _currentPage = 1;
+  static const _pageSize = 10;
+  int _currentPage = 0;
+  int _feedRequest = 0;
+  AppFailure? _feedError;
+  AppFailure? _pageError;
+  AppFailure? _myPostsError;
   bool _hasMore = true;
   final _feedScrollController = ScrollController();
 
@@ -60,6 +74,8 @@ class _CommunityScreenState extends State<CommunityScreen>
   bool _isLoadingMyPosts = false;
   bool _myPostsLoaded = false;
   int _lastKnownDoneCount = 0;
+  final Set<int> _likingPostIds = {};
+  final Set<int> _deletingPostIds = {};
 
   static const _categories = [
     {'value': 'all', 'label': 'All'},
@@ -74,12 +90,17 @@ class _CommunityScreenState extends State<CommunityScreen>
   @override
   void initState() {
     super.initState();
+    _safety.changes.addListener(_onVisibilityChanged);
     _tabController = TabController(length: 2, vsync: this);
     _tabController.addListener(() {
       if (_tabController.indexIsChanging) return;
-      if (_tabController.index == 1 && !_myPostsLoaded) _loadMyPosts();
+      if (_tabController.index == 1 &&
+          !_myPostsLoaded &&
+          _myPostsError == null) {
+        _loadMyPosts();
+      }
     });
-    _loadPosts(refresh: true);
+    _refreshFeed();
     _feedScrollController.addListener(_onFeedScroll);
     PostUploadController.instance.addListener(_onUploadManagerChanged);
   }
@@ -90,20 +111,37 @@ class _CommunityScreenState extends State<CommunityScreen>
         .where((t) => t.phase == UploadPhase.done)
         .length;
     if (doneCount > _lastKnownDoneCount) {
-      _lastKnownDoneCount = doneCount;
       _refreshAllPosts();
     }
+    _lastKnownDoneCount = doneCount;
   }
 
   @override
   void dispose() {
+    _safety.changes.removeListener(_onVisibilityChanged);
     PostUploadController.instance.removeListener(_onUploadManagerChanged);
     _tabController.dispose();
     _feedScrollController.dispose();
     super.dispose();
   }
 
-  int _toInt(dynamic v) => (v as num?)?.toInt() ?? 0;
+  void _onVisibilityChanged() {
+    if (!mounted) return;
+    setState(() {
+      _posts = [];
+      _currentPage = 0;
+      _hasMore = false;
+      if (!_safety.isCurrent(_generation)) _myPosts = [];
+    });
+    _refreshFeed(category: _selectedCategory);
+  }
+
+  int _toInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value) ?? 0;
+    return 0;
+  }
+
   String _fullUrl(String? p) => (p == null || p.isEmpty)
       ? ''
       : '${AppConstants.baseUrl.replaceAll('/api', '')}$p';
@@ -116,90 +154,126 @@ class _CommunityScreenState extends State<CommunityScreen>
     if (_feedScrollController.position.pixels >=
             _feedScrollController.position.maxScrollExtent - 300 &&
         !_isLoadingMore &&
+        !_isLoading &&
+        _feedError == null &&
+        _pageError == null &&
         _hasMore) {
       _loadMore();
     }
   }
 
   Future<void> _refreshAllPosts() async {
-    await _loadPosts(refresh: true);
+    await _refreshFeed();
     await _loadMyPosts();
   }
 
-  Future<void> _loadPosts({bool refresh = false}) async {
-    if (refresh) {
-      setState(() {
-        _isLoading = true;
-        _currentPage = 1;
-        _hasMore = true;
-      });
+  Future<void> _refreshFeed({String? category}) async {
+    if (!mounted ||
+        !_safety.isCurrent(_generation) ||
+        (_isLoading && category == null)) {
+      return;
     }
-    try {
-      final posts = await CommunityService.getPosts(
-        page: _currentPage,
-        limit: 10,
-        category: _selectedCategory == 'all' ? null : _selectedCategory,
-      );
-      if (!mounted) return;
-      setState(() {
-        _posts = refresh ? posts : [..._posts, ...posts];
-        _hasMore = posts.length == 10;
-        _isLoading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
-      _showSnackBar('Error loading posts', isError: true);
-    }
+    final request = ++_feedRequest;
+    setState(() {
+      _isLoading = true;
+      _isLoadingMore = false;
+      _feedError = null;
+      _pageError = null;
+      if (category != null) {
+        _selectedCategory = category;
+        _posts = [];
+        _currentPage = 0;
+        _hasMore = false;
+      }
+    });
+    await _loadFeedPage(request, 1);
   }
 
   Future<void> _loadMore() async {
+    if (!mounted ||
+        _isLoading ||
+        _isLoadingMore ||
+        !_hasMore ||
+        _feedError != null) {
+      return;
+    }
     setState(() {
       _isLoadingMore = true;
-      _currentPage++;
+      _pageError = null;
     });
+    await _loadFeedPage(_feedRequest, _currentPage + 1);
+  }
+
+  Future<void> _loadFeedPage(int request, int page) async {
     try {
-      final posts = await CommunityService.getPosts(
-        page: _currentPage,
-        limit: 10,
+      final posts = await widget.loadPosts(
+        page: page,
+        limit: _pageSize,
         category: _selectedCategory == 'all' ? null : _selectedCategory,
       );
-      if (!mounted) return;
+      if (!mounted ||
+          !_safety.isCurrent(_generation) ||
+          request != _feedRequest) {
+        return;
+      }
+      final merged = page == 1 ? <Map<String, dynamic>>[] : [..._posts];
+      final ids = {for (final post in merged) post['id'].toString()};
+      for (final post in posts) {
+        if (ids.add(post['id'].toString())) merged.add(post);
+      }
       setState(() {
-        _posts.addAll(posts);
-        _hasMore = posts.length == 10;
-        _isLoadingMore = false;
+        _posts = merged;
+        _currentPage = page;
+        _hasMore = posts.length == _pageSize;
       });
-    } catch (_) {
-      if (!mounted) return;
+    } catch (error) {
+      if (!mounted || request != _feedRequest) return;
       setState(() {
-        _isLoadingMore = false;
-        _currentPage--;
+        if (page == 1) {
+          _feedError = AppFailure.from(error);
+        } else {
+          _pageError = AppFailure.from(error);
+        }
       });
+    } finally {
+      if (mounted && request == _feedRequest) {
+        setState(() {
+          _isLoading = false;
+          _isLoadingMore = false;
+        });
+      }
     }
   }
 
   Future<void> _loadMyPosts() async {
-    setState(() => _isLoadingMyPosts = true);
+    if (!mounted || !_safety.isCurrent(_generation) || _isLoadingMyPosts) {
+      return;
+    }
+    setState(() {
+      _isLoadingMyPosts = true;
+      _myPostsError = null;
+    });
     try {
       final posts = await CommunityService.getMyPosts();
-      if (!mounted) return;
+      if (!mounted || !_safety.isCurrent(_generation)) return;
       setState(() {
         _myPosts = posts;
-        _isLoadingMyPosts = false;
         _myPostsLoaded = true;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
-      setState(() {
-        _isLoadingMyPosts = false;
-        _myPostsLoaded = true;
-      });
+      setState(() => _myPostsError = AppFailure.from(error));
+    } finally {
+      if (mounted) setState(() => _isLoadingMyPosts = false);
     }
   }
 
-  Future<void> _toggleLike(int index) async {
+  Future<void> _toggleLike(int postId) async {
+    final index = _posts.indexWhere((post) => _toInt(post['id']) == postId);
+    if (index < 0) return;
     final post = _posts[index];
+    if (!_likingPostIds.add(postId)) return;
+
     final wasLiked = post['is_liked_by_me'] as bool? ?? false;
     final count = _toInt(post['likes_count']);
     setState(() {
@@ -207,30 +281,56 @@ class _CommunityScreenState extends State<CommunityScreen>
       _posts[index]['likes_count'] = count + (wasLiked ? -1 : 1);
     });
     try {
-      await CommunityService.toggleLike(_toInt(post['id']));
+      final result = await CommunityService.toggleLike(postId);
+      if (!mounted) return;
+      final currentIndex = _posts.indexWhere(
+        (item) => _toInt(item['id']) == postId,
+      );
+      if (currentIndex < 0) return;
+      final serverLiked = result['liked'] as bool? ?? !wasLiked;
+      final current = _posts[currentIndex];
+      final currentLiked = current['is_liked_by_me'] as bool? ?? false;
+      if (serverLiked != currentLiked) {
+        setState(() {
+          current['is_liked_by_me'] = serverLiked;
+          current['likes_count'] =
+              _toInt(current['likes_count']) + (serverLiked ? 1 : -1);
+        });
+      }
     } catch (_) {
       if (!mounted) return;
-      setState(() {
-        _posts[index]['is_liked_by_me'] = wasLiked;
-        _posts[index]['likes_count'] = count;
-      });
+      final currentIndex = _posts.indexWhere(
+        (item) => _toInt(item['id']) == postId,
+      );
+      if (currentIndex >= 0 && identical(_posts[currentIndex], post)) {
+        setState(() {
+          _posts[currentIndex]['is_liked_by_me'] = wasLiked;
+          _posts[currentIndex]['likes_count'] = count;
+        });
+      }
+      _showSnackBar('Could not update like. Please try again.', isError: true);
+    } finally {
+      _likingPostIds.remove(postId);
     }
   }
 
-  Future<void> _deleteMyPost(int postId, int index) async {
-    final ok = await _showDeleteDialog();
-    if (ok != true) return;
+  Future<void> _deleteMyPost(int postId) async {
+    if (!_deletingPostIds.add(postId)) return;
     try {
+      final ok = await _showDeleteDialog();
+      if (!mounted || ok != true) return;
       await CommunityService.deletePost(postId);
       if (!mounted) return;
       setState(() {
-        _myPosts.removeAt(index);
+        _myPosts.removeWhere((post) => _toInt(post['id']) == postId);
         _posts.removeWhere((p) => _toInt(p['id']) == postId);
       });
       _showSnackBar('Post deleted');
     } catch (_) {
       if (!mounted) return;
       _showSnackBar('Failed to delete post', isError: true);
+    } finally {
+      _deletingPostIds.remove(postId);
     }
   }
 
@@ -270,11 +370,7 @@ class _CommunityScreenState extends State<CommunityScreen>
     ),
   );
 
-  void _openComments(
-    Map<String, dynamic> post,
-    int index, {
-    bool isFeedList = true,
-  }) {
+  void _openComments(Map<String, dynamic> post) {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -283,13 +379,14 @@ class _CommunityScreenState extends State<CommunityScreen>
         post: post,
         onCommentAdded: () {
           if (!mounted) return;
+          final id = _toInt(post['id']);
+          final matches = {
+            ..._posts.where((p) => _toInt(p['id']) == id),
+            ..._myPosts.where((p) => _toInt(p['id']) == id),
+          };
           setState(() {
-            if (isFeedList) {
-              _posts[index]['comments_count'] =
-                  _toInt(_posts[index]['comments_count']) + 1;
-            } else {
-              _myPosts[index]['comments_count'] =
-                  _toInt(_myPosts[index]['comments_count']) + 1;
+            for (final record in matches) {
+              record['comments_count'] = _toInt(record['comments_count']) + 1;
             }
           });
         },
@@ -339,52 +436,35 @@ class _CommunityScreenState extends State<CommunityScreen>
         showOnlineStatus: true,
         title: 'Community',
         actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: GestureDetector(
-              onTap: () async {
-                HapticFeedback.lightImpact();
-                await Navigator.push(
-                  context,
-                  smoothPageRoute(const CreatePostScreen()),
-                );
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 7,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryGreen,
-                  borderRadius: BorderRadius.circular(20),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.add_rounded, color: Colors.white, size: 16),
-                    SizedBox(width: 4),
-                    SmartReTranslator(
-                      text: 'Post',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.w700,
-                        fontSize: 13,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+          AppBarActionButton(
+            tooltip: 'Create post',
+            icon: Icons.add_comment_outlined,
+            color: AppColors.primaryGreen,
+            onPressed: () {
+              HapticFeedback.lightImpact();
+              Navigator.push(
+                context,
+                smoothPageRoute(const CreatePostScreen()),
+              );
+            },
           ),
         ],
         bottom: TabBar(
           controller: _tabController,
-          labelColor: AppColors.primaryWhite,
-          unselectedLabelColor: Colors.white54,
-          indicatorColor: Colors.white,
-          indicatorWeight: 2.5,
-          tabs: const [
-            Tab(icon: Icon(Icons.dynamic_feed_rounded)),
-            Tab(icon: Icon(Icons.person_outline_rounded)),
+          labelColor: AppColors.primaryGreen,
+          unselectedLabelColor: AppColors.textPrimary,
+          indicatorColor: AppColors.primaryGreen,
+          tabs: [
+            for (final label in ['Feed', 'My posts'])
+              Tab(
+                height: 24 + MediaQuery.textScalerOf(context).scale(16) * 1.5,
+                child: SmartReTranslator(
+                  text: label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                ),
+              ),
           ],
         ),
       ),
@@ -407,92 +487,85 @@ class _CommunityScreenState extends State<CommunityScreen>
   Widget _buildFeedTab() {
     return Column(
       children: [
-        // Category chips bar
-        Container(
-          color: Colors.transparent,
-          padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-          child: SizedBox(
-            height: 38,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: _categories.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) {
-                final cat = _categories[i];
-                final selected = _selectedCategory == cat['value'];
-                final icon = _kCatIcons[cat['value']] ?? Icons.circle;
-                return GestureDetector(
-                  onTap: () {
-                    if (_selectedCategory != cat['value']) {
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            children: [
+              for (final category in _categories)
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    selected: _selectedCategory == category['value'],
+                    label: SmartReTranslator(text: category['label']!),
+                    onSelected: (selected) {
+                      if (!selected) return;
                       HapticFeedback.selectionClick();
-                      setState(() => _selectedCategory = cat['value']!);
-                      _loadPosts(refresh: true);
-                    }
-                  },
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                    decoration: BoxDecoration(
-                      color: selected
-                          ? AppColors.primaryGreen
-                          : Colors.grey.shade100,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: selected
-                            ? AppColors.primaryGreen
-                            : Colors.grey.shade200,
-                      ),
+                      _refreshFeed(category: category['value']);
+                    },
+                    avatar: Icon(
+                      _kCatIcons[category['value']] ?? Icons.circle,
+                      size: 16,
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          icon,
-                          size: 14,
-                          color: selected ? Colors.white : Colors.grey.shade600,
-                        ),
-                        const SizedBox(width: 5),
-                        SmartReTranslator(
-                          text: cat['label']!,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            color: selected
-                                ? Colors.white
-                                : Colors.grey.shade700,
-                          ),
-                        ),
-                      ],
-                    ),
+                    materialTapTargetSize: MaterialTapTargetSize.padded,
                   ),
-                );
-              },
-            ),
+                ),
+            ],
           ),
         ),
         const SizedBox(height: 1),
         Expanded(
-          child: _isLoading
+          child: _isLoading && _posts.isEmpty
               ? Center(
                   child: CircularProgressIndicator(
                     color: AppColors.primaryGreen,
                   ),
                 )
+              : _posts.isEmpty && _feedError != null
+              ? Center(child: _feedNotice(_feedError!, _refreshFeed))
               : _posts.isEmpty
-              ? _buildEmptyState(
-                  icon: Icons.people_outline,
-                  title: 'No posts yet',
-                  subtitle:
-                      'Be the first to share something with the farming community!',
+              ? RefreshIndicator(
+                  onRefresh: _refreshFeed,
+                  child: ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    children: [
+                      _buildEmptyState(
+                        icon: Icons.people_outline,
+                        title: 'No posts yet',
+                        subtitle:
+                            'Be the first to share something with the farming community!',
+                      ),
+                    ],
+                  ),
                 )
               : RefreshIndicator(
-                  onRefresh: () => _loadPosts(refresh: true),
+                  onRefresh: () => _refreshFeed(),
                   color: AppColors.primaryGreen,
                   child: ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    key: const PageStorageKey<String>('community-feed'),
                     controller: _feedScrollController,
                     padding: const EdgeInsets.only(top: 8, bottom: 24),
-                    itemCount: _posts.length + (_isLoadingMore ? 1 : 0),
-                    itemBuilder: (_, i) {
+                    itemCount:
+                        _posts.length +
+                        (_isLoadingMore || _pageError != null ? 1 : 0) +
+                        (_feedError != null || _isLoading ? 1 : 0),
+                    itemBuilder: (_, index) {
+                      final showStatus = _feedError != null || _isLoading;
+                      if (showStatus && index == 0) {
+                        final error = _feedError;
+                        return error == null
+                            ? const LinearProgressIndicator()
+                            : _feedNotice(
+                                error,
+                                _refreshFeed,
+                                previouslyLoaded: true,
+                              );
+                      }
+                      final i = showStatus ? index - 1 : index;
                       if (i == _posts.length) {
+                        final error = _pageError;
+                        if (error != null) return _feedNotice(error, _loadMore);
                         return Padding(
                           padding: const EdgeInsets.all(16),
                           child: Center(
@@ -502,14 +575,21 @@ class _CommunityScreenState extends State<CommunityScreen>
                           ),
                         );
                       }
-                      return _PostCard(
-                        key: ValueKey(_posts[i]['id']),
-                        post: _posts[i],
+                      final post = _posts[i];
+                      final postId = post['id'];
+                      return CommunityPostCard(
+                        key: ValueKey(postId),
+                        post: post,
                         fullUrl: _fullUrl,
                         videoStreamUrl: _videoStreamUrl,
                         toInt: _toInt,
-                        onLike: () => _toggleLike(i),
-                        onComment: () => _openComments(_posts[i], i),
+                        onLike: () => _toggleLike(_toInt(postId)),
+                        onComment: () => _openComments(post),
+                        onReport: () => showReportContentDialog(
+                          context,
+                          contentType: 'community_post',
+                          contentId: postId.toString(),
+                        ),
                       );
                     },
                   ),
@@ -521,11 +601,30 @@ class _CommunityScreenState extends State<CommunityScreen>
 
   // ── My Posts Tab ─────────────────────────────────────────────────────────────
 
+  Widget _feedNotice(
+    AppFailure error,
+    VoidCallback retry, {
+    bool previouslyLoaded = false,
+  }) {
+    final message = identical(error, AppFailure.offline)
+        ? 'You are offline. Check your connection and try again.'
+        : 'Could not load posts. Please try again.';
+    return LoadErrorNotice(
+      message: previouslyLoaded
+          ? '$message Showing previously loaded posts.'
+          : message,
+      onRetry: retry,
+    );
+  }
+
   Widget _buildMyPostsTab() {
     if (_isLoadingMyPosts && !_myPostsLoaded) {
       return Center(
         child: CircularProgressIndicator(color: AppColors.primaryGreen),
       );
+    }
+    if (_myPosts.isEmpty && _myPostsError != null) {
+      return Center(child: _feedNotice(_myPostsError!, _loadMyPosts));
     }
     if (_myPostsLoaded && _myPosts.isEmpty) {
       return _buildEmptyState(
@@ -538,7 +637,14 @@ class _CommunityScreenState extends State<CommunityScreen>
       onRefresh: _loadMyPosts,
       color: AppColors.primaryGreen,
       child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
+          if (_isLoadingMyPosts)
+            const SliverToBoxAdapter(child: LinearProgressIndicator()),
+          if (_myPostsError case final error?)
+            SliverToBoxAdapter(
+              child: _feedNotice(error, _loadMyPosts, previouslyLoaded: true),
+            ),
           SliverPadding(
             padding: const EdgeInsets.all(2),
             sliver: SliverGrid(
@@ -645,9 +751,9 @@ class _CommunityScreenState extends State<CommunityScreen>
         },
         onDelete: () async {
           Navigator.pop(context);
-          await _deleteMyPost(_toInt(post['id']), index);
+          await _deleteMyPost(_toInt(post['id']));
         },
-        onComment: () => _openComments(post, index, isFeedList: false),
+        onComment: () => _openComments(post),
       ),
     );
   }
@@ -718,7 +824,7 @@ class _CommunityScreenState extends State<CommunityScreen>
               ),
               onTap: () async {
                 Navigator.pop(context);
-                await _deleteMyPost(postId, index);
+                await _deleteMyPost(postId);
               },
             ),
           ],
@@ -731,892 +837,10 @@ class _CommunityScreenState extends State<CommunityScreen>
     required IconData icon,
     required String title,
     required String subtitle,
-  }) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(28),
-              decoration: BoxDecoration(
-                color: AppColors.primaryGreen.withOpacity(0.1),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, size: 64, color: AppColors.primaryGreen),
-            ),
-            const SizedBox(height: 20),
-            SmartReTranslator(
-              text: title,
-              style: const TextStyle(
-                fontSize: 20,
-                fontWeight: FontWeight.bold,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            SmartReTranslator(
-              text: subtitle,
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.grey.shade500,
-                height: 1.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  }) => ScreenStateNotice(icon: icon, title: title, message: subtitle);
 }
 
 // ─── Post Card ────────────────────────────────────────────────────────────────
-
-class _PostCard extends StatefulWidget {
-  final Map<String, dynamic> post;
-  final String Function(String?) fullUrl;
-  final String Function(String?) videoStreamUrl;
-  final int Function(dynamic) toInt;
-  final VoidCallback onLike;
-  final VoidCallback onComment;
-
-  const _PostCard({
-    super.key,
-    required this.post,
-    required this.fullUrl,
-    required this.videoStreamUrl,
-    required this.toInt,
-    required this.onLike,
-    required this.onComment,
-  });
-
-  @override
-  State<_PostCard> createState() => _PostCardState();
-}
-
-class _PostCardState extends State<_PostCard> {
-  bool _isExpanded = false;
-
-  VideoPlayerController? _videoController;
-  bool _isVideoInitialized = false;
-  bool _isPlaying = false;
-  bool _isMuted = true;
-  bool _initStarted = false;
-  bool _showThumbnail = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _activeVideoId.addListener(_onActiveVideoChanged);
-  }
-
-  void _onActiveVideoChanged() {
-    final myId = widget.post['id']?.toString();
-    if (_activeVideoId.value != myId &&
-        _isPlaying &&
-        _videoController != null) {
-      _videoController!.pause();
-      if (mounted) setState(() => _isPlaying = false);
-    }
-  }
-
-  @override
-  void dispose() {
-    _activeVideoId.removeListener(_onActiveVideoChanged);
-    _videoController?.dispose();
-    super.dispose();
-  }
-
-  Future<void> _initVideo(String url) async {
-    if (_initStarted) return;
-    _initStarted = true;
-    final ctrl = VideoPlayerController.networkUrl(Uri.parse(url));
-    try {
-      await ctrl.initialize();
-      await ctrl.setLooping(true);
-      await ctrl.setVolume(0);
-      if (!mounted) {
-        ctrl.dispose();
-        return;
-      }
-      setState(() {
-        _videoController = ctrl;
-        _isVideoInitialized = true;
-        _isPlaying = true;
-        _isMuted = true;
-        _showThumbnail = false;
-      });
-      _activeVideoId.value = widget.post['id']?.toString();
-      await ctrl.play();
-    } catch (_) {
-      ctrl.dispose();
-      if (mounted) setState(() => _initStarted = false);
-    }
-  }
-
-  void _onThumbnailTap(String streamUrl) {
-    setState(() => _showThumbnail = false);
-    _initVideo(streamUrl);
-  }
-
-  void _togglePlayPause() {
-    if (_videoController == null) return;
-    if (_isPlaying) {
-      _videoController!.pause();
-      if (_activeVideoId.value == widget.post['id']?.toString()) {
-        _activeVideoId.value = null;
-      }
-    } else {
-      _videoController!.play();
-      _activeVideoId.value = widget.post['id']?.toString();
-    }
-    setState(() => _isPlaying = !_isPlaying);
-  }
-
-  void _toggleMute() {
-    if (_videoController == null) return;
-    _videoController!.setVolume(_isMuted ? 1.0 : 0.0);
-    setState(() => _isMuted = !_isMuted);
-  }
-
-  String _fmt(int s) =>
-      '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
-
-  @override
-  Widget build(BuildContext context) {
-    final post = widget.post;
-    final isLiked = post['is_liked_by_me'] as bool? ?? false;
-    final mediaUrl = post['media_url'] as String?;
-    final mediaType = post['media_type'] as String? ?? 'none';
-    final hasMedia = mediaUrl != null && mediaType != 'none';
-    final createdAt = DateTime.tryParse(post['created_at'] ?? '');
-    final authorPic = post['author_pic'] as String?;
-    final hasAvatar =
-        authorPic != null && authorPic != 'no-image' && authorPic.isNotEmpty;
-    final content = post['content'] as String? ?? '';
-    final likesCount = widget.toInt(post['likes_count']);
-    final commentsCount = widget.toInt(post['comments_count']);
-    // ✅ ADD this
-    final rawCategory = post['category'] as String? ?? '';
-    final catLabel =
-        _kCategoryLabels[rawCategory] ??
-        (post['category_label'] as String? ?? '');
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── Header ─────────────────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                // Avatar
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: AppColors.primaryGreen.withOpacity(0.3),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: CircleAvatar(
-                    radius: 20,
-                    backgroundColor: AppColors.primaryGreen.withOpacity(0.1),
-                    backgroundImage: hasAvatar
-                        ? NetworkImage(widget.fullUrl(authorPic))
-                        : null,
-                    child: !hasAvatar
-                        ? Text(
-                            (post['author_name'] as String? ?? 'F')[0]
-                                .toUpperCase(),
-                            style: const TextStyle(
-                              color: AppColors.primaryGreen,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          )
-                        : null,
-                  ),
-                ),
-                const SizedBox(width: 10),
-
-                // Name + Category on the same row
-                Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      // Author name
-                      Expanded(
-                        child: SmartReTranslator(
-                          text: post['author_name'] ?? 'Farmer',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-
-                      // ✅ Category badge on the right (replaces timestamp)
-                      if (catLabel.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.primaryGreen.withOpacity(0.08),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: AppColors.primaryGreen.withOpacity(0.2),
-                            ),
-                          ),
-                          child: SmartReTranslator(
-                            text: catLabel,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primaryGreen,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          // ── Content text ABOVE media ────────────────────────────────────────────
-          if (content.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SmartReTranslator(
-                    text: content,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      height: 1.5,
-                      color: AppColors.textPrimary,
-                    ),
-                    maxLines: _isExpanded ? null : 3,
-                    overflow: _isExpanded ? null : TextOverflow.ellipsis,
-                  ),
-                  if (content.length > 120 && !_isExpanded)
-                    GestureDetector(
-                      onTap: () => setState(() => _isExpanded = true),
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          'See more',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: AppColors.primaryGreen,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-          // ── Media ───────────────────────────────────────────────────────────────
-          if (hasMedia)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(0),
-              child: _buildMedia(mediaUrl, mediaType),
-            ),
-
-          // ── Action Row ──────────────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-            child: Row(
-              children: [
-                // Like
-                GestureDetector(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    widget.onLike();
-                  },
-                  behavior: HitTestBehavior.opaque,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isLiked
-                          ? AppColors.primaryGreen.withOpacity(0.1)
-                          : Colors.grey.shade100,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isLiked
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          size: 18,
-                          color: isLiked
-                              ? AppColors.primaryGreen
-                              : Colors.grey.shade500,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '$likesCount',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: isLiked
-                                ? AppColors.primaryGreen
-                                : Colors.grey.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Comment
-                GestureDetector(
-                  onTap: widget.onComment,
-                  behavior: HitTestBehavior.opaque,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.mode_comment_outlined,
-                          size: 18,
-                          color: Colors.grey.shade500,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '$commentsCount',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.grey.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const Spacer(),
-
-                // ✅ Upload time — bottom-right of action row
-                if (createdAt != null)
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.access_time_rounded,
-                        size: 12,
-                        color: Colors.grey.shade400,
-                      ),
-                      const SizedBox(width: 3),
-                      Text(
-                        timeago.format(createdAt),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.grey.shade400,
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMedia(String? mediaUrl, String mediaType) {
-    final url = widget.fullUrl(mediaUrl);
-
-    if (mediaType == 'video') {
-      final streamUrl = widget.videoStreamUrl(mediaUrl);
-      final thumbUrl = widget.post['video_thumbnail'] != null
-          ? widget.fullUrl(widget.post['video_thumbnail'] as String)
-          : null;
-
-      // STATE 1: Thumbnail
-      if (_showThumbnail) {
-        return AspectRatio(
-          aspectRatio: 16 / 9,
-          child: GestureDetector(
-            onTap: () => _onThumbnailTap(streamUrl),
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Positioned.fill(
-                  child: thumbUrl != null && thumbUrl.isNotEmpty
-                      ? Image.network(
-                          thumbUrl,
-                          fit: BoxFit.cover,
-                          errorBuilder: (_, __, ___) =>
-                              Container(color: Colors.black87),
-                        )
-                      : Container(color: Colors.black87),
-                ),
-                Positioned.fill(
-                  child: Container(color: Colors.black.withOpacity(0.2)),
-                ),
-                Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.5),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    Icons.play_arrow_rounded,
-                    color: Colors.white,
-                    size: 38,
-                  ),
-                ),
-                // Duration badge
-                if (widget.post['video_duration'] != null)
-                  Positioned(
-                    bottom: 10,
-                    left: 10,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.6),
-                        borderRadius: BorderRadius.circular(6),
-                      ),
-                      child: Text(
-                        _fmt(widget.toInt(widget.post['video_duration'])),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                // Video badge
-                Positioned(
-                  bottom: 10,
-                  right: 10,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.6),
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.videocam_rounded,
-                          size: 13,
-                          color: Colors.white,
-                        ),
-                        SizedBox(width: 4),
-                        Text(
-                          'Video',
-                          style: TextStyle(fontSize: 11, color: Colors.white),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      }
-
-      // STATE 2: Loading
-      if (!_isVideoInitialized || _videoController == null) {
-        return AspectRatio(
-          aspectRatio: 16 / 9,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              Positioned.fill(
-                child: thumbUrl != null && thumbUrl.isNotEmpty
-                    ? Image.network(
-                        thumbUrl,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) =>
-                            Container(color: Colors.black87),
-                      )
-                    : Container(color: Colors.black87),
-              ),
-              Positioned.fill(
-                child: Container(color: Colors.black.withOpacity(0.35)),
-              ),
-              CircularProgressIndicator(
-                color: AppColors.primaryGreen,
-                strokeWidth: 3,
-              ),
-            ],
-          ),
-        );
-      }
-
-      // STATE 3: Playing
-      return AspectRatio(
-        aspectRatio: _videoController!.value.aspectRatio,
-        child: GestureDetector(
-          onTap: _togglePlayPause,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              VideoPlayer(_videoController!),
-              IgnorePointer(
-                child: AnimatedOpacity(
-                  opacity: 1.0,
-                  duration: const Duration(milliseconds: 200),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.25),
-                      shape: BoxShape.circle,
-                    ),
-                    padding: const EdgeInsets.all(10),
-                    child: Icon(
-                      _isPlaying
-                          ? Icons.pause_rounded
-                          : Icons.play_arrow_rounded,
-                      color: Colors.white,
-                      size: 26,
-                    ),
-                  ),
-                ),
-              ),
-              Positioned(
-                bottom: 8,
-                right: 8,
-                child: Row(
-                  children: [
-                    GestureDetector(
-                      onTap: _toggleMute,
-                      child: Container(
-                        padding: const EdgeInsets.all(6),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withOpacity(0.6),
-                          shape: BoxShape.circle,
-                        ),
-                        child: Icon(
-                          _isMuted
-                              ? Icons.volume_off_rounded
-                              : Icons.volume_up_rounded,
-                          size: 16,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: VideoProgressIndicator(
-                  _videoController!,
-                  allowScrubbing: false,
-                  colors: VideoProgressColors(
-                    playedColor: AppColors.primaryGreen,
-                    bufferedColor: Colors.white38,
-                    backgroundColor: Colors.white12,
-                  ),
-                  padding: const EdgeInsets.symmetric(vertical: 3),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Image
-    return AspectRatio(
-      aspectRatio: 4 / 3,
-      child: Image.network(
-        url,
-        fit: BoxFit.cover,
-        errorBuilder: (_, __, ___) => Container(
-          color: Colors.grey.shade100,
-          child: Icon(
-            Icons.broken_image_outlined,
-            color: Colors.grey.shade400,
-            size: 40,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-// ─── Inline Video Player ──────────────────────────────────────────────────────
-
-class _InlineVideoPlayer extends StatefulWidget {
-  final String videoUrl;
-  final String? thumbnailUrl;
-  final int duration;
-  const _InlineVideoPlayer({
-    required this.videoUrl,
-    this.thumbnailUrl,
-    this.duration = 0,
-  });
-
-  @override
-  State<_InlineVideoPlayer> createState() => _InlineVideoPlayerState();
-}
-
-class _InlineVideoPlayerState extends State<_InlineVideoPlayer> {
-  VideoPlayerController? _controller;
-  bool _initialized = false;
-  bool _isPlaying = false;
-  bool _showControls = true;
-  bool _isLoading = false;
-
-  String _fmt(int s) =>
-      '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
-
-  Future<void> _initAndPlay() async {
-    if (_initialized) {
-      _togglePlay();
-      return;
-    }
-    setState(() => _isLoading = true);
-    try {
-      final c = VideoPlayerController.networkUrl(Uri.parse(widget.videoUrl));
-      await c.initialize();
-      if (!mounted) {
-        c.dispose();
-        return;
-      }
-      c.addListener(() {
-        if (mounted) setState(() {});
-      });
-      setState(() {
-        _controller = c;
-        _initialized = true;
-        _isLoading = false;
-      });
-      await c.play();
-      setState(() => _isPlaying = true);
-      Future.delayed(const Duration(seconds: 2), () {
-        if (mounted && _isPlaying) setState(() => _showControls = false);
-      });
-    } catch (_) {
-      if (mounted) setState(() => _isLoading = false);
-    }
-  }
-
-  void _togglePlay() {
-    if (_controller == null) return;
-    if (_controller!.value.isPlaying) {
-      _controller!.pause();
-      setState(() {
-        _isPlaying = false;
-        _showControls = true;
-      });
-    } else {
-      _controller!.play();
-      setState(() {
-        _isPlaying = true;
-        _showControls = true;
-      });
-      Future.delayed(const Duration(seconds: 2), () {
-        if (mounted && _isPlaying) setState(() => _showControls = false);
-      });
-    }
-  }
-
-  void _toggleControls() {
-    setState(() => _showControls = !_showControls);
-    if (_showControls && _isPlaying) {
-      Future.delayed(const Duration(seconds: 2), () {
-        if (mounted && _isPlaying) setState(() => _showControls = false);
-      });
-    }
-  }
-
-  @override
-  void dispose() {
-    _controller?.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final hasThumbnail =
-        widget.thumbnailUrl != null && widget.thumbnailUrl!.isNotEmpty;
-    return GestureDetector(
-      onTap: _initialized ? _toggleControls : _initAndPlay,
-      child: AspectRatio(
-        aspectRatio: _initialized && _controller != null
-            ? _controller!.value.aspectRatio
-            : 16 / 9,
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            if (_initialized && _controller != null)
-              VideoPlayer(_controller!)
-            else if (hasThumbnail)
-              Image.network(
-                widget.thumbnailUrl!,
-                width: double.infinity,
-                height: double.infinity,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => Container(color: Colors.black87),
-              )
-            else
-              Container(color: Colors.black87),
-            if (_isLoading)
-              Container(
-                color: Colors.black45,
-                child: Center(
-                  child: CircularProgressIndicator(
-                    color: AppColors.primaryGreen,
-                    strokeWidth: 2.5,
-                  ),
-                ),
-              ),
-            if (!_isLoading && (!_initialized || _showControls))
-              AnimatedOpacity(
-                opacity: _showControls ? 1.0 : 0.0,
-                duration: const Duration(milliseconds: 250),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.25),
-                  ),
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withOpacity(0.55),
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        _isPlaying
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 38,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (_initialized && _controller != null)
-              Positioned(
-                bottom: 0,
-                left: 0,
-                right: 0,
-                child: VideoProgressIndicator(
-                  _controller!,
-                  allowScrubbing: true,
-                  colors: VideoProgressColors(
-                    playedColor: AppColors.primaryGreen,
-                    bufferedColor: Colors.white38,
-                    backgroundColor: Colors.white12,
-                  ),
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                ),
-              ),
-            if (widget.duration > 0 && !_initialized)
-              Positioned(
-                bottom: 10,
-                right: 10,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 4,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.65),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text(
-                    _fmt(widget.duration),
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ),
-            if (_initialized && _showControls)
-              Positioned(
-                top: 10,
-                right: 10,
-                child: GestureDetector(
-                  onTap: () {
-                    final muted = _controller!.value.volume == 0;
-                    _controller!.setVolume(muted ? 1.0 : 0.0);
-                    setState(() {});
-                  },
-                  child: Container(
-                    padding: const EdgeInsets.all(6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.55),
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      _controller!.value.volume == 0
-                          ? Icons.volume_off_rounded
-                          : Icons.volume_up_rounded,
-                      color: Colors.white,
-                      size: 18,
-                    ),
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ─── My Post Detail Sheet ─────────────────────────────────────────────────────
 
 class _MyPostDetailSheet extends StatelessWidget {
   final Map<String, dynamic> post;
@@ -1728,7 +952,7 @@ class _MyPostDetailSheet extends StatelessWidget {
                   if (isVideo && mediaUrl != null)
                     ClipRRect(
                       borderRadius: BorderRadius.circular(14),
-                      child: _InlineVideoPlayer(
+                      child: CommunityInlineVideo(
                         videoUrl: fullUrl(mediaUrl),
                         thumbnailUrl: post['video_thumbnail'] != null
                             ? fullUrl(post['video_thumbnail'] as String)
@@ -1823,66 +1047,126 @@ class _CommentsSheet extends StatefulWidget {
 }
 
 class _CommentsSheetState extends State<_CommentsSheet> {
+  final _generation = SessionCoordinator.instance.generation;
+  final _safety = UserSafetyService.instance;
+  int _visibilityRequest = 0;
   List<Map<String, dynamic>> _comments = [];
-  bool _isLoading = true;
+  bool _isLoading = false;
+  AppFailure? _loadError;
+  final Set<int> _deletingCommentIds = {};
   bool _isSending = false;
+  int? _replyToId;
   final _commentController = TextEditingController();
   final _scrollController = ScrollController();
 
-  int _toInt(dynamic v) => (v as num?)?.toInt() ?? 0;
+  int _toInt(dynamic value) {
+    if (value is num) return value.toInt();
+    if (value is String) return int.tryParse(value) ?? 0;
+    return 0;
+  }
 
   @override
   void initState() {
     super.initState();
+    _safety.changes.addListener(_refreshVisibility);
     _loadComments();
   }
 
   @override
   void dispose() {
+    _safety.changes.removeListener(_refreshVisibility);
     _commentController.dispose();
     _scrollController.dispose();
     super.dispose();
   }
 
+  void _refreshVisibility() {
+    if (!mounted) return;
+    setState(() {
+      _visibilityRequest++;
+      _comments = [];
+      _replyToId = null;
+      _isLoading = false;
+      _isSending = false;
+    });
+    if (!_safety.isCurrent(_generation)) _commentController.clear();
+    _loadComments();
+  }
+
   Future<void> _loadComments() async {
+    if (!mounted ||
+        !_safety.isCurrent(_generation) ||
+        _isLoading ||
+        _isSending) {
+      return;
+    }
+    final request = _visibilityRequest;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
     try {
       final comments = await CommunityService.getComments(
         _toInt(widget.post['id']),
       );
-      if (!mounted) return;
-      setState(() {
-        _comments = comments;
-        _isLoading = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _isLoading = false);
+      if (!mounted ||
+          !_safety.isCurrent(_generation) ||
+          request != _visibilityRequest) {
+        return;
+      }
+      setState(() => _comments = comments);
+    } catch (error) {
+      if (mounted && request == _visibilityRequest) {
+        setState(() => _loadError = AppFailure.from(error));
+      }
+    } finally {
+      if (mounted && request == _visibilityRequest) {
+        setState(() => _isLoading = false);
+      }
     }
   }
 
   Future<void> _sendComment() async {
     final text = _commentController.text.trim();
-    if (text.isEmpty || _isSending) return;
+    if (!mounted ||
+        !_safety.isCurrent(_generation) ||
+        text.isEmpty ||
+        _isSending ||
+        _isLoading) {
+      return;
+    }
+    final request = _visibilityRequest;
+    final replyId = _replyToId;
     setState(() => _isSending = true);
     try {
-      final comment = await CommunityService.addComment(
-        postId: _toInt(widget.post['id']),
-        content: text,
+      final comment = await withPublishingTerms(
+        context,
+        () => CommunityService.addComment(
+          postId: _toInt(widget.post['id']),
+          content: text,
+          parentCommentId: replyId,
+        ),
       );
-      _commentController.clear();
-      if (!mounted) return;
+      if (!mounted ||
+          !_safety.isCurrent(_generation) ||
+          request != _visibilityRequest) {
+        return;
+      }
+      if (_commentController.text.trim() == text) _commentController.clear();
       setState(() {
         _comments.add({
           ...comment,
+          'parent_comment_id': replyId,
           'author_name': 'You',
           'author_pic': null,
           'is_my_comment': true,
         });
         _isSending = false;
+        if (_replyToId == replyId) _replyToId = null;
       });
       widget.onCommentAdded();
       Future.delayed(const Duration(milliseconds: 100), () {
-        if (_scrollController.hasClients) {
+        if (mounted && _scrollController.hasClients) {
           _scrollController.animateTo(
             _scrollController.position.maxScrollExtent,
             duration: const Duration(milliseconds: 300),
@@ -1893,17 +1177,29 @@ class _CommentsSheetState extends State<_CommentsSheet> {
     } catch (_) {
       if (!mounted) return;
       setState(() => _isSending = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: SmartReTranslator(
+            text: 'Could not send your comment. Please try again.',
+          ),
+        ),
+      );
     }
   }
 
-  Future<void> _deleteComment(int commentId, int index) async {
+  Future<void> _deleteComment(int commentId) async {
+    if (!_deletingCommentIds.add(commentId)) return;
     try {
       await CommunityService.deleteComment(
         postId: _toInt(widget.post['id']),
         commentId: commentId,
       );
       if (!mounted) return;
-      setState(() => _comments.removeAt(index));
+      setState(
+        () => _comments.removeWhere(
+          (comment) => _toInt(comment['id']) == commentId,
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1913,6 +1209,8 @@ class _CommentsSheetState extends State<_CommentsSheet> {
           behavior: SnackBarBehavior.floating,
         ),
       );
+    } finally {
+      _deletingCommentIds.remove(commentId);
     }
   }
 
@@ -1951,11 +1249,13 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                     size: 20,
                   ),
                   const SizedBox(width: 8),
-                  SmartReTranslator(
-                    text: 'Comments',
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
+                  Flexible(
+                    child: SmartReTranslator(
+                      text: 'Comments',
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.bold,
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -1987,6 +1287,15 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                   ? Center(
                       child: CircularProgressIndicator(
                         color: AppColors.primaryGreen,
+                      ),
+                    )
+                  : _loadError != null
+                  ? Center(
+                      child: LoadErrorNotice(
+                        message: identical(_loadError, AppFailure.offline)
+                            ? 'You are offline. Check your connection and try again.'
+                            : 'Could not load comments. Please try again.',
+                        onRetry: _loadComments,
                       ),
                     )
                   : _comments.isEmpty
@@ -2044,7 +1353,9 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                         textInputAction: TextInputAction.send,
                         onSubmitted: (_) => _sendComment(),
                         decoration: InputDecoration(
-                          hintText: 'Write a comment...',
+                          hintText: _replyToId == null
+                              ? 'Write a comment...'
+                              : 'Write a reply...',
                           hintStyle: TextStyle(
                             color: Colors.grey.shade400,
                             fontSize: 14,
@@ -2096,11 +1407,12 @@ class _CommentsSheetState extends State<_CommentsSheet> {
 
   Widget _buildCommentTile(Map<String, dynamic> c, int index) {
     final isMine = c['is_my_comment'] as bool? ?? false;
+    final isReply = c['parent_comment_id'] != null;
     final createdAt = DateTime.tryParse(c['created_at'] ?? '');
     final name = c['author_name'] as String? ?? 'Farmer';
 
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: EdgeInsets.only(left: isReply ? 32 : 0, bottom: 10),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2168,6 +1480,21 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                         text: c['content'] as String? ?? '',
                         style: const TextStyle(fontSize: 14, height: 1.4),
                       ),
+                      if (!isReply) ...[
+                        const SizedBox(height: 6),
+                        InkWell(
+                          onTap: () =>
+                              setState(() => _replyToId = _toInt(c['id'])),
+                          child: const Text(
+                            'Reply',
+                            style: TextStyle(
+                              color: AppColors.primaryGreen,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                 ),
@@ -2176,7 +1503,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
           ),
           if (isMine)
             GestureDetector(
-              onTap: () => _deleteComment(_toInt(c['id']), index),
+              onTap: () => _deleteComment(_toInt(c['id'])),
               child: Padding(
                 padding: const EdgeInsets.only(left: 6, top: 4),
                 child: Icon(
@@ -2185,6 +1512,23 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                   color: Colors.red.shade300,
                 ),
               ),
+            ),
+          if (!isMine)
+            IconButton(
+              tooltip: 'Report comment',
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.flag_outlined, size: 18),
+              onPressed: () => showReportContentDialog(
+                context,
+                contentType: 'community_comment',
+                contentId: c['id'].toString(),
+              ),
+            ),
+          if (!isMine && c['author_user_id'] is String)
+            UserSafetyActions(
+              userId: c['author_user_id'] as String,
+              sourceType: 'community_comment',
+              sourceId: c['id'].toString(),
             ),
         ],
       ),

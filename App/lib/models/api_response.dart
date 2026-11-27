@@ -54,6 +54,22 @@ class ApiResponse {
     );
   }
 
+  factory ApiResponse.accountRemoved() => ApiResponse._(
+    isSuccess: false,
+    statusCode: 410,
+    error: 'Account access has ended',
+    data: 'ACCOUNT_REMOVAL',
+    errorType: ApiErrorType.unauthenticated,
+  );
+
+  factory ApiResponse.termsRequired(Map data) => ApiResponse._(
+    isSuccess: false,
+    statusCode: 428,
+    error: 'Accept the current Terms of Use before publishing',
+    data: data,
+    errorType: ApiErrorType.client,
+  );
+
   factory ApiResponse.notFound() {
     return ApiResponse._(
       isSuccess: false,
@@ -63,7 +79,7 @@ class ApiResponse {
     );
   }
 
-  factory ApiResponse.networkError(String message) {
+  factory ApiResponse.networkError([String? _]) {
     return ApiResponse._(
       isSuccess: false,
       error: 'Unable to connect. Check your internet connection and try again.',
@@ -79,7 +95,7 @@ class ApiResponse {
     );
   }
 
-  factory ApiResponse.serverError(int statusCode, String message) {
+  factory ApiResponse.serverError(int statusCode, [String? _]) {
     return ApiResponse._(
       isSuccess: false,
       statusCode: statusCode,
@@ -88,7 +104,7 @@ class ApiResponse {
     );
   }
 
-  factory ApiResponse.clientError(int statusCode, String message) {
+  factory ApiResponse.clientError(int statusCode, [String? _]) {
     return ApiResponse._(
       isSuccess: false,
       statusCode: statusCode,
@@ -98,7 +114,7 @@ class ApiResponse {
     );
   }
 
-  factory ApiResponse.formatError(String message) {
+  factory ApiResponse.formatError([String? _]) {
     return ApiResponse._(
       isSuccess: false,
       error: 'The service returned an unexpected response. Please try again.',
@@ -106,7 +122,7 @@ class ApiResponse {
     );
   }
 
-  factory ApiResponse.error(String message) {
+  factory ApiResponse.error([String? _]) {
     return ApiResponse._(
       isSuccess: false,
       error: 'Unable to complete the action. Please try again.',
@@ -119,6 +135,7 @@ class ApiResponse {
   bool get isUnauthorized => errorType == ApiErrorType.unauthorized;
   bool get isUnauthenticated => errorType == ApiErrorType.unauthenticated;
   bool get isTimeout => errorType == ApiErrorType.timeout;
+  bool get isAccountRemoved => statusCode == 410 && data == 'ACCOUNT_REMOVAL';
 }
 
 enum ApiErrorType {

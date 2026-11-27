@@ -1,3 +1,7 @@
+import 'package:agrhi/core/utils/storage_helper.dart';
+import 'package:agrhi/services/api_service.dart';
+import 'package:agrhi/services/profile_edits.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 // lib/views/auth/email_verify_screen.dart
 
 import 'dart:async';
@@ -6,10 +10,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:http/http.dart' as http;
 
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
@@ -25,6 +27,7 @@ class EmailVerifyScreen extends StatefulWidget {
 }
 
 class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
+  final _accountGeneration = SessionCoordinator.instance.generation;
   final _storage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(
@@ -33,12 +36,9 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
     ),
   );
 
-  final List<TextEditingController> _otpControllers = List.generate(
-    6,
-    (_) => TextEditingController(),
-  );
-
-  final List<FocusNode> _otpFocusNodes = List.generate(6, (_) => FocusNode());
+  final _otpController = TextEditingController();
+  final _otpFocusNode = FocusNode();
+  String? _otpError;
 
   bool _isLoading = false;
   bool _isSendingOTP = false;
@@ -69,13 +69,8 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
     _cooldownTimer?.cancel();
     _expiryTimer?.cancel();
 
-    for (final controller in _otpControllers) {
-      controller.dispose();
-    }
-
-    for (final node in _otpFocusNodes) {
-      node.dispose();
-    }
+    _otpController.dispose();
+    _otpFocusNode.dispose();
 
     super.dispose();
   }
@@ -83,30 +78,6 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
   // ===========================================================================
   // STORAGE
   // ===========================================================================
-
-  Future<String?> _readWithRetry(String key, {int maxRetries = 3}) async {
-    for (int i = 0; i < maxRetries; i++) {
-      try {
-        final value = await _storage.read(key: key);
-
-        if (value != null && value.isNotEmpty) {
-          return value;
-        }
-
-        if (i < maxRetries - 1) {
-          await Future.delayed(Duration(milliseconds: 100 * (i + 1)));
-        }
-      } catch (e) {
-        debugPrint('Storage retry ${i + 1}: $e');
-
-        if (i == maxRetries - 1) {
-          rethrow;
-        }
-      }
-    }
-
-    return null;
-  }
 
   Future<void> _loadEmailFromStorage() async {
     try {
@@ -128,25 +99,28 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
             profileData['emailverified'] == true;
       });
     } catch (e) {
-      debugPrint('EMAIL_STORAGE_LOAD_ERROR: $e');
+      debugPrint('EMAIL_STORAGE_LOAD_ERROR (${e.runtimeType})');
     }
   }
 
   Future<void> _updateStorageVerificationStatus(bool verified) async {
     try {
-      final profileJson = await _storage.read(key: 'user_profile');
-
-      if (profileJson == null || profileJson.isEmpty) {
-        return;
-      }
-
-      final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-
-      profileData['email_verified'] = verified;
-
-      await _storage.write(key: 'user_profile', value: jsonEncode(profileData));
+      final session = SessionCoordinator.instance;
+      if (session.isClosing || session.generation != _accountGeneration) return;
+      await session.run(
+        () => ProfileEdits.withStorage(() async {
+          final profileJson = await _storage.read(key: ProfileEdits.profile);
+          if (profileJson == null || profileJson.isEmpty) return;
+          final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
+          profileData['email_verified'] = verified;
+          await _storage.write(
+            key: ProfileEdits.profile,
+            value: jsonEncode(profileData),
+          );
+        }),
+      );
     } catch (e) {
-      debugPrint('EMAIL_VERIFICATION_STORAGE_ERROR: $e');
+      debugPrint('EMAIL_VERIFICATION_STORAGE_ERROR (${e.runtimeType})');
     }
   }
 
@@ -162,22 +136,18 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
     }
 
     try {
-      final token = await _readWithRetry('access_token');
+      final token = await StorageHelper().getAccessToken();
 
       if (token == null || token.isEmpty) {
         _showError('Please log in again');
         return;
       }
 
-      final response = await http
-          .get(
-            Uri.parse('${AppConstants.baseUrl}/email-verification/status'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'GET',
+        '/email-verification/status',
+        token,
+      );
 
       if (response.statusCode != 200) {
         return;
@@ -216,13 +186,14 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
       if (_hasPendingOTP) {
         setState(() {
           _otpSent = true;
+          _otpError = null;
         });
 
         _startCooldownTimer();
         _calculateExpiry(data['otpExpiresAt']);
       }
     } catch (e) {
-      debugPrint('EMAIL_STATUS_ERROR: $e');
+      debugPrint('EMAIL_STATUS_ERROR (${e.runtimeType})');
 
       if (mounted) {
         _showError('Connection error. Please try again.');
@@ -248,22 +219,18 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
     });
 
     try {
-      final token = await _readWithRetry('access_token');
+      final token = await StorageHelper().getAccessToken();
 
       if (token == null || token.isEmpty) {
         _showError('Please log in again');
         return;
       }
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/email-verification/send-otp'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/email-verification/send-otp',
+        token,
+      );
 
       final data = jsonDecode(response.body);
 
@@ -277,6 +244,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
 
           _hasPendingOTP = true;
           _otpSent = true;
+          _otpError = null;
           _cooldownSeconds = 60;
         });
 
@@ -293,13 +261,13 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
         await Future.delayed(const Duration(milliseconds: 250));
 
         if (mounted) {
-          _otpFocusNodes.first.requestFocus();
+          _otpFocusNode.requestFocus();
         }
       } else {
-        _showError(data['message'] ?? 'Failed to send OTP');
+        _showError('Failed to send OTP');
       }
     } catch (e) {
-      debugPrint('SEND_OTP_ERROR: $e');
+      debugPrint('SEND_OTP_ERROR (${e.runtimeType})');
 
       if (mounted) {
         _showError('Connection error. Please try again.');
@@ -327,22 +295,18 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
     });
 
     try {
-      final token = await _readWithRetry('access_token');
+      final token = await StorageHelper().getAccessToken();
 
       if (token == null || token.isEmpty) {
         _showError('Please log in again');
         return;
       }
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/email-verification/resend-otp'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/email-verification/resend-otp',
+        token,
+      );
 
       final data = jsonDecode(response.body);
 
@@ -355,6 +319,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
           _cooldownSeconds = 60;
           _hasPendingOTP = true;
           _otpSent = true;
+          _otpError = null;
         });
 
         _clearOTP();
@@ -367,12 +332,12 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
         _startCooldownTimer();
         _startExpiryTimer();
 
-        _otpFocusNodes.first.requestFocus();
+        _otpFocusNode.requestFocus();
       } else {
-        _showError(data['message'] ?? 'Failed to resend OTP');
+        _showError('Failed to resend OTP');
       }
     } catch (e) {
-      debugPrint('RESEND_OTP_ERROR: $e');
+      debugPrint('RESEND_OTP_ERROR (${e.runtimeType})');
 
       if (mounted) {
         _showError('Connection error. Please try again.');
@@ -393,10 +358,11 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
   Future<void> _verifyOTP() async {
     if (_isLoading) return;
 
-    final otp = _otpControllers.map((controller) => controller.text).join();
+    final otp = _otpController.text;
 
     if (otp.length != 6) {
-      _showError('Please enter all 6 digits');
+      setState(() => _otpError = 'Enter all 6 digits');
+      _otpFocusNode.requestFocus();
       return;
     }
 
@@ -405,23 +371,19 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
     });
 
     try {
-      final token = await _readWithRetry('access_token');
+      final token = await StorageHelper().getAccessToken();
 
       if (token == null || token.isEmpty) {
         _showError('Please log in again');
         return;
       }
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/email-verification/verify-otp'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({'otp': otp}),
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/email-verification/verify-otp',
+        token,
+        body: {'otp': otp},
+      );
 
       final data = jsonDecode(response.body);
 
@@ -450,16 +412,15 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
 
         setState(() {
           _attemptsRemaining = (_attemptsRemaining - 1).clamp(0, 5);
+          _otpError = 'Invalid verification code';
         });
 
         _clearOTP();
 
-        _showError(data['message'] ?? 'Invalid verification code');
-
-        _otpFocusNodes.first.requestFocus();
+        _otpFocusNode.requestFocus();
       }
     } catch (e) {
-      debugPrint('VERIFY_OTP_ERROR: $e');
+      debugPrint('VERIFY_OTP_ERROR (${e.runtimeType})');
 
       if (mounted) {
         _showError('Connection error. Please try again.');
@@ -477,33 +438,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
   // OTP HELPERS
   // ===========================================================================
 
-  void _clearOTP() {
-    for (final controller in _otpControllers) {
-      controller.clear();
-    }
-  }
-
-  void _onOTPChanged(int index, String value) {
-    if (value.isNotEmpty && index < 5) {
-      _otpFocusNodes[index + 1].requestFocus();
-      return;
-    }
-
-    if (value.isEmpty && index > 0) {
-      _otpFocusNodes[index - 1].requestFocus();
-      return;
-    }
-
-    if (index == 5 && value.isNotEmpty) {
-      FocusScope.of(context).unfocus();
-
-      final otp = _otpControllers.map((controller) => controller.text).join();
-
-      if (otp.length == 6) {
-        _verifyOTP();
-      }
-    }
-  }
+  void _clearOTP() => _otpController.clear();
 
   // ===========================================================================
   // TIMERS
@@ -577,7 +512,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
 
       _startExpiryTimer();
     } catch (e) {
-      debugPrint('OTP_EXPIRY_ERROR: $e');
+      debugPrint('OTP_EXPIRY_ERROR (${e.runtimeType})');
     }
   }
 
@@ -613,7 +548,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
           ],
         ),
         behavior: SnackBarBehavior.floating,
-        backgroundColor: AppColors.successColor,
+        backgroundColor: AppColors.primaryGreen,
         margin: const EdgeInsets.all(16),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       ),
@@ -877,7 +812,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
             icon: Icons.mark_email_read_outlined,
             text: 'Send Verification Code',
             loading: _isSendingOTP,
-            onPressed: _sendOTP,
+            onPressed: _isSendingOTP ? null : _sendOTP,
           ),
           const SizedBox(height: 10),
           const SmartReTranslator(
@@ -904,7 +839,7 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
             description: 'We sent a 6-digit code to the email address above.',
           ),
           const SizedBox(height: 20),
-          _buildOTPFields(),
+          _buildOTPField(),
           const SizedBox(height: 16),
           _buildOTPStatus(),
           const SizedBox(height: 16),
@@ -974,71 +909,35 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
   // OTP FIELDS
   // ===========================================================================
 
-  Widget _buildOTPFields() {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final spacing = constraints.maxWidth < 340 ? 4.0 : 6.0;
-
-        final availableWidth = constraints.maxWidth - (spacing * 12);
-
-        final fieldWidth = (availableWidth / 6).clamp(40.0, 50.0);
-
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: List.generate(6, (index) {
-            return Padding(
-              padding: EdgeInsets.symmetric(horizontal: spacing),
-              child: SizedBox(
-                width: fieldWidth,
-                height: 54,
-                child: TextFormField(
-                  controller: _otpControllers[index],
-                  focusNode: _otpFocusNodes[index],
-                  keyboardType: TextInputType.number,
-                  textInputAction: index == 5
-                      ? TextInputAction.done
-                      : TextInputAction.next,
-                  textAlign: TextAlign.center,
-                  maxLength: 1,
-                  cursorColor: AppColors.primaryGreen,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  style: const TextStyle(
-                    color: AppColors.textPrimary,
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                  ),
-                  decoration: InputDecoration(
-                    counterText: '',
-                    filled: true,
-                    fillColor: const Color(0xFFF8FAF7),
-                    contentPadding: EdgeInsets.zero,
-                    border: _otpBorder(),
-                    enabledBorder: _otpBorder(),
-                    focusedBorder: _otpFocusedBorder(),
-                  ),
-                  onChanged: (value) {
-                    _onOTPChanged(index, value);
-                  },
-                ),
-              ),
-            );
-          }),
-        );
+  Widget _buildOTPField() {
+    return TextFormField(
+      controller: _otpController,
+      focusNode: _otpFocusNode,
+      keyboardType: TextInputType.number,
+      textInputAction: TextInputAction.done,
+      autofillHints: const [AutofillHints.oneTimeCode],
+      readOnly: _isLoading,
+      maxLength: 6,
+      inputFormatters: [
+        FilteringTextInputFormatter.digitsOnly,
+        TextInputFormatter.withFunction(
+          (oldValue, newValue) =>
+              newValue.text.length > 6 ? oldValue : newValue,
+        ),
+      ],
+      decoration: InputDecoration(
+        labelText: '6-digit code',
+        counterText: '',
+        errorText: _otpError,
+      ),
+      onChanged: (value) {
+        if (_otpError != null) setState(() => _otpError = null);
+        if (value.length == 6) {
+          _otpFocusNode.unfocus();
+          _verifyOTP();
+        }
       },
-    );
-  }
-
-  OutlineInputBorder _otpBorder() {
-    return OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: BorderSide(color: Colors.black.withOpacity(0.08), width: 1),
-    );
-  }
-
-  OutlineInputBorder _otpFocusedBorder() {
-    return OutlineInputBorder(
-      borderRadius: BorderRadius.circular(12),
-      borderSide: const BorderSide(color: AppColors.primaryGreen, width: 1.5),
+      onFieldSubmitted: (_) => _verifyOTP(),
     );
   }
 
@@ -1103,16 +1002,18 @@ class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
             size: 17,
           ),
           const SizedBox(width: 6),
-          SmartReTranslator(
-            text: _cooldownSeconds > 0
-                ? 'Resend in ${_cooldownSeconds}s'
-                : 'Resend Code',
-            style: TextStyle(
-              color: canResend
-                  ? AppColors.primaryGreen
-                  : AppColors.textSecondary,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+          Flexible(
+            child: SmartReTranslator(
+              text: _cooldownSeconds > 0
+                  ? 'Resend in ${_cooldownSeconds}s'
+                  : 'Resend Code',
+              style: TextStyle(
+                color: canResend
+                    ? AppColors.primaryGreen
+                    : AppColors.textSecondary,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
             ),
           ),
         ],
@@ -1221,13 +1122,13 @@ class _PrimaryButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
-      height: 52,
       child: ElevatedButton(
         onPressed: onPressed,
         style: ElevatedButton.styleFrom(
+          minimumSize: const Size(0, 52),
           backgroundColor: AppColors.primaryGreen,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: AppColors.primaryGreen.withOpacity(0.55),
+          disabledBackgroundColor: AppColors.primaryGreen,
           disabledForegroundColor: Colors.white70,
           elevation: 2,
           shadowColor: AppColors.primaryGreen.withOpacity(0.22),
@@ -1236,10 +1137,11 @@ class _PrimaryButton extends StatelessWidget {
           ),
         ),
         child: loading
-            ? const SizedBox(
+            ? SizedBox(
                 width: 21,
                 height: 21,
                 child: CircularProgressIndicator(
+                  semanticsLabel: text,
                   strokeWidth: 2.4,
                   color: Colors.white,
                 ),
@@ -1252,8 +1154,6 @@ class _PrimaryButton extends StatelessWidget {
                   Flexible(
                     child: SmartReTranslator(
                       text: text,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -1280,11 +1180,11 @@ class _SuccessButton extends StatelessWidget {
   Widget build(BuildContext context) {
     return SizedBox(
       width: double.infinity,
-      height: 52,
       child: ElevatedButton(
         onPressed: onPressed,
         style: ElevatedButton.styleFrom(
-          backgroundColor: AppColors.successColor,
+          minimumSize: const Size(0, 52),
+          backgroundColor: AppColors.primaryGreen,
           foregroundColor: Colors.white,
           elevation: 2,
           shadowColor: AppColors.successColor.withOpacity(0.20),
@@ -1297,9 +1197,11 @@ class _SuccessButton extends StatelessWidget {
           children: [
             Icon(Icons.arrow_forward_rounded, size: 19),
             SizedBox(width: 8),
-            SmartReTranslator(
-              text: 'Continue',
-              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            Flexible(
+              child: SmartReTranslator(
+                text: 'Continue',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              ),
             ),
           ],
         ),
@@ -1329,13 +1231,13 @@ class _StatusItem extends StatelessWidget {
   Widget build(BuildContext context) {
     final color = danger ? AppColors.errorColor : AppColors.primaryGreen;
 
-    return Row(
+    return Column(
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
         Icon(icon, size: 17, color: color),
-        const SizedBox(width: 7),
+        const SizedBox(height: 4),
         Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Text(
               value,

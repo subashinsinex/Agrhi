@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect } from "react";
-import { Routes, Route, useLocation, useNavigate } from "react-router-dom";
+import { Routes, Route, useLocation } from "react-router-dom";
 import { Header } from "./components/header";
 import { DESKTOP_BREAKPOINT } from "./constant";
 import ProtectedRoute from "./components/protectedRoute";
@@ -13,6 +13,7 @@ const FarmCrop = lazy(() => import("./components/farmCrop"));
 const Master = lazy(() => import("./components/master"));
 const Disease = lazy(() => import("./components/disease"));
 const Report = lazy(() => import("./components/report"));
+const ContentModeration = lazy(() => import("./components/contentModeration"));
 const Feedback = lazy(() => import("./components/feedback"));
 const RetailManager = lazy(() => import("./components/retailManager"));
 const MarketPlaceManagement = lazy(() => import("./components/marketPlaceManagement"));
@@ -28,66 +29,23 @@ const COLLAPSED_WIDTH = "80px";
 
 function App() {
   const location = useLocation();
-  const navigate = useNavigate();
 
   const isResetPasswordPage = location.pathname.startsWith("/reset-password");
-  const adminPaths = ["/dashboard", "/userManage", "/farmcrop", "/subsidies", "/master", "/diseases", "/reports", "/feedback", "/retail-manager", "/marketplace-management", "/account"];
+  const adminPaths = ["/dashboard", "/userManage", "/farmcrop", "/subsidies", "/master", "/diseases", "/reports", "/content-moderation", "/feedback", "/retail-manager", "/marketplace-management", "/account"];
   const useStandardLayout = adminPaths.includes(location.pathname);
   const showBackground = useStandardLayout || location.pathname === "/login" || isResetPasswordPage;
 
   useEffect(() => {
     if (!useStandardLayout) return;
-
-    const refreshTriggerMinutes = 10;
-    let refreshIntervalId;
-    let clearRefreshTimeout;
-    let clearLogoutTimeout;
-
-    const handleLogout = () => {
-      localStorage.removeItem("access_token");
-      localStorage.removeItem("refresh_token");
-      navigate("/login");
-    };
-
-    const refreshAccessToken = async () => {
-      try {
-        const refreshToken = localStorage.getItem("refresh_token");
-        const response = await fetch("/api/refreshtoken", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken }),
-        });
-        const data = await response.json();
-        if (response.ok && data.access_token) {
-          localStorage.setItem("access_token", data.access_token);
-        } else {
-          handleLogout();
-        }
-      } catch (err) {
-        handleLogout();
+    const onStorage = (event) => {
+      if (event.storageArea !== localStorage) return;
+      if (event.key === "refresh_token" || event.key === null) {
+        window.location.reload();
       }
     };
-
-    clearRefreshTimeout = setTimeout(
-      () => {
-        refreshIntervalId = setInterval(refreshAccessToken, 60 * 1000);
-        clearLogoutTimeout = setTimeout(
-          () => {
-            clearInterval(refreshIntervalId);
-            handleLogout();
-          },
-          5 * 60 * 1000,
-        );
-      },
-      refreshTriggerMinutes * 60 * 1000,
-    );
-
-    return () => {
-      clearTimeout(clearRefreshTimeout);
-      clearLogoutTimeout = clearTimeout(clearLogoutTimeout);
-      clearInterval(refreshIntervalId);
-    };
-  }, [useStandardLayout, navigate]);
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [useStandardLayout]);
 
   return (
     <>
@@ -164,6 +122,14 @@ function App() {
               element={
                 <ProtectedRoute>
                   <Report />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/content-moderation"
+              element={
+                <ProtectedRoute>
+                  <ContentModeration />
                 </ProtectedRoute>
               }
             />

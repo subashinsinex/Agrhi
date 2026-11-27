@@ -1,817 +1,317 @@
-import React, { useEffect, useState, useCallback, useMemo } from "react";
-import { axiosInstance } from "../api/login";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Search,
-  Trash2,
-  Edit,
-  MessageSquare,
-  CheckCircle2,
-  X,
   AlertCircle,
-  User,
-  Sprout, // New Ag Icon
-  Wheat, // New Ag Icon
-  Tractor, // New Ag Icon
-  Bug, // New Ag Icon
-  Send,
+  Check,
+  CheckCircle2,
+  Clock3,
+  MailOpen,
+  MessageSquareText,
   RefreshCw,
-  Calendar,
+  Search,
+  Send,
+  ShieldAlert,
+  Trash2,
+  UserRound,
+  X,
 } from "lucide-react";
+import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
+import "./feedback.css";
 
 const apiBase = `${SERVER_ADDR}/api/feedback`;
-const STATUS_OPTIONS = ["not_viewed", "viewed", "responsed", "solved"];
-
-// --- AGRICULTURE THEME PALETTE ---
-const THEME = {
-  primary: "rgba(5, 82, 25, 1)", // Forest Green
-  primaryLight: "#4caf50", // Leaf Green
-  secondary: "#f9a825", // Harvest Gold
-  earth: "#5d4037", // Soil Brown
-  bgLight: "#f1f8e9", // Very light green tint
-  surface: "#FFFFFF",
-  error: "#c62828", // Red clay
-  textDark: "rgba(5, 82, 25, 1)",
-  textMuted: "#557b5e",
+const STATUS_OPTIONS = ["not viewed", "viewed", "responsed", "solved"];
+const STATUS_LABELS = {
+  "not viewed": "Needs review",
+  not_viewed: "Needs review",
+  viewed: "In progress",
+  responsed: "Replied",
+  solved: "Resolved",
 };
 
-const Feedback = () => {
+function moderationReference(message = "") {
+  if (!message.startsWith("Moderation review request")) return null;
+  const type = message.match(/^Content type:\s*(.+)$/m)?.[1]?.trim();
+  const id = message.match(/^Content ID:\s*(.+)$/m)?.[1]?.trim();
+  const ownerMessage = message.split("\n\n").slice(1).join("\n\n").trim();
+  return { type, id, ownerMessage };
+}
+
+function formatDate(value) {
+  if (!value) return "Date unavailable";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Date unavailable";
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+function Feedback() {
   const [feedbacks, setFeedbacks] = useState([]);
-  const [q, setQ] = useState("");
+  const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState("all");
   const [loading, setLoading] = useState(true);
-  const [showForm, setShowForm] = useState(false);
-  const [selectedFeedback, setSelectedFeedback] = useState(null);
-  const [msg, setMsg] = useState({ text: "", type: "" });
-  const [feedbackToDelete, setFeedbackToDelete] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [selected, setSelected] = useState(null);
+  const [reply, setReply] = useState("");
+  const [status, setStatus] = useState("not viewed");
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(null);
+  const [toast, setToast] = useState(null);
 
-  const [form, setForm] = useState({
-    id: "",
-    user_id: "",
-    message: "",
-    isproblem: false,
-    reply: "",
-    status: STATUS_OPTIONS[0],
-  });
+  const accessToken = localStorage.getItem("access_token");
+  const auth = { headers: { Authorization: `Bearer ${accessToken}` } };
 
-  const accesstoken = localStorage.getItem("access_token");
-
-  // --- API Handlers ---
-  const showToast = (text, type = "success") => {
-    setMsg({ text, type });
-    setTimeout(() => setMsg({ text: "", type: "" }), 4000);
-  };
+  const notify = useCallback((text, type = "success") => {
+    setToast({ text, type });
+    window.setTimeout(() => setToast(null), 4000);
+  }, []);
 
   const fetchFeedbacks = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
-      const res = await axiosInstance.get(`${apiBase}/getfeedback`, {
-        headers: { Authorization: `Bearer ${accesstoken}` },
+      const response = await axiosInstance.get(`${apiBase}/getfeedback`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
       });
-      setFeedbacks(res.data || []);
-    } catch (e) {
-      showToast("Sync Error: Unable to get data", "error");
+      setFeedbacks(Array.isArray(response.data) ? response.data : []);
+    } catch (error) {
+      setLoadError(error.response?.data?.message || "Could not load feedback. Check your connection and try again.");
     } finally {
       setLoading(false);
     }
-  }, [accesstoken]);
+  }, [accessToken]);
 
   useEffect(() => {
     fetchFeedbacks();
   }, [fetchFeedbacks]);
 
-  // --- Logic ---
+  const stats = useMemo(() => ({
+    total: feedbacks.length,
+    pending: feedbacks.filter((item) => ["not viewed", "not_viewed"].includes(item.status)).length,
+    issues: feedbacks.filter((item) => item.isproblem).length,
+    solved: feedbacks.filter((item) => item.status === "solved").length,
+  }), [feedbacks]);
+
   const filteredFeedbacks = useMemo(() => {
-    if (!q) return feedbacks;
-    const lowerQ = q.toLowerCase();
-    return feedbacks.filter(
-      (f) =>
-        (f.message || "").toLowerCase().includes(lowerQ) ||
-        (f.reply || "").toLowerCase().includes(lowerQ) ||
-        (f.user_id || "").toString().includes(lowerQ)
-    );
-  }, [feedbacks, q]);
+    const needle = search.trim().toLowerCase();
+    return feedbacks.filter((item) => {
+      const moderation = moderationReference(item.message);
+      const matchesFilter = filter === "all"
+        || (filter === "pending" && ["not viewed", "not_viewed"].includes(item.status))
+        || (filter === "issues" && item.isproblem)
+        || (filter === "solved" && item.status === "solved")
+        || (filter === "replied" && item.status === "responsed");
+      const searchable = [
+        item.message,
+        item.reply,
+        item.user_name,
+        item.user_id,
+        moderation?.type,
+        moderation?.id,
+        moderation?.ownerMessage,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return matchesFilter && (!needle || searchable.includes(needle));
+    });
+  }, [feedbacks, filter, search]);
 
-  const stats = useMemo(
-    () => ({
-      total: feedbacks.length,
-      pending: feedbacks.filter((f) => f.status === "not_viewed").length,
-      solved: feedbacks.filter((f) => f.status === "solved").length,
-      problems: feedbacks.filter((f) => f.isproblem).length,
-    }),
-    [feedbacks]
-  );
-
-  // --- Interaction Handlers ---
-  const openEdit = (fb) => {
-    setForm({ ...fb });
-    setShowForm(true);
-    setSelectedFeedback(null);
+  const openFeedback = (item) => {
+    setSelected(item);
+    setReply(item.reply || "");
+    setStatus(STATUS_OPTIONS.includes(item.status) ? item.status : "not viewed");
   };
 
-  const handleUpdate = async (e) => {
-    e.preventDefault();
+  const saveReply = async (event) => {
+    event.preventDefault();
+    if (!selected || saving) return;
+    setSaving(true);
     try {
-      await axiosInstance.put(
-        `${apiBase}/reply/${form.id}`,
-        { reply: form.reply },
-        { headers: { Authorization: `Bearer ${accesstoken}` } }
-      );
-      await axiosInstance.put(
-        `${apiBase}/status/${form.id}`,
-        { status: form.status },
-        { headers: { Authorization: `Bearer ${accesstoken}` } }
-      );
-      showToast("Feedback got: Response sent");
-      fetchFeedbacks();
-      setShowForm(false);
-    } catch (err) {
-      showToast("Update failed: Check connection", "error");
-    }
-  };
-
-  const confirmDelete = async () => {
-    try {
-      await axiosInstance.delete(`${apiBase}/delete/${feedbackToDelete.id}`, {
-        headers: { Authorization: `Bearer ${accesstoken}` },
-      });
-      showToast(`Weeded out entry #${feedbackToDelete.id}`);
-      setFeedbacks((prev) => prev.filter((f) => f.id !== feedbackToDelete.id));
-    } catch (err) {
-      showToast("Deletion failed", "error");
+      await axiosInstance.put(`${apiBase}/reply/${selected.id}`, { reply: reply.trim() }, auth);
+      if (status !== "responsed") {
+        await axiosInstance.put(`${apiBase}/status/${selected.id}`, { status }, auth);
+      }
+      notify("Reply and status saved.");
+      setSelected(null);
+      await fetchFeedbacks();
+    } catch (error) {
+      notify(error.response?.data?.message || "Could not save the reply. Please retry.", "error");
     } finally {
-      setFeedbackToDelete(null);
+      setSaving(false);
     }
   };
 
-  /* const formatDate = (dateStr) => {
-    if (!dateStr) return "Unknown Date";
-    return new Date(dateStr).toLocaleDateString();
-  }; */
-
-  // --- CSS Styles ---
-  const styles = `
-    @import url('https://fonts.googleapis.com/css2?family=Segoe+UI:wght@400;600;700&display=swap');
-
-    .ag-root {
-      min-height: 80vh;
-      padding: 30px;
-      font-family: 'Segoe UI', sans-serif;
-      color: ${THEME.textDark};
-      background: transparent;
+  const deleteFeedback = async () => {
+    if (!deleting) return;
+    try {
+      await axiosInstance.delete(`${apiBase}/delete/${deleting.id}`, auth);
+      setFeedbacks((items) => items.filter((item) => item.id !== deleting.id));
+      if (selected?.id === deleting.id) setSelected(null);
+      notify("Feedback deleted.");
+    } catch (error) {
+      notify(error.response?.data?.message || "Could not delete this feedback.", "error");
+    } finally {
+      setDeleting(null);
     }
-
-    /* Header */
-    .ag-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-end;
-      margin-bottom: 30px;
-      border-bottom: 1px solid rgba(46, 125, 50, 0.2);
-      padding-bottom: 20px;
-    }
-    .ag-header h1 {
-      font-size: 2.2rem;
-      font-weight: 700;
-      color: ${THEME.primary};
-      margin: 0;
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-    .ag-subtitle {
-        color: ${THEME.secondary};
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 1px;
-        font-size: 0.85rem;
-        margin-bottom: 5px;
-    }
-
-    /* Search Bar */
-    .ag-search-wrapper {
-        position: relative;
-        display: flex;
-        gap: 10px;
-    }
-    .ag-search-input {
-        padding: 10px 15px 10px 40px;
-        border-radius: 20px;
-        border: 1px solid ${THEME.primaryLight};
-        background: white;
-        width: 300px;
-        outline: none;
-        color: ${THEME.textDark};
-        transition: box-shadow 0.2s;
-    }
-    .ag-search-input:focus {
-        box-shadow: 0 0 0 3px rgba(76, 175, 80, 0.2);
-    }
-
-    /* Stats Row */
-    .ag-stats-container {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-        gap: 20px;
-        margin-bottom: 40px;
-    }
-    .ag-stat-card {
-        background: white;
-        padding: 20px;
-        border-radius: 12px;
-        box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);
-        border-left: 5px solid ${THEME.primary};
-        display: flex;
-        align-items: center;
-        gap: 15px;
-    }
-    .ag-stat-icon-box {
-        width: 45px;
-        height: 45px;
-        background: ${THEME.bgLight};
-        border-radius: 50%;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        color: ${THEME.primary};
-    }
-    .ag-stat-info h3 { margin: 0; font-size: 1.8rem; font-weight: 700; color: ${THEME.textDark}; }
-    .ag-stat-info span { font-size: 0.8rem; color: ${THEME.textMuted}; text-transform: uppercase; font-weight: 600; }
-
-    /* Grid */
-    .ag-grid {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-        gap: 25px;
-    }
-    .ag-card {
-        background: white;
-        border-radius: 16px;
-        padding: 25px;
-        position: relative;
-        border: 1px solid #e0e0e0;
-        transition: transform 0.2s, box-shadow 0.2s;
-        display: flex;
-        flex-direction: column;
-    }
-    .ag-card:hover {
-        transform: translateY(-5px);
-        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1);
-        border-color: ${THEME.primaryLight};
-    }
-
-    /* Status Badges - Leaf Shape */
-    .ag-badge {
-        position: absolute;
-        top: 20px;
-        right: 20px;
-        padding: 5px 12px;
-        border-radius: 12px 0 12px 0; /* Leaf Shape */
-        font-size: 0.7rem;
-        font-weight: 700;
-        text-transform: uppercase;
-        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-    }
-
-    /* Typography in Card */
-    .ag-card-meta {
-        font-size: 0.85rem;
-        color: ${THEME.textMuted};
-        margin-bottom: 12px;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-    }
-    .ag-card-msg {
-        font-size: 1.1rem;
-        font-weight: 600;
-        color: ${THEME.textDark};
-        margin-bottom: 20px;
-        line-height: 1.5;
-        flex-grow: 1;
-        white-space: pre-wrap;
-        word-break: break-word;
-    }
-    .ag-reply-preview {
-        background: ${THEME.bgLight};
-        padding: 12px;
-        border-radius: 8px;
-        font-size: 0.9rem;
-        color: ${THEME.textDark};
-        border-left: 3px solid ${THEME.secondary};
-        margin-bottom: 20px;
-    }
-
-    /* Buttons */
-    .ag-btn {
-        padding: 10px 16px;
-        border-radius: 8px;
-        border: none;
-        font-weight: 600;
-        cursor: pointer;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        transition: 0.2s;
-    }
-    .ag-btn-primary { background: ${THEME.primary}; color: white; }
-    .ag-btn-primary:hover { background: ${THEME.primaryLight}; }
-    .ag-btn-outline { background: transparent; border: 1px solid ${THEME.primary}; color: ${THEME.primary}; }
-    .ag-btn-danger { background: #ffebee; color: ${THEME.error}; }
-    .ag-btn-danger:hover { background: #ffcdd2; }
-
-    /* Modal */
-    .ag-modal-overlay {
-        position: fixed;
-        inset: 0;
-        background: rgba(27, 58, 35, 0.8); /* Dark Green Overlay */
-        backdrop-filter: blur(4px);
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        z-index: 1000;
-        padding: 20px;
-    }
-    .ag-modal-content {
-        background: white;
-        width: 100%;
-        max-width: 900px;
-        border-radius: 20px;
-        overflow: hidden;
-        display: flex;
-        box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.25);
-    }
-    .ag-modal-left {
-        width: 35%;
-        background: linear-gradient(135deg, ${THEME.primary} 0%, ${THEME.primaryLight} 100%);
-        color: white;
-        padding: 40px;
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-    }
-    .ag-modal-right {
-        width: 65%;
-        padding: 40px;
-        position: relative;
-    }
-    
-    /* Inputs */
-    .ag-form-group { margin-bottom: 20px; }
-    .ag-label { display: block; font-size: 0.8rem; font-weight: 700; color: ${THEME.textMuted}; margin-bottom: 8px; text-transform: uppercase; }
-    .ag-input-area {
-        width: 100%;
-        padding: 12px;
-        border-radius: 8px;
-        border: 1px solid #ddd;
-        font-family: inherit;
-        background: #fafafa;
-        resize: vertical;
-    }
-    .ag-select {
-        width: 100%;
-        padding: 12px;
-        border-radius: 8px;
-        border: 1px solid #ddd;
-        background: white;
-    }
-
-    /* Toast */
-    .ag-toast {
-        position: fixed;
-        bottom: 30px;
-        left: 50%;
-        transform: translateX(-50%);
-        background: ${THEME.primary};
-        color: white;
-        padding: 12px 24px;
-        border-radius: 30px;
-        box-shadow: 0 10px 15px rgba(0,0,0,0.2);
-        z-index: 2000;
-        display: flex;
-        align-items: center;
-        gap: 10px;
-    }
-
-    /* Loading Spinner */
-    .spin { animation: spin 1s linear infinite; }
-    @keyframes spin { 100% { transform: rotate(360deg); } }
-
-    /* Responsive */
-    @media(max-width: 768px) {
-        .ag-modal-content { flex-direction: column; max-height: 90vh; overflow-y: auto; }
-        .ag-modal-left, .ag-modal-right { width: 100%; padding: 25px; }
-        .ag-header { flex-direction: column; align-items: flex-start; gap: 15px; }
-        .ag-search-wrapper { width: 100%; }
-        .ag-search-input { width: 100%; }
-    }
-  `;
+  };
 
   return (
-    <div className="ag-root">
-      <style>{styles}</style>
+    <main className="feedback-page">
+      <header className="feedback-header">
+        <div>
+          <p className="feedback-eyebrow">ADMIN SUPPORT INBOX</p>
+          <h1>Feedback & requests</h1>
+          <p className="feedback-description">Review user messages, reply to support requests, and track resolution.</p>
+        </div>
+        <button className="feedback-refresh" type="button" onClick={fetchFeedbacks} disabled={loading}>
+          <RefreshCw size={17} className={loading ? "feedback-spin" : ""} />
+          Refresh
+        </button>
+      </header>
 
-      {/* --- HEADER --- */}
-      <div className="ag-header">
-        <div></div>
-        <div className="ag-search-wrapper">
-          <Search
-            size={18}
-            style={{
-              position: "absolute",
-              left: 12,
-              top: 12,
-              color: THEME.textMuted,
-            }}
-          />
+      <section className="feedback-stats" aria-label="Feedback overview">
+        <button className={`feedback-stat ${filter === "all" ? "is-active" : ""}`} onClick={() => setFilter("all")}>
+          <span className="feedback-stat-icon green"><MessageSquareText size={18} /></span>
+          <span><small>Total messages</small><strong>{stats.total}</strong></span>
+        </button>
+        <button className={`feedback-stat ${filter === "pending" ? "is-active" : ""}`} onClick={() => setFilter("pending")}>
+          <span className="feedback-stat-icon amber"><Clock3 size={18} /></span>
+          <span><small>Needs review</small><strong>{stats.pending}</strong></span>
+        </button>
+        <button className={`feedback-stat ${filter === "issues" ? "is-active" : ""}`} onClick={() => setFilter("issues")}>
+          <span className="feedback-stat-icon red"><ShieldAlert size={18} /></span>
+          <span><small>Issues & requests</small><strong>{stats.issues}</strong></span>
+        </button>
+        <button className={`feedback-stat ${filter === "solved" ? "is-active" : ""}`} onClick={() => setFilter("solved")}>
+          <span className="feedback-stat-icon blue"><CheckCircle2 size={18} /></span>
+          <span><small>Resolved</small><strong>{stats.solved}</strong></span>
+        </button>
+      </section>
+
+      <section className="feedback-toolbar">
+        <div className="feedback-search">
+          <Search size={18} />
           <input
-            className="ag-search-input"
-            placeholder="Search crop reports, users..."
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="Search messages, names, or content IDs"
+            aria-label="Search feedback"
           />
-          <button className="ag-btn ag-btn-outline" onClick={fetchFeedbacks}>
-            <RefreshCw size={18} />
-          </button>
+          {search && <button type="button" aria-label="Clear search" onClick={() => setSearch("")}><X size={16} /></button>}
         </div>
-      </div>
+        <nav className="feedback-filters" aria-label="Filter messages">
+          {[["all", "All"], ["pending", "Needs review"], ["replied", "Replied"], ["solved", "Resolved"], ["issues", "Issues"]].map(([value, label]) => (
+            <button key={value} type="button" className={filter === value ? "is-active" : ""} onClick={() => setFilter(value)}>{label}</button>
+          ))}
+        </nav>
+        <span className="feedback-result-count">{filteredFeedbacks.length} shown</span>
+      </section>
 
-      {/* --- STATS PLOTS --- */}
-      <div className="ag-stats-container">
-        <div className="ag-stat-card">
-          <div className="ag-stat-icon-box">
-            <Wheat size={24} />
-          </div>
-          <div className="ag-stat-info">
-            <span>Total Feedback</span>
-            <h3>{stats.total}</h3>
-          </div>
-        </div>
-        <div
-          className="ag-stat-card"
-          style={{ borderLeftColor: THEME.secondary }}
-        >
-          <div className="ag-stat-icon-box" style={{ color: THEME.secondary }}>
-            <Sprout size={24} />
-          </div>
-          <div className="ag-stat-info">
-            <span>Pending</span>
-            <h3>{stats.pending}</h3>
-          </div>
-        </div>
-        <div className="ag-stat-card" style={{ borderLeftColor: THEME.error }}>
-          <div className="ag-stat-icon-box" style={{ color: THEME.error }}>
-            <Bug size={24} />
-          </div>
-          <div className="ag-stat-info">
-            <span>Issues</span>
-            <h3>{stats.problems}</h3>
-          </div>
-        </div>
-        <div
-          className="ag-stat-card"
-          style={{ borderLeftColor: THEME.primaryLight }}
-        >
-          <div
-            className="ag-stat-icon-box"
-            style={{ color: THEME.primaryLight }}
-          >
-            <Tractor size={24} />
-          </div>
-          <div className="ag-stat-info">
-            <span>solved</span>
-            <h3>{stats.solved}</h3>
-          </div>
-        </div>
-      </div>
-
-      {/* --- FEEDBACK FIELD (GRID) --- */}
       {loading ? (
-        <div
-          style={{
-            textAlign: "center",
-            padding: "80px",
-            color: THEME.textMuted,
-          }}
-        >
-          <RefreshCw className="spin" size={40} style={{ marginBottom: 10 }} />
-          <p>Gathering field data...</p>
+        <div className="feedback-state"><RefreshCw className="feedback-spin" size={26} /><span>Loading feedback…</span></div>
+      ) : loadError ? (
+        <div className="feedback-state feedback-state-error">
+          <AlertCircle size={24} /><p>{loadError}</p>
+          <button className="feedback-button secondary" onClick={fetchFeedbacks}>Try again</button>
+        </div>
+      ) : filteredFeedbacks.length === 0 ? (
+        <div className="feedback-state feedback-empty">
+          <MailOpen size={30} />
+          <strong>{feedbacks.length ? "No matching messages" : "Your inbox is clear"}</strong>
+          <span>{feedbacks.length ? "Change the search or filter to see more messages." : "New feedback and review requests will appear here."}</span>
+          {filter !== "all" && <button className="feedback-button secondary" onClick={() => setFilter("all")}>Show all messages</button>}
         </div>
       ) : (
-        <div className="ag-grid">
-          {filteredFeedbacks.map((f) => (
-            <div
-              key={f.id}
-              className="ag-card"
-              onClick={() => setSelectedFeedback(f)}
-            >
-              {/* Status Badge */}
-              <div
-                className="ag-badge"
-                style={{
-                  backgroundColor:
-                    f.status === "not_viewed"
-                      ? "#ffebee"
-                      : f.status === "solved"
-                      ? "#e8f5e9"
-                      : THEME.bgLight,
-                  color:
-                    f.status === "not_viewed"
-                      ? THEME.error
-                      : f.status === "solved"
-                      ? THEME.primary
-                      : THEME.secondary,
-                }}
-              >
-                {f.status.replace("_", " ")}
-              </div>
-
-              {/* User Info */}
-              {/* User Info */}
-              <div className="ag-card-meta">
-                <User size={14} />
-                {f.user_name ? <> {f.user_name} </> : <> ID: {f.user_id} </>}
-                {f.isproblem && (
-                  <span
-                    style={{
-                      color: THEME.error,
-                      display: "flex",
-                      alignItems: "center",
-                      gap: 4,
-                    }}
-                  >
-                    <AlertCircle size={12} /> BUG
-                  </span>
-                )}
-              </div>
-
-              {/* Message Content */}
-              <div
-                className="ag-card-msg"
-                style={{
-                  background: THEME.bgLight,
-                  padding: 15,
-                  borderRadius: 8,
-                  color: THEME.textDark,
-                  whiteSpace: "pre-wrap",
-                  wordBreak: "break-word",
-                }}
-              >
-                {showForm ? form.message : f.message}
-              </div>
-
-              {/* Reply Preview */}
-              <div className="ag-reply-preview">
-                {f.reply ? (
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <Send size={14} style={{ marginTop: 3 }} /> {f.reply}
+        <section className="feedback-list" aria-label="Feedback messages">
+          {filteredFeedbacks.map((item) => {
+            const moderation = moderationReference(item.message);
+            const displayMessage = moderation?.ownerMessage || item.message;
+            const statusKey = item.status === "not_viewed" ? "not viewed" : item.status;
+            return (
+              <article key={item.id} className="feedback-row" onClick={() => openFeedback(item)} tabIndex={0} onKeyDown={(event) => event.key === "Enter" && openFeedback(item)}>
+                <div className="feedback-row-icon">{moderation ? <ShieldAlert size={19} /> : <MessageSquareText size={19} />}</div>
+                <div className="feedback-row-main">
+                  <div className="feedback-row-topline">
+                    <div className="feedback-sender"><UserRound size={15} />{item.user_name || `User ${String(item.user_id || "").slice(0, 8)}`}</div>
+                    <span className={`feedback-badge status-${statusKey.replaceAll(" ", "-")}`}>{STATUS_LABELS[item.status] || item.status || "New"}</span>
+                    {moderation && <span className="feedback-badge moderation-badge">Moderation review</span>}
+                    {item.isproblem && <span className="feedback-badge issue-badge">Issue</span>}
                   </div>
-                ) : (
-                  <span style={{ color: THEME.error, fontStyle: "italic" }}>
-                    Waiting for Response...
-                  </span>
-                )}
-              </div>
-
-              {/* Actions */}
-              <div style={{ display: "flex", gap: "10px", marginTop: "auto" }}>
-                <button
-                  className="ag-btn ag-btn-primary"
-                  style={{ flex: 1 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openEdit(f);
-                  }}
-                >
-                  <Edit size={16} /> Reply
-                </button>
-                <button
-                  className="ag-btn ag-btn-danger"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setFeedbackToDelete(f);
-                  }}
-                >
-                  <Trash2 size={16} />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
+                  {moderation && <div className="feedback-reference">{moderation.type || "Content"}{moderation.id ? ` · ${moderation.id}` : ""}</div>}
+                  <p className="feedback-message-preview">{displayMessage || "No message provided"}</p>
+                  <div className="feedback-row-meta">{formatDate(item.created_at)}{item.reply ? <><span>·</span><Check size={14} /> Reply sent</> : <><span>·</span>Awaiting reply</>}</div>
+                </div>
+                <div className="feedback-row-actions" onClick={(event) => event.stopPropagation()}>
+                  <button className="feedback-button primary" type="button" onClick={() => openFeedback(item)}><Send size={15} />{item.reply ? "View / reply" : "Reply"}</button>
+                  <button className="feedback-icon-button danger" type="button" aria-label="Delete feedback" title="Delete feedback" onClick={() => setDeleting(item)}><Trash2 size={17} /></button>
+                </div>
+              </article>
+            );
+          })}
+        </section>
       )}
 
-      {/* --- EDIT / VIEW MODAL --- */}
-      {(showForm || selectedFeedback) && (
-        <div
-          className="ag-modal-overlay"
-          onClick={() => {
-            setShowForm(false);
-            setSelectedFeedback(null);
-          }}
-        >
-          <div
-            className="ag-modal-content"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Left Side: Context */}
-            <div className="ag-modal-left">
-              <MessageSquare
-                size={48}
-                style={{ opacity: 0.8, marginBottom: 20 }}
-              />
-              <h2 style={{ margin: 0 }}>Inquiry Details</h2>
-              <p style={{ opacity: 0.9 }}>
-                Reference ID #{showForm ? form.id : selectedFeedback.id}
-              </p>
-
-              <div
-                style={{
-                  marginTop: 30,
-                  paddingTop: 30,
-                  borderTop: "1px solid rgba(255,255,255,0.2)",
-                }}
-              >
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    marginBottom: 10,
-                  }}
-                >
-                  <User size={18} />
-                  <strong>
-                    {showForm
-                      ? form.user_name || `ID: ${form.user_id}`
-                      : selectedFeedback.user_name ||
-                        `ID: ${selectedFeedback.user_id}`}
-                  </strong>
-                </div>
-
-                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <Calendar size={18} />
-                  {showForm ? "Editing Record" : "Viewing Record"}
-                </div>
+      {selected && (
+        <div className="feedback-overlay" onMouseDown={(event) => event.target === event.currentTarget && setSelected(null)}>
+          <section className="feedback-dialog" role="dialog" aria-modal="true" aria-labelledby="feedback-dialog-title">
+            <header className="feedback-dialog-header">
+              <div><p className="feedback-eyebrow">MESSAGE DETAILS</p><h2 id="feedback-dialog-title">{moderationReference(selected.message) ? "Moderation review request" : "User feedback"}</h2></div>
+              <button className="feedback-icon-button" aria-label="Close" onClick={() => setSelected(null)}><X size={20} /></button>
+            </header>
+            <div className="feedback-dialog-content">
+              <div className="feedback-detail-meta">
+                <span><UserRound size={15} />{selected.user_name || `User ${selected.user_id}`}</span>
+                <span><Clock3 size={15} />{formatDate(selected.created_at)}</span>
+                <span className={`feedback-badge status-${(selected.status === "not_viewed" ? "not viewed" : selected.status || "").replaceAll(" ", "-")}`}>{STATUS_LABELS[selected.status] || selected.status || "New"}</span>
               </div>
-            </div>
-
-            {/* Right Side: Form */}
-            <div className="ag-modal-right">
-              <button
-                onClick={() => {
-                  setShowForm(false);
-                  setSelectedFeedback(null);
-                }}
-                style={{
-                  position: "absolute",
-                  top: 20,
-                  right: 20,
-                  border: "none",
-                  background: "transparent",
-                  cursor: "pointer",
-                }}
-              >
-                <X size={24} color={THEME.textMuted} />
-              </button>
-
-              <div className="ag-form-group">
-                <label className="ag-label">Farmer's Message</label>
-                <div
-                  style={{
-                    background: THEME.bgLight,
-                    padding: 15,
-                    borderRadius: 8,
-                    color: THEME.textDark,
-                  }}
-                >
-                  {showForm ? form.message : selectedFeedback.message}
+              {moderationReference(selected.message) ? (
+                <div className="feedback-content-box moderation-content-box">
+                  <strong>Content reference</strong>
+                  <span>{moderationReference(selected.message).type || "Content"} · {moderationReference(selected.message).id || "ID unavailable"}</span>
+                  <p>{moderationReference(selected.message).ownerMessage || "The owner requested more information or a review."}</p>
                 </div>
-              </div>
-
-              {showForm ? (
-                <form onSubmit={handleUpdate}>
-                  <div className="ag-form-group">
-                    <label className="ag-label">Your Response</label>
-                    <textarea
-                      className="ag-input-area"
-                      rows={4}
-                      value={form.reply}
-                      onChange={(e) =>
-                        setForm({ ...form, reply: e.target.value })
-                      }
-                      placeholder="Type your guidance here..."
-                    />
-                  </div>
-                  <div className="ag-form-group">
-                    <label className="ag-label">Update Status</label>
-                    <select
-                      className="ag-select"
-                      value={form.status}
-                      onChange={(e) =>
-                        setForm({ ...form, status: e.target.value })
-                      }
-                    >
-                      {STATUS_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt.replace("_", " ").toUpperCase()}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <button
-                    type="submit"
-                    className="ag-btn ag-btn-primary"
-                    style={{ width: "100%" }}
-                  >
-                    <CheckCircle2 size={18} /> Update Record
-                  </button>
-                </form>
               ) : (
-                <div className="ag-form-group">
-                  <label className="ag-label">Current Response</label>
-                  <div
-                    style={{
-                      border: `1px dashed ${THEME.primary}`,
-                      padding: 15,
-                      borderRadius: 8,
-                      color: THEME.textMuted,
-                      marginBottom: 20,
-                    }}
-                  >
-                    {selectedFeedback.reply || "No response recorded yet."}
-                  </div>
-                  <button
-                    className="ag-btn ag-btn-outline"
-                    style={{ width: "100%" }}
-                    onClick={() => openEdit(selectedFeedback)}
-                  >
-                    <Edit size={16} /> Modify Response
+                <div className="feedback-content-box"><strong>Message</strong><p>{selected.message || "No message provided"}</p></div>
+              )}
+              {selected.reply && <div className="feedback-content-box previous-reply"><strong>Previous reply</strong><p>{selected.reply}</p></div>}
+              <form onSubmit={saveReply}>
+                <label className="feedback-field-label" htmlFor="feedback-reply">Your reply</label>
+                <textarea id="feedback-reply" value={reply} onChange={(event) => setReply(event.target.value)} rows={5} maxLength={4000} placeholder="Write a helpful response for the user…" />
+                <div className="feedback-reply-footer">
+                  <label className="feedback-field-label" htmlFor="feedback-status">Status</label>
+                  <select id="feedback-status" value={status} onChange={(event) => setStatus(event.target.value)}>
+                    {STATUS_OPTIONS.map((option) => <option key={option} value={option}>{STATUS_LABELS[option]}</option>)}
+                  </select>
+                </div>
+                <div className="feedback-dialog-actions">
+                  <button type="button" className="feedback-button secondary" onClick={() => setSelected(null)}>Cancel</button>
+                  <button type="submit" className="feedback-button primary" disabled={saving}>
+                    {saving ? <RefreshCw size={16} className="feedback-spin" /> : <Send size={16} />}
+                    {saving ? "Saving…" : "Save & send reply"}
                   </button>
                 </div>
-              )}
+              </form>
             </div>
-          </div>
+          </section>
         </div>
       )}
 
-      {/* --- DELETE CONFIRMATION --- */}
-      {feedbackToDelete && (
-        <div className="ag-modal-overlay">
-          <div
-            className="ag-modal-content"
-            style={{
-              maxWidth: 400,
-              flexDirection: "column",
-              textAlign: "center",
-              padding: 30,
-            }}
-          >
-            <div style={{ margin: "0 auto 20px", color: THEME.error }}>
-              <Trash2 size={48} />
+      {deleting && (
+        <div className="feedback-overlay" onMouseDown={(event) => event.target === event.currentTarget && setDeleting(null)}>
+          <section className="feedback-confirm" role="alertdialog" aria-modal="true" aria-labelledby="delete-feedback-title">
+            <span className="feedback-confirm-icon"><Trash2 size={22} /></span>
+            <h2 id="delete-feedback-title">Delete this message?</h2>
+            <p>This will permanently remove the feedback and its reply history.</p>
+            <div className="feedback-dialog-actions">
+              <button className="feedback-button secondary" onClick={() => setDeleting(null)}>Cancel</button>
+              <button className="feedback-button delete" onClick={deleteFeedback}>Delete message</button>
             </div>
-            <h3 style={{ margin: "0 0 10px" }}>Delete this record?</h3>
-            <p style={{ color: THEME.textMuted, marginBottom: 25 }}>
-              Are you sure you want to delete Feedback #{feedbackToDelete.id}?
-              This action cannot be undone.
-            </p>
-            <div style={{ display: "flex", gap: 10 }}>
-              <button
-                className="ag-btn ag-btn-outline"
-                style={{ flex: 1 }}
-                onClick={() => setFeedbackToDelete(null)}
-              >
-                Cancel
-              </button>
-              <button
-                className="ag-btn ag-btn-primary"
-                style={{ flex: 1, background: THEME.error }}
-                onClick={confirmDelete}
-              >
-                Delete
-              </button>
-            </div>
-          </div>
+          </section>
         </div>
       )}
 
-      {/* --- TOAST NOTIFICATION --- */}
-      {msg.text && (
-        <div
-          className="ag-toast"
-          style={{
-            background: msg.type === "error" ? THEME.error : THEME.primary,
-          }}
-        >
-          {msg.type === "error" ? (
-            <AlertCircle size={20} />
-          ) : (
-            <CheckCircle2 size={20} />
-          )}
-          {msg.text}
-        </div>
-      )}
-    </div>
+      {toast && <div className={`feedback-toast ${toast.type === "error" ? "error" : ""}`} role="status">{toast.type === "error" ? <AlertCircle size={17} /> : <CheckCircle2 size={17} />}{toast.text}</div>}
+    </main>
   );
-};
+}
 
 export default Feedback;

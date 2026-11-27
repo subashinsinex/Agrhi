@@ -1,3 +1,4 @@
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
@@ -6,7 +7,17 @@ import 'package:agrhi/services/community_service.dart';
 
 class EditPostScreen extends StatefulWidget {
   final Map<String, dynamic> post;
-  const EditPostScreen({super.key, required this.post});
+  const EditPostScreen({
+    super.key,
+    required this.post,
+    this.updatePost = CommunityService.updatePost,
+  });
+
+  final Future<Map<String, dynamic>> Function({
+    required int postId,
+    required String content,
+  })
+  updatePost;
 
   @override
   State<EditPostScreen> createState() => _EditPostScreenState();
@@ -46,6 +57,7 @@ class _EditPostScreenState extends State<EditPostScreen> {
   }
 
   Future<void> _save() async {
+    if (!mounted || _isSaving) return;
     final text = _contentController.text.trim();
     if (text.isEmpty) {
       _showError('Post content cannot be empty');
@@ -53,9 +65,12 @@ class _EditPostScreenState extends State<EditPostScreen> {
     }
     setState(() => _isSaving = true);
     try {
-      await CommunityService.updatePost(
-        postId: (widget.post['id'] as num).toInt(),
-        content: text,
+      await withPublishingTerms(
+        context,
+        () => widget.updatePost(
+          postId: (widget.post['id'] as num).toInt(),
+          content: text,
+        ),
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -101,6 +116,7 @@ class _EditPostScreenState extends State<EditPostScreen> {
                     child: CircularProgressIndicator(
                       color: AppColors.primaryGreen,
                       strokeWidth: 2,
+                      semanticsLabel: 'Saving post',
                     ),
                   )
                 : TextButton(

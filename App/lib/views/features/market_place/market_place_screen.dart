@@ -1,3 +1,11 @@
+import 'package:agrhi/views/shared/screen_state_notice.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
+import 'package:agrhi/services/account_cache.dart';
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/services/user_safety_service.dart';
+import 'package:agrhi/core/utils/storage_helper.dart';
+import 'package:agrhi/controllers/connectivity_controller.dart';
+import 'package:provider/provider.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -10,23 +18,43 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
 import 'package:agrhi/services/market_place_services.dart';
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/constants.dart';
+import 'package:agrhi/views/features/market_place/marketplace_product_card.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/features/market_place/product_details_screen.dart';
 
 class MarketplaceScreen extends StatefulWidget {
-  const MarketplaceScreen({super.key});
+  const MarketplaceScreen({
+    super.key,
+    this.loadProducts = MarketplaceService.getMarketplaceProducts,
+    this.locate,
+  });
+
+  final Future<Map<String, dynamic>> Function({
+    required double latitude,
+    required double longitude,
+    String? search,
+    double? maxDistance,
+    String? productType,
+  })
+  loadProducts;
+  final Future<Position?> Function()? locate;
 
   @override
   State<MarketplaceScreen> createState() => _MarketplaceScreenState();
 }
 
 class _MarketplaceScreenState extends State<MarketplaceScreen> {
+  final _accountGeneration = SessionCoordinator.instance.generation;
+  final _safety = UserSafetyService.instance;
   List<Map<String, dynamic>> _products = [];
   bool _isLoading = false;
-  bool _isSyncing = false;
+  bool get _isSyncing => _isLoading && _products.isNotEmpty;
+  bool _locating = false;
+  bool _showingSavedProducts = false;
   int _productsRequest = 0;
+  int? _activeProductsRequest;
+  String? _loadError;
 
   String _searchQuery = '';
   String _selectedProductType = 'all';
@@ -36,33 +64,44 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   Timer? _searchDebounce;
   Position? _currentPosition;
 
-  static const String _locationCacheKey = 'marketplace_location_cache';
-  static const String _productsCacheKey = 'marketplace_products_cache';
-  static const String _lastSyncKey = 'marketplace_last_sync';
+  static const String _locationCacheKey = AccountCache.marketplaceLocation;
+  static const String _productsCacheKey = AccountCache.marketplaceProducts;
+  static const String _lastSyncKey = AccountCache.marketplaceLastSync;
 
   @override
   void initState() {
     super.initState();
+    _safety.changes.addListener(_onVisibilityChanged);
     _loadCachedDataThenSync();
   }
 
   @override
   void dispose() {
+    _safety.changes.removeListener(_onVisibilityChanged);
     _searchDebounce?.cancel();
     _searchController.dispose();
     super.dispose();
   }
 
+  void _onVisibilityChanged() {
+    if (!mounted) return;
+    setState(() {
+      _productsRequest++;
+      _activeProductsRequest = null;
+      _products = [];
+      _showingSavedProducts = false;
+    });
+    _loadMarketplaceProducts();
+  }
+
   Future<void> _loadCachedDataThenSync() async {
     setState(() => _isLoading = true);
 
-    await Future.wait([_loadCachedLocation(), _loadCachedProducts()]);
-
-    if (_products.isNotEmpty && mounted) {
-      setState(() => _isLoading = false);
+    await _loadCachedLocation();
+    if (mounted && context.read<ConnectivityController?>()?.isOnline == false) {
+      await _loadCachedProducts(_productsRequest);
     }
-
-    await _updateLocationAndProducts();
+    if (mounted) await _refreshLocationAndProducts();
   }
 
   Future<void> _loadCachedLocation() async {
@@ -97,8 +136,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     }
   }
 
-  Future<void> _loadCachedProducts() async {
+  Future<void> _loadCachedProducts(int request) async {
+    final revision = _safety.changes.value;
     try {
+      final owner = await StorageHelper().getUserId();
       final prefs = await SharedPreferences.getInstance();
       final productsJson = prefs.getString(_productsCacheKey);
 
@@ -107,9 +148,22 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
         final cachedTime = DateTime.parse(data['timestamp']);
         final age = DateTime.now().difference(cachedTime);
 
-        if (age.inMinutes < 30 && mounted) {
+        final position = _currentPosition;
+        if (age.inMinutes < 30 &&
+            mounted &&
+            request == _productsRequest &&
+            _safety.isCurrent(_accountGeneration) &&
+            _safety.changes.value == revision &&
+            owner != null &&
+            data['owner'] == owner &&
+            position != null &&
+            data['latitude'] == position.latitude &&
+            data['longitude'] == position.longitude) {
           setState(() {
-            _products = List<Map<String, dynamic>>.from(data['products'] ?? []);
+            _products = List<Map<String, dynamic>>.from(
+              data['products'] ?? [],
+            ).where((product) => product['seller_user_id'] is String).toList();
+            _showingSavedProducts = _products.isNotEmpty;
           });
         }
       }
@@ -120,183 +174,209 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
   Future<void> _cacheLocation(Position position) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
       final locationData = {
         'latitude': position.latitude,
         'longitude': position.longitude,
         'timestamp': DateTime.now().toIso8601String(),
       };
-      await prefs.setString(_locationCacheKey, jsonEncode(locationData));
+      await AccountCache.write(_accountGeneration, {
+        _locationCacheKey: jsonEncode(locationData),
+      });
     } catch (e) {
       debugPrint('❌ Error caching location: $e');
     }
   }
 
-  Future<void> _cacheProducts(List<Map<String, dynamic>> products) async {
+  Future<void> _cacheProducts(
+    List<Map<String, dynamic>> products,
+    Position position,
+    int revision,
+  ) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
+      final owner = await StorageHelper().getUserId();
+      if (owner == null) return;
       final productsData = {
-        'products': products,
+        'owner': owner,
+        'products': [
+          for (final product in products)
+            if (product['seller_user_id'] is String)
+              Map<String, dynamic>.of(product)..remove('seller_phone'),
+        ],
+        'latitude': position.latitude,
+        'longitude': position.longitude,
         'timestamp': DateTime.now().toIso8601String(),
       };
-      await prefs.setString(_productsCacheKey, jsonEncode(productsData));
-      await prefs.setString(_lastSyncKey, DateTime.now().toIso8601String());
+      await AccountCache.write(
+        _accountGeneration,
+        {
+          _productsCacheKey: jsonEncode(productsData),
+          _lastSyncKey: DateTime.now().toIso8601String(),
+        },
+        isCurrent: () =>
+            _safety.isCurrent(_accountGeneration) &&
+            revision == _safety.changes.value &&
+            _currentPosition?.latitude == position.latitude &&
+            _currentPosition?.longitude == position.longitude,
+      );
     } catch (e) {
       debugPrint('❌ Error caching products: $e');
     }
   }
 
-  Future<void> _updateLocationAndProducts() async {
+  Future<void> _refreshLocationAndProducts() async {
+    if (!mounted || _locating) return;
+    setState(() => _locating = _isLoading = true);
     try {
-      await _getCurrentLocation(silent: true);
-      if (_currentPosition != null) {
-        await _loadMarketplaceProducts(silent: true);
+      final locate = widget.locate ?? _getCurrentLocation;
+      final position = await locate();
+      if (!mounted) return;
+      if (position != null) {
+        final previous = _currentPosition;
+        setState(() {
+          if (_showingSavedProducts &&
+              (previous?.latitude != position.latitude ||
+                  previous?.longitude != position.longitude)) {
+            _products = [];
+            _showingSavedProducts = false;
+          }
+          _currentPosition = position;
+        });
+        await _cacheLocation(position);
       }
-    } catch (e) {
-      debugPrint('⚠️ Background update failed: $e');
+    } catch (error) {
+      debugPrint('Marketplace location unavailable: ${error.runtimeType}');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _locating = false;
+          if (_currentPosition == null) _isLoading = false;
+        });
+      }
     }
+    if (!mounted || _currentPosition == null) return;
+    _searchDebounce?.cancel();
+    await _loadMarketplaceProducts();
   }
 
-  Future<void> _getCurrentLocation({bool silent = false}) async {
-    if (!mounted) return;
+  Future<Position?> _getCurrentLocation() async {
+    if (!await Geolocator.isLocationServiceEnabled() || !mounted) return null;
+    var permission = await Geolocator.checkPermission();
+    if (!mounted) return null;
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (!mounted ||
+        permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      return null;
+    }
 
-    setState(() {
-      if (silent) {
-        _isSyncing = true;
-      } else {
-        _isLoading = true;
-      }
-    });
-
+    final fallback =
+        _currentPosition ?? await Geolocator.getLastKnownPosition();
+    if (!mounted) return null;
     try {
-      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!serviceEnabled) {
-        throw Exception('Location services are disabled');
-      }
-
-      LocationPermission permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-        if (permission == LocationPermission.denied) {
-          throw Exception('Location permissions are denied');
-        }
-      }
-
-      if (permission == LocationPermission.deniedForever) {
-        throw Exception('Location permissions are permanently denied');
-      }
-
-      final lastKnown = await Geolocator.getLastKnownPosition();
-
-      if (lastKnown != null && _currentPosition == null && mounted) {
-        setState(() {
-          _currentPosition = lastKnown;
-        });
-        await _cacheLocation(lastKnown);
-
-        if (!silent) {
-          await _loadMarketplaceProducts();
-        }
-      }
-
-      final accuratePosition = await Geolocator.getCurrentPosition(
+      return await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.medium,
         timeLimit: const Duration(seconds: 5),
       );
+    } catch (_) {
+      if (fallback == null) rethrow;
+      return fallback;
+    }
+  }
 
-      final oldPosition = _currentPosition;
+  Future<void> _loadMarketplaceProducts() async {
+    final position = _currentPosition;
+    if (!mounted ||
+        !_safety.isCurrent(_accountGeneration) ||
+        _locating ||
+        position == null ||
+        _activeProductsRequest == _productsRequest) {
+      return;
+    }
 
-      if (mounted) {
-        setState(() {
-          _currentPosition = accuratePosition;
-        });
+    final request = ++_productsRequest;
+    final revision = _safety.changes.value;
+    _activeProductsRequest = request;
+    final search = _searchQuery;
+    final distance = _maxDistance;
+    final type = _selectedProductType;
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+
+    try {
+      final result = await widget.loadProducts(
+        latitude: position.latitude,
+        longitude: position.longitude,
+        search: search.isEmpty ? null : search,
+        maxDistance: distance,
+        productType: type,
+      );
+      if (!mounted ||
+          !_safety.isCurrent(_accountGeneration) ||
+          request != _productsRequest) {
+        return;
       }
-
-      await _cacheLocation(accuratePosition);
-
-      if (oldPosition == null ||
-          (accuratePosition.latitude - oldPosition.latitude).abs() > 0.01 ||
-          (accuratePosition.longitude - oldPosition.longitude).abs() > 0.01) {
-        await _loadMarketplaceProducts(silent: silent);
+      if (result['success'] != true) {
+        if (result['isOffline'] == true &&
+            search.isEmpty &&
+            type == 'all' &&
+            distance == 10) {
+          await _loadCachedProducts(request);
+          if (!mounted || request != _productsRequest) return;
+        }
+        setState(
+          () => _loadError = result['isOffline'] == true
+              ? 'You are offline. Check your connection and try again.'
+              : 'Could not load products. Please try again.',
+        );
+        return;
       }
-    } catch (e) {
-      debugPrint('❌ Error getting location: $e');
-      if (mounted && !silent) {
-        _showSnackBar(AppFailure.from(e).message, isError: true);
+      final products = List<Map<String, dynamic>>.from(
+        result['products'] ?? [],
+      );
+      setState(() {
+        _products = products;
+        _showingSavedProducts = false;
+      });
+      if (search.isEmpty && type == 'all' && distance == 10) {
+        unawaited(_cacheProducts(products, position, revision));
       }
+    } catch (error) {
+      if (!mounted || request != _productsRequest) return;
+      setState(() => _loadError = AppFailure.from(error).message);
     } finally {
-      if (mounted) {
+      if (mounted && request == _productsRequest) {
         setState(() {
+          _activeProductsRequest = null;
           _isLoading = false;
-          _isSyncing = false;
         });
       }
     }
   }
 
-  Future<void> _loadMarketplaceProducts({bool silent = false}) async {
-    if (!mounted || _currentPosition == null) return;
-    final request = ++_productsRequest;
-
-    if (mounted && request == _productsRequest) {
-      setState(() {
-        if (silent) {
-          _isSyncing = true;
-        } else {
-          _isLoading = true;
-        }
-      });
-    }
-
-    try {
-      final result = await MarketplaceService.getMarketplaceProducts(
-        latitude: _currentPosition!.latitude,
-        longitude: _currentPosition!.longitude,
-        search: _searchQuery.trim().isEmpty ? null : _searchQuery.trim(),
-        maxDistance: _maxDistance,
-        productType: _selectedProductType,
+  void _changeFilters(VoidCallback update, {bool debounce = false}) {
+    _searchDebounce?.cancel();
+    ++_productsRequest;
+    setState(() {
+      update();
+      _loadError = null;
+      _isLoading = _locating || _currentPosition != null;
+    });
+    if (debounce) {
+      _searchDebounce = Timer(
+        const Duration(milliseconds: 450),
+        _loadMarketplaceProducts,
       );
-
-      if (!mounted || request != _productsRequest) return;
-      if (result['success'] == true) {
-        final newProducts = List<Map<String, dynamic>>.from(
-          result['products'] ?? [],
-        );
-
-        if (mounted && request == _productsRequest) {
-          setState(() {
-            _products = newProducts;
-          });
-        }
-
-        await _cacheProducts(newProducts);
-      } else {
-        throw result['message'] ?? 'Failed to load products';
-      }
-    } catch (e) {
-      debugPrint('❌ Error loading marketplace: $e');
-      if (mounted && request == _productsRequest && !silent) {
-        _showSnackBar(AppFailure.from(e).message, isError: true);
-      }
-    } finally {
-      if (mounted && request == _productsRequest) {
-        setState(() {
-          _isLoading = false;
-          _isSyncing = false;
-        });
-      }
+    } else {
+      _loadMarketplaceProducts();
     }
   }
 
   void _onSearchChanged(String value) {
-    _searchDebounce?.cancel();
-    _searchDebounce = Timer(const Duration(milliseconds: 450), () {
-      if (!mounted) return;
-      setState(() {
-        _searchQuery = value.trim();
-      });
-      _loadMarketplaceProducts(silent: true);
-    });
+    _changeFilters(() => _searchQuery = value.trim(), debounce: true);
   }
 
   void _showSnackBar(String message, {required bool isError}) {
@@ -316,9 +396,24 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     );
   }
 
-  Future<void> _makePhoneCall(String phoneNumber) async {
+  Future<void> _makePhoneCall(Map<String, dynamic> listing) async {
+    final revision = _safety.changes.value;
     try {
-      final launchUri = Uri(scheme: 'tel', path: phoneNumber);
+      final product = await MarketplaceService.getProductDetails(
+        productId: listing['product_id'].toString(),
+        productType: listing['product_type']?.toString() ?? 'farm',
+      );
+      if (!mounted ||
+          !_safety.isCurrent(_accountGeneration) ||
+          revision != _safety.changes.value) {
+        return;
+      }
+      final phone = product?['seller_phone']?.toString() ?? '';
+      if (phone.isEmpty) {
+        _showSnackBar('Seller contact unavailable', isError: true);
+        return;
+      }
+      final launchUri = Uri(scheme: 'tel', path: phone);
       await launchUrl(launchUri);
     } catch (e) {
       debugPrint('❌ Error launching dialer: $e');
@@ -334,157 +429,144 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      useSafeArea: true,
+      showDragHandle: true,
       builder: (context) {
         return StatefulBuilder(
           builder: (context, setBottomState) {
-            return Container(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 28),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.96),
-                borderRadius: const BorderRadius.vertical(
-                  top: Radius.circular(28),
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Center(
-                    child: Container(
-                      width: 52,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: Colors.grey[300],
-                        borderRadius: BorderRadius.circular(20),
+            return SafeArea(
+              top: false,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SmartReTranslator(
+                      text: 'Filter Marketplace',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        color: AppColors.textPrimary,
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 18),
-                  const SmartReTranslator(
-                    text: 'Filter Marketplace',
-                    style: TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w800,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Container(
-                    padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.70),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const SmartReTranslator(
-                          text: 'Maximum Distance',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
+                    const SizedBox(height: 18),
+                    Container(
+                      padding: const EdgeInsets.all(16),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.70),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const SmartReTranslator(
+                            text: 'Maximum Distance',
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.textPrimary,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        Slider(
-                          value: tempDistance,
-                          min: 5,
-                          max: 100,
-                          divisions: 19,
-                          activeColor: AppColors.primaryGreen,
-                          label: '${tempDistance.round()} km',
-                          onChanged: (value) {
-                            setBottomState(() {
-                              tempDistance = value;
-                            });
-                          },
-                        ),
-                        Center(
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 8,
+                          const SizedBox(height: 10),
+                          Slider(
+                            value: tempDistance,
+                            min: 5,
+                            max: 100,
+                            divisions: 19,
+                            activeColor: AppColors.primaryGreen,
+                            label: '${tempDistance.round()} km',
+                            onChanged: (value) {
+                              setBottomState(() {
+                                tempDistance = value;
+                              });
+                            },
+                          ),
+                          Center(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryGreen.withOpacity(0.10),
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: Text(
+                                '${tempDistance.round()} km',
+                                style: const TextStyle(
+                                  color: AppColors.primaryGreen,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 15,
+                                ),
+                              ),
                             ),
-                            decoration: BoxDecoration(
-                              color: AppColors.primaryGreen.withOpacity(0.10),
-                              borderRadius: BorderRadius.circular(12),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () {
+                              Navigator.pop(context);
+                              _changeFilters(() {
+                                _maxDistance = 10;
+                                _selectedProductType = 'all';
+                                _searchController.clear();
+                                _searchQuery = '';
+                              });
+                            },
+                            style: OutlinedButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(vertical: 15),
+                              side: BorderSide(
+                                color: AppColors.primaryGreen.withOpacity(0.3),
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
                             ),
-                            child: Text(
-                              '${tempDistance.round()} km',
-                              style: const TextStyle(
+                            child: const SmartReTranslator(
+                              text: 'Reset',
+                              style: TextStyle(
                                 color: AppColors.primaryGreen,
                                 fontWeight: FontWeight.w700,
-                                fontSize: 15,
                               ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: ElevatedButton(
+                            onPressed: () {
+                              Navigator.pop(context);
+                              if (_maxDistance != tempDistance) {
+                                _changeFilters(
+                                  () => _maxDistance = tempDistance,
+                                );
+                              }
+                            },
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.primaryGreen,
+                              foregroundColor: Colors.white,
+                              elevation: 0,
+                              padding: const EdgeInsets.symmetric(vertical: 15),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            child: const SmartReTranslator(
+                              text: 'Apply',
+                              style: TextStyle(fontWeight: FontWeight.w700),
                             ),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            setState(() {
-                              _maxDistance = 10;
-                              _selectedProductType = 'all';
-                              _searchController.clear();
-                              _searchQuery = '';
-                            });
-                            _loadMarketplaceProducts();
-                          },
-                          style: OutlinedButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 15),
-                            side: BorderSide(
-                              color: AppColors.primaryGreen.withOpacity(0.3),
-                            ),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                          ),
-                          child: const SmartReTranslator(
-                            text: 'Reset',
-                            style: TextStyle(
-                              color: AppColors.primaryGreen,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: ElevatedButton(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            setState(() {
-                              _maxDistance = tempDistance;
-                            });
-                            _loadMarketplaceProducts();
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.primaryGreen,
-                            foregroundColor: Colors.white,
-                            elevation: 0,
-                            padding: const EdgeInsets.symmetric(vertical: 15),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
-                          ),
-                          child: const SmartReTranslator(
-                            text: 'Apply',
-                            style: TextStyle(fontWeight: FontWeight.w700),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
+                  ],
+                ),
               ),
             );
           },
@@ -493,10 +575,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     );
   }
 
-  int _gridCount(double width) {
-    if (width >= 1200) return 4;
-    if (width >= 900) return 3;
-    return 2;
+  int _gridCount(BuildContext context, double width) {
+    final largeText = MediaQuery.textScalerOf(context).scale(14) > 20;
+    final minimumWidth = largeText ? 255.0 : 168.0;
+    return ((width - 18) / (minimumWidth + 14)).floor().clamp(1, 4);
   }
 
   double _imageRatioForProduct(Map<String, dynamic> product, int index) {
@@ -521,15 +603,36 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
       body: Column(
         children: [
           _buildTopHeader(),
+          if (_products.isNotEmpty &&
+              MediaQuery.viewInsetsOf(context).bottom == 0)
+            if (_loadError case final error?)
+              LoadErrorNotice(
+                message: '$error Showing previous listings.',
+                onRetry: _loadMarketplaceProducts,
+              )
+            else if (_showingSavedProducts || _isLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 4),
+                child: SmartReTranslator(text: 'Showing previous listings.'),
+              ),
           Expanded(
             child: _isLoading && _products.isEmpty
                 ? _buildLoadingGrid()
-                : _currentPosition == null
+                : _products.isEmpty && _loadError != null
+                ? Center(
+                    child: LoadErrorNotice(
+                      message: _loadError!,
+                      onRetry: _loadMarketplaceProducts,
+                    ),
+                  )
+                : _products.isEmpty && _currentPosition == null
                 ? _buildLocationError()
                 : _products.isEmpty
                 ? _buildEmptyState()
                 : RefreshIndicator(
-                    onRefresh: () => _loadMarketplaceProducts(),
+                    onRefresh: _currentPosition == null
+                        ? _refreshLocationAndProducts
+                        : _loadMarketplaceProducts,
                     color: AppColors.primaryGreen,
                     backgroundColor: Colors.white,
                     child: Stack(
@@ -537,10 +640,14 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                         LayoutBuilder(
                           builder: (context, constraints) {
                             final crossAxisCount = _gridCount(
+                              context,
                               constraints.maxWidth,
                             );
 
                             return MasonryGridView.builder(
+                              key: const PageStorageKey<String>(
+                                'marketplace-results',
+                              ),
                               padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
                               physics: const AlwaysScrollableScrollPhysics(),
                               gridDelegate:
@@ -552,7 +659,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                               itemCount: _products.length,
                               itemBuilder: (context, index) {
                                 final product = _products[index];
-                                return _MarketplaceProductCard(
+                                return MarketplaceProductCard(
                                   product: product,
                                   imageAspectRatio: _imageRatioForProduct(
                                     product,
@@ -573,7 +680,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                   onCallTap: () {
                                     final phone = product['seller_phone'];
                                     if (phone != null) {
-                                      _makePhoneCall(phone);
+                                      _makePhoneCall(product);
                                     } else {
                                       _showSnackBar(
                                         'Phone number not available',
@@ -607,6 +714,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   }
 
   Widget _buildTopHeader() {
+    final editingSearch = MediaQuery.viewInsetsOf(context).bottom > 0;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
       color: Colors.transparent,
@@ -641,12 +749,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                       _onSearchChanged(_searchController.text);
                     },
                     onSubmitted: (_) {
-                      _searchDebounce?.cancel();
-                      _searchQuery = _searchController.text.trim();
-                      _loadMarketplaceProducts();
+                      if (_searchDebounce?.isActive == true) {
+                        _searchDebounce?.cancel();
+                        _loadMarketplaceProducts();
+                      }
                     },
                     decoration: InputDecoration(
-                      hintText: 'Search vegetables, fruits, seeds...',
+                      labelText: 'Search products',
                       hintStyle: TextStyle(
                         color: AppColors.textPrimary.withOpacity(0.55),
                         fontSize: 14,
@@ -663,13 +772,10 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                 if (_searchController.text.isNotEmpty)
                   IconButton(
                     onPressed: () {
-                      _searchDebounce?.cancel();
                       _searchController.clear();
-                      setState(() {
-                        _searchQuery = '';
-                      });
-                      _loadMarketplaceProducts();
+                      _changeFilters(() => _searchQuery = '');
                     },
+                    tooltip: "Clear search",
                     icon: const Icon(Icons.close, size: 18),
                   ),
                 Container(
@@ -679,6 +785,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                   ),
                   child: IconButton(
                     onPressed: _showFilterBottomSheet,
+                    tooltip: "Filter products",
                     icon: const Icon(
                       Icons.tune_rounded,
                       color: AppColors.primaryGreen,
@@ -688,20 +795,19 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 42,
-            child: ListView(
+          if (!editingSearch) ...[
+            const SizedBox(height: 8),
+            SingleChildScrollView(
               scrollDirection: Axis.horizontal,
-              children: MarketplaceService.getProductTypeOptions()
-                  .map(
-                    (type) =>
-                        _buildProductTypeChip(type['value']!, type['label']!),
-                  )
-                  .toList(),
+              child: Row(
+                children: [
+                  for (final type in MarketplaceService.getProductTypeOptions())
+                    _buildProductTypeChip(type['value']!, type['label']!),
+                ],
+              ),
             ),
-          ),
-          if (_products.isNotEmpty) ...[
+          ],
+          if (!editingSearch && _products.isNotEmpty) ...[
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -777,54 +883,13 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
     return Padding(
       padding: const EdgeInsets.only(right: 8),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(22),
-        onTap: () {
-          setState(() {
-            _selectedProductType = value;
-          });
-          _loadMarketplaceProducts();
+      child: ChoiceChip(
+        selected: isSelected,
+        label: SmartReTranslator(text: label),
+        onSelected: (selected) {
+          if (selected) _changeFilters(() => _selectedProductType = value);
         },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? AppColors.primaryGreen
-                : Colors.white.withOpacity(0.88),
-            borderRadius: BorderRadius.circular(22),
-            border: Border.all(
-              color: isSelected
-                  ? AppColors.primaryGreen
-                  : Colors.grey.withOpacity(0.18),
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: isSelected
-                    ? AppColors.primaryGreen.withOpacity(0.18)
-                    : Colors.black.withOpacity(0.03),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-          ),
-          child: Row(
-            children: [
-              if (isSelected) ...[
-                const Icon(Icons.check_circle, size: 16, color: Colors.white),
-                const SizedBox(width: 6),
-              ],
-              SmartReTranslator(
-                text: label,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w700,
-                  color: isSelected ? Colors.white : AppColors.textPrimary,
-                ),
-              ),
-            ],
-          ),
-        ),
+        materialTapTargetSize: MaterialTapTargetSize.padded,
       ),
     );
   }
@@ -832,7 +897,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   Widget _buildLoadingGrid() {
     return LayoutBuilder(
       builder: (context, constraints) {
-        final crossAxisCount = _gridCount(constraints.maxWidth);
+        final crossAxisCount = _gridCount(context, constraints.maxWidth);
         final ratios = [0.72, 1.15, 0.9, 1.28, 0.82, 1.05];
 
         return MasonryGridView.builder(
@@ -914,481 +979,26 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     );
   }
 
-  Widget _buildLocationError() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.88),
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.08),
-                    blurRadius: 18,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: const Icon(
-                Icons.location_off_rounded,
-                size: 58,
-                color: AppColors.primaryGreen,
-              ),
-            ),
-            const SizedBox(height: 22),
-            const SmartReTranslator(
-              text: 'Location Required',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 10),
-            const SmartReTranslator(
-              text:
-                  'Please enable location services to browse nearby products.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: AppColors.textPrimary),
-            ),
-            const SizedBox(height: 22),
-            ElevatedButton.icon(
-              onPressed: () => _getCurrentLocation(),
-              icon: const Icon(Icons.refresh, color: Colors.white),
-              label: const SmartReTranslator(
-                text: 'Retry',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primaryGreen,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 28,
-                  vertical: 14,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                elevation: 0,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+  Widget _buildLocationError() => ScreenStateNotice(
+    icon: Icons.location_off_rounded,
+    title: 'Location required',
+    message: 'Enable location services to browse nearby products.',
+    actionLabel: 'Retry',
+    onAction: _locating ? null : _refreshLocationAndProducts,
+  );
 
-  Widget _buildEmptyState() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(28),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(22),
-              decoration: BoxDecoration(
-                color: Colors.white.withOpacity(0.88),
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.08),
-                    blurRadius: 18,
-                    offset: const Offset(0, 8),
-                  ),
-                ],
-              ),
-              child: const Icon(
-                Icons.shopping_bag_outlined,
-                size: 58,
-                color: AppColors.primaryGreen,
-              ),
-            ),
-            const SizedBox(height: 22),
-            const SmartReTranslator(
-              text: 'No products found',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 10),
-            const SmartReTranslator(
-              text: 'Try changing search text, type, or distance filter.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 14, color: AppColors.textPrimary),
-            ),
-            const SizedBox(height: 22),
-            ElevatedButton.icon(
-              onPressed: () {
-                setState(() {
-                  _searchController.clear();
-                  _searchQuery = '';
-                  _selectedProductType = 'all';
-                  _maxDistance = 10;
-                });
-                _loadMarketplaceProducts();
-              },
-              icon: const Icon(Icons.restart_alt, color: Colors.white),
-              label: const SmartReTranslator(
-                text: 'Reset Filters',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primaryGreen,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 14,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                elevation: 0,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _MarketplaceProductCard extends StatelessWidget {
-  final Map<String, dynamic> product;
-  final double imageAspectRatio;
-  final VoidCallback onTap;
-  final VoidCallback onCallTap;
-
-  const _MarketplaceProductCard({
-    required this.product,
-    required this.imageAspectRatio,
-    required this.onTap,
-    required this.onCallTap,
-  });
-
-  String _safeText(dynamic value, {String fallback = ''}) {
-    if (value == null) return fallback;
-    final text = value.toString().trim();
-    return text.isEmpty ? fallback : text;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final imageUrl = product['image_url'];
-    final productType = _safeText(product['product_type'], fallback: 'farm');
-    final distanceKm = (product['distance_km'] as num?)?.toDouble() ?? 0;
-    final isAvailable = product['is_available'] == true;
-    final productName = _safeText(
-      product['product_name'],
-      fallback: 'Unknown Product',
-    );
-    final sellerName = _safeText(
-      product['seller_name'],
-      fallback: 'Unknown Seller',
-    );
-    final variety = _safeText(product['variety']);
-    final unit = _safeText(product['unit'], fallback: 'unit');
-    final price = _safeText(product['price_per_unit'], fallback: '--');
-
-    final hasValidImage =
-        imageUrl != null &&
-        imageUrl.toString().trim().isNotEmpty &&
-        imageUrl.toString().trim() != 'no-image';
-
-    final typeColor = productType == 'farm'
-        ? AppColors.primaryGreen
-        : Colors.blue;
-
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(22),
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.white.withOpacity(0.14),
-            borderRadius: BorderRadius.circular(22),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.06),
-                blurRadius: 16,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AspectRatio(
-                aspectRatio: imageAspectRatio,
-                child: Stack(
-                  children: [
-                    Positioned.fill(
-                      child: ClipRRect(
-                        borderRadius: const BorderRadius.vertical(
-                          top: Radius.circular(22),
-                        ),
-                        child: hasValidImage
-                            ? Image.network(
-                                '${AppConstants.baseUrl.replaceAll('/api', '')}$imageUrl',
-                                fit: BoxFit.cover,
-                                errorBuilder: (context, error, stackTrace) {
-                                  return Container(
-                                    color: const Color(
-                                      0xFFF0F3F4,
-                                    ).withOpacity(0.82),
-                                    child: const Center(
-                                      child: Icon(
-                                        Icons.image_not_supported_outlined,
-                                        color: AppColors.primaryGreen,
-                                        size: 30,
-                                      ),
-                                    ),
-                                  );
-                                },
-                              )
-                            : Container(
-                                color: const Color(
-                                  0xFFF0F3F4,
-                                ).withOpacity(0.82),
-                                child: const Center(
-                                  child: Icon(
-                                    Icons.agriculture_rounded,
-                                    color: AppColors.primaryGreen,
-                                    size: 30,
-                                  ),
-                                ),
-                              ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 10,
-                      left: 10,
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 90),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: typeColor,
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Text(
-                          productType == 'farm' ? 'Farm' : 'Retail',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      top: 10,
-                      right: 10,
-                      child: Material(
-                        color: Colors.white.withOpacity(0.94),
-                        borderRadius: BorderRadius.circular(12),
-                        child: InkWell(
-                          onTap: onCallTap,
-                          borderRadius: BorderRadius.circular(12),
-                          child: const SizedBox(
-                            width: 34,
-                            height: 34,
-                            child: Icon(
-                              Icons.call_rounded,
-                              size: 17,
-                              color: AppColors.primaryGreen,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    Positioned(
-                      bottom: 10,
-                      left: 10,
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 100),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: isAvailable
-                              ? Colors.green.withOpacity(0.95)
-                              : Colors.red.withOpacity(0.95),
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Text(
-                          isAvailable ? 'In Stock' : 'Out of Stock',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      productName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w800,
-                        color: AppColors.textPrimary,
-                        height: 1.2,
-                      ),
-                    ),
-                    if (variety.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        variety,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          color: AppColors.textPrimary.withOpacity(0.70),
-                          fontWeight: FontWeight.w500,
-                          height: 1.2,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: [
-                        const Padding(
-                          padding: EdgeInsets.only(bottom: 3),
-                          child: Text(
-                            '₹',
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              color: AppColors.primaryGreen,
-                              height: 1,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 2),
-                        Flexible(
-                          child: RichText(
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            text: TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: price,
-                                  style: const TextStyle(
-                                    fontSize: 20,
-                                    fontWeight: FontWeight.w800,
-                                    color: AppColors.primaryGreen,
-                                    height: 1,
-                                  ),
-                                ),
-                                TextSpan(
-                                  text: '/$unit',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    color: AppColors.textPrimary.withOpacity(
-                                      0.65,
-                                    ),
-                                    fontWeight: FontWeight.w600,
-                                    height: 1,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 7),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.store_mall_directory_outlined,
-                          size: 12,
-                          color: Colors.grey,
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            sellerName,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10.5,
-                              color: AppColors.textPrimary.withOpacity(0.75),
-                              fontWeight: FontWeight.w600,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 5),
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(
-                          Icons.location_on_outlined,
-                          size: 12,
-                          color: Colors.orange,
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            MarketplaceService.formatDistance(distanceKm),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              color: Colors.orange,
-                              fontWeight: FontWeight.w700,
-                              height: 1.2,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _buildEmptyState() => ScreenStateNotice(
+    icon: Icons.shopping_bag_outlined,
+    title: 'No products found',
+    message: 'Try changing search text, type, or distance filter.',
+    actionLabel: 'Reset filters',
+    onAction: () {
+      _changeFilters(() {
+        _searchController.clear();
+        _searchQuery = '';
+        _selectedProductType = 'all';
+        _maxDistance = 10;
+      });
+    },
+  );
 }

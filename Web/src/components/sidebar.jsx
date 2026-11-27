@@ -1,4 +1,5 @@
 import React from "react";
+import { clearSession } from "../api/login";
 import { NavLink, useNavigate } from "react-router-dom";
 import {
   LogOut,
@@ -11,6 +12,7 @@ import {
   BarChart2,
   Lightbulb,
   Store,
+  ShieldAlert,
 } from "lucide-react";
 
 // --- Constants (Required for self-contained component styling) ---
@@ -28,6 +30,7 @@ const modules = [
   { to: "/subsidies", label: "Subsidies", icon: <DollarSign size={20} /> },
   { to: "/farmcrop", label: "Farm Crop", icon: <Wheat size={20} /> },
   { to: "/reports", label: "Reports", icon: <BarChart2 size={20} /> },
+  { to: "/content-moderation", label: "Content Moderation", icon: <ShieldAlert size={20} /> },
   { to: "/retail-manager", label: "Retail Manager", icon: <Store size={20} /> },
   { to: "/feedback", label: "feedback", icon: <Lightbulb size={20} /> },
   {
@@ -42,7 +45,7 @@ const modules = [
 export default function Sidebar() {
   const navigate = useNavigate();
   const logout = () => {
-    localStorage.removeItem("access_token");
+    clearSession();
     navigate("/");
   };
 

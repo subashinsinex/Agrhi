@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'dart:isolate';
-import 'package:agrhi/services/ml/model_service.dart';
+import 'package:agrhi/services/ml/model_runtime.dart';
 
 /// One interpreter owner, one command at a time, away from Flutter's UI isolate.
 class InferenceWorker {

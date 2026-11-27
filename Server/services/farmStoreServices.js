@@ -1,8 +1,8 @@
+const { listingActivation } = require("./termsServices");
 // Farm management services (shop places + products)
 const pool = require("../db/database");
 const { v4: uuidv4 } = require("uuid");
-const fs = require("fs");
-const path = require("path");
+const { retireImage, removeRetiredFile } = require("./listingImageServices");
 const logger = require("../utils/logger");
 
 // Generate unique UUID for any table
@@ -98,6 +98,7 @@ exports.getFarmerShopPlaces = async (req, res) => {
       FROM farmer_shop_place fsp
       LEFT JOIN user_details ud ON fsp.farmer_id = ud.user_id
       WHERE fsp.farmer_id = $1
+        AND marketplace_inventory_visible(fsp.farmer_id)
     `;
     const result = await pool.query(sql, [farmerId]);
     logger.info("getFarmerShopPlaces - Success", {
@@ -180,6 +181,7 @@ exports.createFarmProduct = async (req, res) => {
     });
   } catch (error) {
     await pool.query("ROLLBACK");
+    if (error.code === 'P4403') return res.status(403).json({ message: error.message });
     logger.error("createFarmProduct - Error:", error);
     res
       .status(500)
@@ -202,6 +204,7 @@ exports.getFarmProductsByFarmer = async (req, res) => {
       LEFT JOIN user_details ud ON fp.farmer_id = ud.user_id
       LEFT JOIN images i ON fp.image_id = i.image_id
       WHERE fp.farmer_id = $1
+        AND marketplace_inventory_visible(fp.farmer_id)
       ORDER BY fp.created_at DESC
     `;
     const result = await pool.query(sql, [farmerId]);
@@ -242,6 +245,7 @@ exports.getFarmProductById = async (req, res) => {
       LEFT JOIN images i ON fp.image_id = i.image_id
       LEFT JOIN farmer_shop_place fsp ON fp.farmer_id = fsp.farmer_id
       WHERE fp.product_id = $1
+        AND marketplace_inventory_visible(fp.farmer_id)
     `;
     const result = await pool.query(sql, [id]);
 
@@ -265,7 +269,7 @@ exports.getAllFarmProducts = async (req, res) => {
   const { is_available, farmer_id } = req.query;
   logger.info("getAllFarmProducts - Request", { is_available, farmer_id });
 
-  const conditions = [];
+  const conditions = ['marketplace_inventory_visible(fp.farmer_id)'];
   const values = [];
   let idx = 1;
 
@@ -356,6 +360,7 @@ exports.updateFarmProduct = async (req, res) => {
       product: result.rows[0],
     });
   } catch (error) {
+    if (error.code === 'P4403') return res.status(403).json({ message: error.message });
     logger.error("updateFarmProduct - Error:", { id, error });
     res
       .status(500)
@@ -372,16 +377,18 @@ exports.toggleFarmProductStatus = async (req, res) => {
   });
 
   try {
+    const activation = await listingActivation(req.user_id);
     const sql = `
       UPDATE farmer_products
       SET is_available = NOT is_available,
           updated_at = CURRENT_TIMESTAMP
-      WHERE product_id = $1 AND farmer_id = $2
+      WHERE product_id = $1 AND farmer_id = $2 AND ($3::boolean OR is_available IS TRUE)
       RETURNING *
     `;
-    const result = await pool.query(sql, [id, req.user_id]);
+    const result = await pool.query(sql, [id, req.user_id, activation.allowed]);
 
     if (result.rowCount === 0) {
+      if (activation.reject) return activation.reject(res);
       logger.warn("toggleFarmProductStatus - Not found or access denied", {
         id,
       });
@@ -403,6 +410,7 @@ exports.toggleFarmProductStatus = async (req, res) => {
       product: result.rows[0],
     });
   } catch (error) {
+    if (error.code === 'P4403') return res.status(403).json({ message: error.message });
     logger.error("toggleFarmProductStatus - Error:", { id, error });
     res
       .status(500)
@@ -414,67 +422,36 @@ exports.toggleFarmProductStatus = async (req, res) => {
   }
 };
 
-// Delete farm product and its image file
+// Retire database references before unlinking an exclusively owned file.
 exports.deleteFarmProduct = async (req, res) => {
-  const { id } = req.params;
-  logger.info("deleteFarmProduct - Request", { id, farmer_id: req.user_id });
-
+  let client;
+  let discard = false;
+  let retired;
   try {
-    await pool.query("BEGIN");
-
-    // Fetch image_id before deletion
-    const productResult = await pool.query(
-      "SELECT image_id FROM farmer_products WHERE product_id = $1 AND farmer_id = $2",
-      [id, req.user_id],
+    client = await pool.basePool.connect();
+    await client.query("BEGIN");
+    const { rows: [product] } = await client.query(
+      "DELETE FROM farmer_products WHERE product_id=$1 AND farmer_id=$2 RETURNING image_id",
+      [req.params.id, req.user_id],
     );
-
-    if (productResult.rowCount === 0) {
-      await pool.query("ROLLBACK");
-      logger.warn("deleteFarmProduct - Not found or access denied", { id });
-      return res
-        .status(404)
-        .json({ message: "Product not found or access denied" });
+    if (!product) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({ message: "Product not found or access denied" });
     }
-
-    const imageId = productResult.rows[0].image_id;
-
-    await pool.query("DELETE FROM farmer_products WHERE product_id = $1", [id]);
-
-    // Delete image file and record if exists
-    if (imageId) {
-      const imageResult = await pool.query(
-        "SELECT image_url FROM images WHERE image_id = $1",
-        [imageId],
-      );
-
-      if (imageResult.rowCount > 0) {
-        const imageUrl = imageResult.rows[0].image_url;
-
-        if (imageUrl && imageUrl !== "no-image") {
-          const imagePath = path.join(__dirname, "..", imageUrl);
-          if (fs.existsSync(imagePath)) {
-            fs.unlinkSync(imagePath);
-            logger.info("deleteFarmProduct - Image file deleted", {
-              imagePath,
-            });
-          }
-        }
-      }
-
-      await pool.query("DELETE FROM images WHERE image_id = $1", [imageId]);
-      logger.info("deleteFarmProduct - Image record deleted", { imageId });
+    retired = await retireImage(client, product.image_id);
+    await client.query("COMMIT");
+  } catch {
+    if (client) {
+      try { await client.query("ROLLBACK"); }
+      catch { discard = true; }
     }
-
-    await pool.query("COMMIT");
-    logger.info("deleteFarmProduct - Success", { id });
-    res.json({ message: "Product deleted successfully" });
-  } catch (error) {
-    await pool.query("ROLLBACK");
-    logger.error("deleteFarmProduct - Error:", { id, error });
-    res
-      .status(500)
-      .json({ message: "Error deleting product", error: error.message });
+    logger.warn("Farm product deletion failed");
+    return res.status(500).json({ message: "Error deleting product" });
+  } finally {
+    client?.release(discard);
   }
+  await removeRetiredFile("farm", retired);
+  return res.json({ message: "Product deleted successfully" });
 };
 
 // Get nearby farm products within 5km
@@ -512,6 +489,7 @@ exports.getNearbyFarmProducts = async (req, res) => {
         LEFT JOIN users_auth ua ON fp.farmer_id = ua.user_id
         LEFT JOIN images i ON fp.image_id = i.image_id
         WHERE fp.is_available = true
+          AND marketplace_seller_visible(fp.farmer_id)
           AND fsp.latitude BETWEEN $1 - 0.05 AND $1 + 0.05
           AND fsp.longitude BETWEEN $2 - 0.05 AND $2 + 0.05
       )

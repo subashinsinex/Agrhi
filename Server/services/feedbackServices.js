@@ -91,7 +91,9 @@ const replyToFeedback = async ({ id, reply }) => {
 // Admin updates feedback status
 const updateFeedbackStatus = async ({ id, status }) => {
   logger.info("Updating feedback status", { id, status });
-  const allowed = ["responsed", "solved", "viewed", "not_viewed"];
+  // The feedback table's existing enum uses the spaced "not viewed" value.
+  // Accept the older underscore spelling too for compatibility with clients.
+  const allowed = ["responsed", "solved", "viewed", "not viewed", "not_viewed"];
 
   if (!allowed.includes(status)) {
     logger.error("updateFeedbackStatus - Invalid status", { id, status });
@@ -101,7 +103,7 @@ const updateFeedbackStatus = async ({ id, status }) => {
   try {
     const result = await db.query(
       `UPDATE feedback SET status = $1 WHERE id = $2 RETURNING *`,
-      [status, id],
+      [status === "not_viewed" ? "not viewed" : status, id],
     );
     logger.info("Feedback status updated", { id, status });
     return result.rows[0];

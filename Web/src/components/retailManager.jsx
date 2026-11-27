@@ -6,6 +6,7 @@ import React, {
   useRef,
 } from "react";
 import { axiosInstance } from "../api/login";
+import { usePublishingTerms } from "./publishingTerms";
 import {
   X,
   Mail,
@@ -62,6 +63,7 @@ const unitOptions = [
 ];
 
 const RetailManager = ({ isSidebarOpen }) => {
+  const { publish, termsDialog } = usePublishingTerms();
   // ---------------- RETAILERS ----------------
   const [retailers, setRetailers] = useState([]);
   const [loadingRetailers, setLoadingRetailers] = useState(true);
@@ -293,7 +295,8 @@ const RetailManager = ({ isSidebarOpen }) => {
         const fd = new FormData();
         fd.append("retailer_id", retailer_id);
         fd.append("image", shopImageFile);
-        const res = await axiosInstance.post(
+        const res = await publish(
+          "POST",
           `${imageUploadBase}/shop-images/upload`,
           fd,
           {
@@ -314,7 +317,7 @@ const RetailManager = ({ isSidebarOpen }) => {
         setShopImageUploading(false);
       }
     },
-    [shopImageFile, access_token],
+    [shopImageFile, access_token, publish],
   );
 
   const uploadProductImage = useCallback(
@@ -326,7 +329,8 @@ const RetailManager = ({ isSidebarOpen }) => {
         const fd = new FormData();
         fd.append("product_id", product_id);
         fd.append("image", productImageFile);
-        const res = await axiosInstance.post(
+        const res = await publish(
+          "POST",
           `${imageUploadBase}/product-images/upload`,
           fd,
           {
@@ -347,7 +351,7 @@ const RetailManager = ({ isSidebarOpen }) => {
         setProductImageUploading(false);
       }
     },
-    [productImageFile, access_token],
+    [productImageFile, access_token, publish],
   );
 
   // ========== EFFECTS ==========
@@ -434,7 +438,8 @@ const RetailManager = ({ isSidebarOpen }) => {
         return;
       }
       if (isEdit) {
-        await axiosInstance.put(
+        await publish(
+          "PUT",
           `${apiBase}/updateretailers/${form.retailer_id}`,
           {
             shop_name: form.shop_name,
@@ -450,18 +455,12 @@ const RetailManager = ({ isSidebarOpen }) => {
           authHeader,
         );
         if (shopImageFile) {
-          const image_id = await uploadShopImage(form.retailer_id);
-          if (image_id) {
-            await axiosInstance.put(
-              `${apiBase}/updateretailers/${form.retailer_id}`,
-              { image_id },
-              authHeader,
-            );
-          }
+          if (!await uploadShopImage(form.retailer_id)) return;
         }
         setStatusMsg("Retailer updated successfully.");
       } else {
-        const res = await axiosInstance.post(
+        const res = await publish(
+          "POST",
           `${apiBase}/createretailers`,
           {
             user_id: form.user_id,
@@ -478,14 +477,9 @@ const RetailManager = ({ isSidebarOpen }) => {
         );
         const createdId = res.data?.retailer_id;
         if (createdId && shopImageFile) {
-          const image_id = await uploadShopImage(createdId);
-          if (image_id) {
-            await axiosInstance.put(
-              `${apiBase}/updateretailers/${createdId}`,
-              { image_id },
-              authHeader,
-            );
-          }
+          setForm((draft) => ({ ...draft, retailer_id: createdId }));
+          setIsEdit(true);
+          if (!await uploadShopImage(createdId)) return;
         }
         setStatusMsg("Retailer created successfully.");
       }
@@ -586,7 +580,8 @@ const RetailManager = ({ isSidebarOpen }) => {
 
     setAdminFormLoading(true);
     try {
-      const res = await axiosInstance.post(
+      const res = await publish(
+        "POST",
         `${apiBase}/createretailersadmin`,
         {
           phone_number: adminForm.phone_number.trim(),
@@ -699,7 +694,8 @@ const RetailManager = ({ isSidebarOpen }) => {
     }
     try {
       if (isProductEdit) {
-        await axiosInstance.put(
+        await publish(
+          "PUT",
           `${apiBase}/updateproducts/${productForm.product_id}`,
           {
             category: productForm.category || null,
@@ -718,18 +714,12 @@ const RetailManager = ({ isSidebarOpen }) => {
           authHeader,
         );
         if (productImageFile) {
-          const image_id = await uploadProductImage(productForm.product_id);
-          if (image_id) {
-            await axiosInstance.put(
-              `${imageUploadBase}/product-images/upload`,
-              { image_id },
-              authHeader,
-            );
-          }
+          if (!await uploadProductImage(productForm.product_id)) return;
         }
         setStatusMsg("Product updated successfully.");
       } else {
-        const res = await axiosInstance.post(
+        const res = await publish(
+          "POST",
           `${apiBase}/createproducts`,
           {
             retailer_id: selectedRetailer.retailer_id,
@@ -749,14 +739,9 @@ const RetailManager = ({ isSidebarOpen }) => {
         );
         const createdProductId = res.data?.product_id;
         if (createdProductId && productImageFile) {
-          const image_id = await uploadProductImage(createdProductId);
-          if (image_id) {
-            await axiosInstance.put(
-              `${imageUploadBase}/product-images/upload`,
-              { image_id },
-              authHeader,
-            );
-          }
+          setProductForm((draft) => ({ ...draft, product_id: createdProductId }));
+          setIsProductEdit(true);
+          if (!await uploadProductImage(createdProductId)) return;
         }
         setStatusMsg("Product added successfully.");
       }
@@ -770,7 +755,8 @@ const RetailManager = ({ isSidebarOpen }) => {
   const handleToggleProductStatus = async (p) => {
     setErrorMsg("");
     try {
-      await axiosInstance.post(
+      await publish(
+        "POST",
         `${apiBase}/products/${p.product_id}/toggle-status`,
         {},
         authHeader,
@@ -1484,6 +1470,7 @@ const RetailManager = ({ isSidebarOpen }) => {
 
   return (
     <>
+      {termsDialog}
       <style dangerouslySetInnerHTML={{ __html: styles }} />
       <div className={`ag-wrapper ${isSidebarOpen ? "sidebar-open" : ""}`}>
         {/* ========== HEADER ========== */}

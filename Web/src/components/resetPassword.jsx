@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect } from "react";
 import { Lock, Eye, EyeOff, Check, AlertTriangle, Loader } from "lucide-react";
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
@@ -17,28 +17,21 @@ const ResetPasswordPage = () => {
   const [status, setStatus] = useState({
     type: "info",
     message: "Initializing...",
-    mobile: "",
   });
   const [isLoading, setIsLoading] = useState(false);
   const [isTokenValid, setIsTokenValid] = useState(false);
-  const [token, setToken] = useState(null);
+  const [token] = useState(() => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const query = new URLSearchParams(window.location.search);
+    return fragment.get("token") || query.get("token");
+  });
 
   // --- Derived State ---
   const passwordsMatch = newPassword === confirmPassword;
   const isPasswordValid = newPassword.length >= 8;
 
-  // --- Helpers ---
-  const getTokenFromUrl = useCallback(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    return urlParams.get("token");
-  }, []);
-
-  // --- 1. Token Verification ---
   useEffect(() => {
-    const urlToken = getTokenFromUrl();
-    setToken(urlToken);
-
-    if (!urlToken) {
+    if (!token) {
       setStatus({
         type: "error",
         message: "Token not found. Please check your email link.",
@@ -47,24 +40,25 @@ const ResetPasswordPage = () => {
       return;
     }
 
+    const url = new URL(window.location.href);
+    url.searchParams.delete("token");
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+
     const verifyToken = async () => {
       setIsLoading(true);
       setStatus({ type: "info", message: "Verifying secure token..." });
 
       try {
         const response = await axiosInstance.post(VERIFY_TOKEN_URL, {
-          token: urlToken,
+          token,
         });
 
         if (response.data.success) {
           setIsTokenValid(true);
-          const mobileEnd = response.data.mobile
-            ? response.data.mobile
-            : "****";
           setStatus({
             type: "success",
-            message: `Token verified. Resetting for mobile ending in ${mobileEnd}.`,
-            mobile: response.data.mobile,
+            message: "Link verified. Choose a new password.",
           });
         } else {
           setIsTokenValid(false);
@@ -73,12 +67,13 @@ const ResetPasswordPage = () => {
             message: response.data.message || "Invalid or expired token.",
           });
         }
-      } catch (e) {
-        console.error("Token verification error:", e);
+      } catch (error) {
         setIsTokenValid(false);
         setStatus({
           type: "error",
-          message: "Network error. Could not verify token.",
+          message: error.response?.status === 400
+            ? "Invalid or expired link."
+            : "Could not verify the link. Please try again.",
         });
       } finally {
         setIsLoading(false);
@@ -86,7 +81,7 @@ const ResetPasswordPage = () => {
     };
 
     verifyToken();
-  }, [getTokenFromUrl]);
+  }, [token]);
 
   // --- 2. CSS Injection (Fixed ESLint Warning) ---
   useEffect(() => {
@@ -345,11 +340,12 @@ const ResetPasswordPage = () => {
           message: response.data.message || "Reset failed.",
         });
       }
-    } catch (e) {
-      console.error("Reset error:", e);
+    } catch (error) {
       setStatus({
         type: "error",
-        message: "Server connection failed.",
+        message: error.response?.status === 400
+          ? error.response.data?.message || "Invalid or expired link."
+          : "Could not reset the password. Please try again.",
       });
     } finally {
       setIsLoading(false);

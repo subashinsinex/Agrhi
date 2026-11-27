@@ -1,3 +1,5 @@
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:agrhi/core/utils/decimal_input.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'dart:io';
@@ -209,9 +211,12 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
   }
 
   Future<void> _saveProduct() async {
+    if (!mounted || _isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     setState(() => _isLoading = true);
+    final session = SessionCoordinator.instance;
+    final generation = session.generation;
 
     try {
       final productData = {
@@ -225,13 +230,22 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
 
       if (_isEditing && _productId != null) {
         debugPrint('🔄 Updating existing farm product: $_productId');
-        await FarmStoreService.updateFarmProduct(_productId!, productData);
+        await withPublishingTerms(
+          context,
+          () => FarmStoreService.updateFarmProduct(_productId!, productData),
+        );
 
+        if (!mounted || generation != session.generation || session.isClosing) {
+          return;
+        }
         if (_selectedImage != null) {
           debugPrint('📤 Uploading new product image...');
-          await FarmStoreService.uploadFarmProductImage(
-            _productId!,
-            _selectedImage!,
+          await withPublishingTerms(
+            context,
+            () => FarmStoreService.uploadFarmProductImage(
+              _productId!,
+              _selectedImage!,
+            ),
           );
         }
 
@@ -247,7 +261,10 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
       } else {
         debugPrint('➕ Creating new farm product...');
 
-        final response = await FarmStoreService.createFarmProduct(productData);
+        final response = await withPublishingTerms(
+          context,
+          () => FarmStoreService.createFarmProduct(productData),
+        );
         final newProductId = response['product_id'];
 
         if (newProductId == null) {
@@ -256,6 +273,9 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
 
         debugPrint('✅ Farm product created with ID: $newProductId');
 
+        if (!mounted || generation != session.generation || session.isClosing) {
+          return;
+        }
         setState(() {
           _productId = newProductId;
           _isEditing = true;
@@ -263,9 +283,12 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
 
         if (_selectedImage != null) {
           debugPrint('📤 Uploading product image for: $newProductId');
-          await FarmStoreService.uploadFarmProductImage(
-            newProductId,
-            _selectedImage!,
+          await withPublishingTerms(
+            context,
+            () => FarmStoreService.uploadFarmProductImage(
+              newProductId,
+              _selectedImage!,
+            ),
           );
           debugPrint('✅ Product image uploaded successfully');
         }
@@ -483,10 +506,10 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
 
                       SizedBox(
                         width: double.infinity,
-                        height: 56,
                         child: ElevatedButton(
                           onPressed: _isLoading ? null : _saveProduct,
                           style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 56),
                             backgroundColor: AppColors.primaryGreen,
                             disabledBackgroundColor: Colors.grey.shade300,
                             shape: RoundedRectangleBorder(
@@ -499,6 +522,7 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
                                   height: 24,
                                   width: 24,
                                   child: CircularProgressIndicator(
+                                    semanticsLabel: 'Saving',
                                     color: Colors.white,
                                     strokeWidth: 2.5,
                                   ),
@@ -514,15 +538,17 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
                                       size: 24,
                                     ),
                                     const SizedBox(width: 12),
-                                    SmartReTranslator(
-                                      text: _isEditing
-                                          ? 'Update Product'
-                                          : 'Create Product',
-                                      style: const TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.white,
-                                        letterSpacing: 0.5,
+                                    Flexible(
+                                      child: SmartReTranslator(
+                                        text: _isEditing
+                                            ? 'Update Product'
+                                            : 'Create Product',
+                                        style: const TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                          letterSpacing: 0.5,
+                                        ),
                                       ),
                                     ),
                                   ],

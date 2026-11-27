@@ -4,8 +4,10 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const jwtChecker = require("../middleware/jwtChecker");
+const { requireTerms } = require("../services/termsServices");
 const productImageService = require("../services/productImageServices");
 const logger = require("../utils/logger");
+const { randomUUID } = require("node:crypto");
 
 // Setup product images upload directory
 const uploadsDir = path.join(__dirname, "..", "uploads", "product_image");
@@ -14,19 +16,21 @@ if (!fs.existsSync(uploadsDir)) {
   logger.server(`Created product images directory: ${uploadsDir}`);
 }
 
-// Multer disk storage config
+// Keep uploads outside all public media mounts until they are validated.
+const stagingDir = path.join(__dirname, "..", "uploads", "listing_staging");
+fs.mkdirSync(stagingDir, { recursive: true });
+
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, uploadsDir),
+  destination: (req, file, cb) => cb(null, stagingDir),
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`);
+    cb(null, randomUUID() + ".jpg");
   },
 });
 
 // Accept only JPEG and PNG files up to 10MB
 const upload = multer({
   storage,
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 2, parts: 3 },
   fileFilter: (req, file, cb) => {
     const allowed = ["image/jpeg", "image/jpg", "image/png"];
     const ok =
@@ -66,7 +70,7 @@ function validateUpload(product_id, file, res) {
 router.use(jwtChecker);
 
 // Upload image for retail product
-router.post("/upload", upload.single("image"), async (req, res) => {
+router.post("/upload", requireTerms, upload.single("image"), async (req, res) => {
   
   try {
     if (!req.user_id) {
@@ -76,11 +80,15 @@ router.post("/upload", upload.single("image"), async (req, res) => {
     }
 
     const { product_id } = req.body;
-    if (!validateUpload(product_id, req.file, res)) return;
+    if (!validateUpload(product_id, req.file, res)) {
+      if (req.file) await fs.promises.unlink(req.file.path).catch(() => {});
+      return;
+    }
 
     const result = await productImageService.saveProductImage(
       req.file,
       product_id,
+      req.user_id,
     );
 
     return res.status(200).json({
@@ -90,19 +98,16 @@ router.post("/upload", upload.single("image"), async (req, res) => {
       product: result.product,
     });
   } catch (error) {
-    logger.error("POST /upload - Error:", error);
-    res
-      .status(500)
-      .json({
-        success: false,
-        error: "Internal server error",
-        message: error.message,
-      });
+    if ([400, 404].includes(error.status)) {
+      return res.status(error.status).json({ success: false, error: error.message });
+    }
+    logger.warn("Listing image replacement failed");
+    return res.status(500).json({ success: false, error: "Image replacement failed" });
   }
 });
 
 // Upload image for farm product
-router.post("/upload-farm", upload.single("image"), async (req, res) => {
+router.post("/upload-farm", requireTerms, upload.single("image"), async (req, res) => {
   
   try {
     if (!req.user_id) {
@@ -112,11 +117,15 @@ router.post("/upload-farm", upload.single("image"), async (req, res) => {
     }
 
     const { product_id } = req.body;
-    if (!validateUpload(product_id, req.file, res)) return;
+    if (!validateUpload(product_id, req.file, res)) {
+      if (req.file) await fs.promises.unlink(req.file.path).catch(() => {});
+      return;
+    }
 
     const result = await productImageService.saveFarmProductImage(
       req.file,
       product_id,
+      req.user_id,
     );
 
     return res.status(200).json({
@@ -126,14 +135,11 @@ router.post("/upload-farm", upload.single("image"), async (req, res) => {
       product: result.product,
     });
   } catch (error) {
-    logger.error("POST /upload-farm - Error:", error);
-    res
-      .status(500)
-      .json({
-        success: false,
-        error: "Internal server error",
-        message: error.message,
-      });
+    if ([400, 404].includes(error.status)) {
+      return res.status(error.status).json({ success: false, error: error.message });
+    }
+    logger.warn("Listing image replacement failed");
+    return res.status(500).json({ success: false, error: "Image replacement failed" });
   }
 });
 

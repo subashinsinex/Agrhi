@@ -4,17 +4,46 @@ const website = process.env.WEBSITE_URL;
 const emailTemplates = require("./emailTemplates");
 const { getLocationFromIP } = require("./ipGeolocation");
 
+function singleRecipient(email) {
+  if (typeof email !== "string" || email.length > 254) throw new Error("Invalid email recipient");
+  const [local, domain, ...extra] = email.split("@");
+  const labels = domain?.split(".");
+  if (extra.length || !local || local.length > 64 || !/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local) ||
+      local.startsWith(".") || local.endsWith(".") || local.includes("..") || !labels || labels.length < 2 ||
+      labels.some(label => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+    throw new Error("Invalid email recipient");
+  }
+  return { address: email };
+}
+
 class EmailService {
   constructor() {
     this.transporter = nodemailer.createTransport({
       host: "smtpout.secureserver.net",
       port: 465,
       secure: true,
+      disableFileAccess: true,
+      disableUrlAccess: true,
       auth: {
         user: process.env.EMAIL_USER,
         pass: process.env.EMAIL_PASSWORD,
       },
     });
+  }
+
+  async sendAccountDeletionEmail(to, code) {
+    try {
+      await this.transporter.sendMail({
+        from: `"AGRHI" <${process.env.EMAIL_USER}>`,
+        to: singleRecipient(to),
+        subject: code ? 'AGRHI account deletion verification' : 'AGRHI account deletion completed',
+        text: code
+          ? `Your AGRHI deletion verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.`
+          : 'AGRHI has processed your account deletion request.',
+      });
+    } catch {
+      throw Object.assign(new Error('Unable to send account deletion email'), { status: 503 });
+    }
   }
 
   // Password reset email
@@ -26,9 +55,9 @@ class EmailService {
     ipAddress,
   }) {
     try {
-      const resetUrl = `https://${website}/reset-password?token=${resetToken}`;
+      const resetUrl = `https://${website}/reset-password#token=${resetToken}`;
 
-      const location = await getLocationFromIP(ipAddress);
+      const location = "Unavailable";
 
       const timestamp = new Date().toLocaleString("en-IN", {
         timeZone: "Asia/Kolkata",
@@ -47,15 +76,15 @@ class EmailService {
 
       await this.transporter.sendMail({
         from: `"Agrhi - No Reply" <${process.env.EMAIL_USER}>`,
-        to,
+        to: singleRecipient(to),
         subject: "Reset Your Password - Agrhi",
         html,
       });
 
-      logger.info(`Password reset email sent to ${to}`); 
+      logger.info("Password reset email sent");
       return true;
     } catch (error) {
-      logger.error("Password reset email error:", error); 
+      logger.error("Password reset email failed");
       return false;
     }
   }
@@ -63,7 +92,7 @@ class EmailService {
   // Password changed confirmation
   async sendPasswordChangedEmail({ to, username, ipAddress, timestamp }) {
     try {
-      const location = await getLocationFromIP(ipAddress);
+      const location = "Unavailable";
 
       const formattedTimestamp =
         timestamp ||
@@ -82,15 +111,15 @@ class EmailService {
 
       await this.transporter.sendMail({
         from: `"Agrhi - No Reply" <${process.env.EMAIL_USER}>`,
-        to,
+        to: singleRecipient(to),
         subject: "Password Changed Successfully - Agrhi",
         html,
       });
 
-      logger.info(`Password changed email sent to ${to}`); 
+      logger.info("Password change email sent");
       return true;
     } catch (error) {
-      logger.error("Password changed email error:", error); 
+      logger.error("Password change email failed");
       return false;
     }
   }
@@ -116,7 +145,7 @@ class EmailService {
 
       await this.transporter.sendMail({
         from: `"Agrhi - No Reply" <${process.env.EMAIL_USER}>`,
-        to,
+        to: singleRecipient(to),
         subject: "Verify Your Email - Agrhi",
         html,
       });
@@ -151,7 +180,7 @@ class EmailService {
 
       await this.transporter.sendMail({
         from: `"Agrhi - No Reply" <${process.env.EMAIL_USER}>`,
-        to,
+        to: singleRecipient(to),
         subject: "Email Verified Successfully - Agrhi",
         html,
       });

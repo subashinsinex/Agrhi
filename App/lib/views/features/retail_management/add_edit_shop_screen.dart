@@ -1,3 +1,5 @@
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:agrhi/core/utils/phone_number_input.dart';
 import 'package:agrhi/core/utils/validators.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
@@ -57,6 +59,7 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
   }
 
   Future<void> _loadShopData() async {
+    if (!mounted) return;
     setState(() => _isLoading = true);
 
     try {
@@ -66,9 +69,8 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
         retailerData = await RetailService.getShopById(widget.retailerId!);
       }
 
+      if (!mounted) return;
       if (retailerData != null) {
-        debugPrint('📥 Loading shop data: $retailerData');
-
         setState(() {
           _isEditing = true;
           _retailerId = retailerData!['retailer_id'];
@@ -106,7 +108,7 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
         );
       }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -179,14 +181,15 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
 
   // ✅ Optimized: Get location first (use last known for speed), then capture image
   Future<void> _captureImageWithLocation() async {
-    final hasPermission = await _handleLocationPermission();
-    if (!hasPermission) return;
-
+    if (!mounted || _isLoading) return;
     setState(() => _isLoading = true);
 
     try {
+      final hasPermission = await _handleLocationPermission();
+      if (!mounted || !hasPermission) return;
       // ✅ Step 1: Get last known position first (instant)
       Position? position = await Geolocator.getLastKnownPosition();
+      if (!mounted) return;
 
       // ✅ Step 2: Open camera immediately with last known position
       final pickedFile = await _picker.pickImage(
@@ -197,13 +200,14 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
         preferredCameraDevice: CameraDevice.rear, // ✅ Specify rear camera
       );
 
-      if (pickedFile != null) {
+      if (pickedFile != null && mounted) {
         // ✅ Step 3: Get accurate current position in background (if last known was null)
         position ??= await Geolocator.getCurrentPosition(
           desiredAccuracy: LocationAccuracy.high,
           timeLimit: const Duration(seconds: 10),
         );
 
+        if (!mounted) return;
         setState(() {
           _selectedImage = File(pickedFile.path);
           _capturedLatitude = position!.latitude;
@@ -236,12 +240,13 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
         );
       }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
   // ✅ Two-step shop creation: 1) Create retailer, 2) Upload image
   Future<void> _saveShop() async {
+    if (!mounted || _isLoading) return;
     if (!_formKey.currentState!.validate()) return;
 
     if (_selectedImage == null && _shopImageUrl == null) {
@@ -267,6 +272,8 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
     }
 
     setState(() => _isLoading = true);
+    final session = SessionCoordinator.instance;
+    final generation = session.generation;
 
     try {
       final profileJson = await _storage.read(key: 'user_profile');
@@ -289,15 +296,27 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
         'longitude': _capturedLongitude,
       };
 
+      if (!mounted || generation != session.generation || session.isClosing) {
+        return;
+      }
       if (_isEditing && _retailerId != null) {
         // ✅ Editing existing shop
         debugPrint('🔄 Updating existing shop: $_retailerId');
-        await RetailService.updateRetailer(_retailerId!, shopData);
+        await withPublishingTerms(
+          context,
+          () => RetailService.updateRetailer(_retailerId!, shopData),
+        );
 
         // ✅ Upload new image only if selected
+        if (!mounted || generation != session.generation || session.isClosing) {
+          return;
+        }
         if (_selectedImage != null) {
           debugPrint('📤 Uploading new shop image...');
-          await RetailService.uploadShopImage(_retailerId!, _selectedImage!);
+          await withPublishingTerms(
+            context,
+            () => RetailService.uploadShopImage(_retailerId!, _selectedImage!),
+          );
         }
       } else {
         // ✅ Creating new shop - TWO SEQUENTIAL API CALLS
@@ -305,7 +324,10 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
 
         // ✅ STEP 1: Create retailer and get retailer_id
         debugPrint('📤 Step 1: Creating retailer details...');
-        final response = await RetailService.createRetailer(shopData);
+        final response = await withPublishingTerms(
+          context,
+          () => RetailService.createRetailer(shopData),
+        );
         final newRetailerId = response['retailer_id'];
 
         if (newRetailerId == null) {
@@ -314,6 +336,9 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
 
         debugPrint('✅ Shop created with ID: $newRetailerId');
 
+        if (!mounted || generation != session.generation || session.isClosing) {
+          return;
+        }
         setState(() {
           _retailerId = newRetailerId;
           _isEditing = true;
@@ -324,7 +349,10 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
           debugPrint(
             '📤 Step 2: Uploading shop image for retailer: $newRetailerId',
           );
-          await RetailService.uploadShopImage(newRetailerId, _selectedImage!);
+          await withPublishingTerms(
+            context,
+            () => RetailService.uploadShopImage(newRetailerId, _selectedImage!),
+          );
           debugPrint('✅ Shop image uploaded successfully');
         } else {
           debugPrint('⚠️ No image to upload');
@@ -360,7 +388,7 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
         );
       }
     } finally {
-      setState(() => _isLoading = false);
+      if (mounted) setState(() => _isLoading = false);
     }
   }
 
@@ -495,10 +523,10 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
 
                       SizedBox(
                         width: double.infinity,
-                        height: 56,
                         child: ElevatedButton(
                           onPressed: _isLoading ? null : _saveShop,
                           style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(0, 56),
                             backgroundColor: AppColors.primaryGreen,
                             disabledBackgroundColor: Colors.grey.shade300,
                             shape: RoundedRectangleBorder(
@@ -511,6 +539,7 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
                                   height: 24,
                                   width: 24,
                                   child: CircularProgressIndicator(
+                                    semanticsLabel: 'Saving',
                                     color: Colors.white,
                                     strokeWidth: 2.5,
                                   ),
@@ -526,15 +555,17 @@ class _ManageShopScreenState extends State<ManageShopScreen> {
                                       size: 24,
                                     ),
                                     const SizedBox(width: 12),
-                                    SmartReTranslator(
-                                      text: _isEditing
-                                          ? 'Update Shop'
-                                          : 'Create Shop',
-                                      style: const TextStyle(
-                                        fontSize: 18,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.white,
-                                        letterSpacing: 0.5,
+                                    Flexible(
+                                      child: SmartReTranslator(
+                                        text: _isEditing
+                                            ? 'Update Shop'
+                                            : 'Create Shop',
+                                        style: const TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w600,
+                                          color: Colors.white,
+                                          letterSpacing: 0.5,
+                                        ),
                                       ),
                                     ),
                                   ],

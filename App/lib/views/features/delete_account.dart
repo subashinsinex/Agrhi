@@ -1,3 +1,6 @@
+import 'package:agrhi/services/api_service.dart';
+import 'package:agrhi/services/pending_work_service.dart';
+import 'package:agrhi/services/session_coordinator.dart';
 // lib/views/features/delete_account.dart
 
 import 'dart:async';
@@ -9,7 +12,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
 import 'package:agrhi/views/auth/email_verify_screen.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
@@ -26,6 +28,7 @@ class DeleteAccountScreen extends StatefulWidget {
 }
 
 class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
+  static const _receiptKey = 'account_deletion_receipt';
   final _storage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
     iOptions: IOSOptions(
@@ -54,7 +57,11 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   String? _fullEmail;
   String? _emailHint;
   String? _deletionVerificationToken;
-  String? _scheduledDeletionAt;
+  String? _receipt;
+  String _deletionState = 'queued';
+  bool _checkingRequest = false;
+  Timer? _requestTimer;
+  final _accountGeneration = SessionCoordinator.instance.generation;
 
   int _attemptsRemaining = 5;
   int _cooldownSeconds = 0;
@@ -73,6 +80,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   void dispose() {
     _cooldownTimer?.cancel();
     _expiryTimer?.cancel();
+    _requestTimer?.cancel();
 
     for (final controller in _otpControllers) {
       controller.dispose();
@@ -97,17 +105,25 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       }
 
       final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-
-      if (!mounted) return;
+      final storedReceipt = await _storage.read(key: _receiptKey);
+      if (!mounted ||
+          _accountGeneration != SessionCoordinator.instance.generation) {
+        return;
+      }
 
       setState(() {
         _fullEmail = profileData['email']?.toString();
         _emailVerified =
             profileData['email_verified'] == true ||
             profileData['emailverified'] == true;
+        if (storedReceipt != null) {
+          _receipt = storedReceipt;
+          _requestSubmitted = true;
+        }
       });
+      if (storedReceipt != null) _startRequestMonitoring();
     } catch (e) {
-      debugPrint('DELETE_ACCOUNT_PROFILE_ERROR: $e');
+      debugPrint('DELETE_ACCOUNT_PROFILE_ERROR (${e.runtimeType})');
 
       if (mounted) {
         _showError('Unable to load your account information.');
@@ -124,6 +140,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   Future<String?> _readToken() async {
     try {
       final token = await _storage.read(key: 'access_token');
+      if (_accountGeneration != SessionCoordinator.instance.generation) {
+        return null;
+      }
 
       if (token == null || token.isEmpty) {
         _showError('Please log in again.');
@@ -132,7 +151,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
 
       return token;
     } catch (e) {
-      debugPrint('DELETE_ACCOUNT_TOKEN_ERROR: $e');
+      debugPrint('DELETE_ACCOUNT_TOKEN_ERROR (${e.runtimeType})');
       _showError('Unable to access your login session.');
       return null;
     }
@@ -161,15 +180,11 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/account-deletion/send-otp'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/account-deletion/send-otp',
+        token,
+      );
 
       final data = _decodeResponse(response);
 
@@ -198,15 +213,12 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _otpFocusNodes.first.requestFocus();
         }
       } else {
-        _showError(
-          data['message']?.toString() ??
-              'Unable to send the verification code.',
-        );
+        _showError('Unable to send the verification code.');
       }
     } on TimeoutException {
       _showError('The request timed out. Please try again.');
     } catch (e) {
-      debugPrint('DELETE_ACCOUNT_SEND_OTP_ERROR: $e');
+      debugPrint('DELETE_ACCOUNT_SEND_OTP_ERROR (${e.runtimeType})');
       _showError('Connection error. Please try again.');
     } finally {
       if (mounted) {
@@ -228,15 +240,11 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/account-deletion/resend-otp'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/account-deletion/resend-otp',
+        token,
+      );
 
       final data = _decodeResponse(response);
 
@@ -265,15 +273,12 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _otpFocusNodes.first.requestFocus();
         }
       } else {
-        _showError(
-          data['message']?.toString() ??
-              'Unable to resend the verification code.',
-        );
+        _showError('Unable to resend the verification code.');
       }
     } on TimeoutException {
       _showError('The request timed out. Please try again.');
     } catch (e) {
-      debugPrint('DELETE_ACCOUNT_RESEND_OTP_ERROR: $e');
+      debugPrint('DELETE_ACCOUNT_RESEND_OTP_ERROR (${e.runtimeType})');
       _showError('Connection error. Please try again.');
     } finally {
       if (mounted) {
@@ -302,16 +307,12 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/account-deletion/verify-otp'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode({'otp': otp}),
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/account-deletion/verify-otp',
+        token,
+        body: {'otp': otp},
+      );
 
       final data = _decodeResponse(response);
 
@@ -345,7 +346,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
         });
 
         _clearOTP();
-        _showError(data['message']?.toString() ?? 'Invalid verification code.');
+        _showError('Invalid verification code.');
 
         if (_attemptsRemaining > 0) {
           _otpFocusNodes.first.requestFocus();
@@ -354,7 +355,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     } on TimeoutException {
       _showError('The request timed out. Please try again.');
     } catch (e) {
-      debugPrint('DELETE_ACCOUNT_VERIFY_OTP_ERROR: $e');
+      debugPrint('DELETE_ACCOUNT_VERIFY_OTP_ERROR (${e.runtimeType})');
       _showError('Connection error. Please try again.');
     } finally {
       if (mounted) {
@@ -368,11 +369,26 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   Future<void> _confirmAndSubmitRequest() async {
     if (!_otpVerified || _isSubmittingRequest) return;
 
+    try {
+      if (await PendingWorkService.hasPendingWork()) {
+        _showError(
+          'Sync your saved changes and retry pending uploads before requesting deletion.',
+        );
+        return;
+      }
+    } catch (_) {
+      _showError(
+        'Could not check saved work. Try again before requesting deletion.',
+      );
+      return;
+    }
+    if (!mounted) return;
     final confirmed = await showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) {
         return AlertDialog(
+          scrollable: true,
           backgroundColor: Colors.white,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(20),
@@ -399,9 +415,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           ),
           content: const SmartReTranslator(
             text:
-                'Your account will enter a 30-day deletion period. '
-                'Normal account access will be unavailable during this period. '
-                'You can cancel the deletion request before the scheduled deletion date.',
+                'Your account and associated data will be permanently deleted. '
+                'You can cancel only while the request is queued. '
+                'Account access ends when processing starts.',
             style: TextStyle(
               fontSize: 13,
               height: 1.55,
@@ -455,28 +471,34 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final body = <String, dynamic>{};
+      if (await PendingWorkService.hasPendingWork()) {
+        _showError('Sync your saved changes before requesting deletion.');
+        return;
+      }
+      if (_accountGeneration != SessionCoordinator.instance.generation) return;
+      final body = <String, dynamic>{'confirmed': true};
 
       if (_deletionVerificationToken != null &&
           _deletionVerificationToken!.isNotEmpty) {
         body['verificationToken'] = _deletionVerificationToken;
       }
 
-      final response = await http
-          .post(
-            Uri.parse('${AppConstants.baseUrl}/account-deletion/request'),
-            headers: {
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $token',
-            },
-            body: jsonEncode(body),
-          )
-          .timeout(const Duration(seconds: 30));
+      final response = await ApiService.instance.sendAccountRequest(
+        'POST',
+        '/account-deletion/request',
+        token,
+        body: body,
+      );
+      if (!mounted ||
+          _accountGeneration != SessionCoordinator.instance.generation) {
+        return;
+      }
 
       final data = _decodeResponse(response);
 
-      if ((response.statusCode == 200 || response.statusCode == 201) &&
-          data['success'] == true) {
+      if (response.statusCode == 202 &&
+          data['success'] == true &&
+          data['receipt'] is String) {
         if (!mounted) return;
 
         _cooldownTimer?.cancel();
@@ -485,28 +507,35 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
 
         setState(() {
           _requestSubmitted = true;
-          _scheduledDeletionAt =
-              data['scheduledDeletionAt']?.toString() ??
-              data['scheduled_deletion_at']?.toString();
+          _receipt = data['receipt'] as String;
+          _deletionState = data['state']?.toString() ?? 'queued';
           _deletionVerificationToken = null;
         });
 
         _clearOTP();
 
-        _showSuccess(
-          data['message']?.toString() ??
-              'Your account deletion request has been submitted.',
-        );
+        _showSuccess('Your account deletion request has been submitted.');
+        await SessionCoordinator.instance
+            .run(() async {
+              if (_accountGeneration ==
+                  SessionCoordinator.instance.generation) {
+                await _storage.write(
+                  key: _receiptKey,
+                  value: data['receipt'] as String,
+                );
+              }
+            })
+            .catchError((Object _) {});
+        if (mounted) _startRequestMonitoring();
       } else {
         _showError(
-          data['message']?.toString() ??
-              'Unable to submit your account deletion request right now. Please try again later.',
+          'Unable to submit your account deletion request right now. Please try again later.',
         );
       }
     } on TimeoutException {
       _showError('The request timed out. Please try again.');
     } catch (e) {
-      debugPrint('DELETE_ACCOUNT_REQUEST_ERROR: $e');
+      debugPrint('DELETE_ACCOUNT_REQUEST_ERROR (${e.runtimeType})');
       _showError(
         'Unable to submit your account deletion request right now. Please try again later.',
       );
@@ -516,6 +545,63 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _isSubmittingRequest = false;
         });
       }
+    }
+  }
+
+  void _startRequestMonitoring() {
+    _requestTimer?.cancel();
+    _requestTimer = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => _updateRequest(quiet: true),
+    );
+    unawaited(_updateRequest(quiet: true));
+  }
+
+  Future<void> _updateRequest({bool cancel = false, bool quiet = false}) async {
+    final receipt = _receipt;
+    if (receipt == null ||
+        _checkingRequest ||
+        _accountGeneration != SessionCoordinator.instance.generation) {
+      return;
+    }
+    setState(() => _checkingRequest = true);
+    try {
+      final result = await ApiService.instance.post(
+        'account-deletion/${cancel ? 'cancel' : 'status'}',
+        body: {'receipt': receipt},
+        requiresAuth: false,
+      );
+      if (!mounted ||
+          _accountGeneration != SessionCoordinator.instance.generation) {
+        return;
+      }
+      final data = result.data;
+      if (!result.isSuccess || data is! Map || data['state'] is! String) {
+        if (!quiet) {
+          _showError(
+            'Could not update this request. Refresh its status and try again.',
+          );
+        }
+        return;
+      }
+      final state = data['state'] as String;
+      setState(() => _deletionState = state);
+      if (state != 'queued') _requestTimer?.cancel();
+      if (state == 'canceled') {
+        await SessionCoordinator.instance
+            .run(() async {
+              if (_accountGeneration ==
+                  SessionCoordinator.instance.generation) {
+                await _storage.delete(key: _receiptKey);
+              }
+            })
+            .catchError((Object _) {});
+      }
+      if (state == 'processing' || state == 'cleanup' || state == 'completed') {
+        SessionCoordinator.instance.signalAccountRemoval(_accountGeneration);
+      }
+    } finally {
+      if (mounted) setState(() => _checkingRequest = false);
     }
   }
 
@@ -640,34 +726,6 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
         '${remaining.toString().padLeft(2, '0')}';
   }
 
-  String _formatDeletionDate() {
-    if (_scheduledDeletionAt == null || _scheduledDeletionAt!.isEmpty) {
-      return '30 days from the request date';
-    }
-
-    final parsed = DateTime.tryParse(_scheduledDeletionAt!);
-    if (parsed == null) return _scheduledDeletionAt!;
-
-    final local = parsed.toLocal();
-
-    const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-
-    return '${local.day} ${months[local.month - 1]} ${local.year}';
-  }
-
   void _showSuccess(String message) {
     if (!mounted) return;
 
@@ -789,7 +847,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       iconColor = AppColors.successColor;
       icon = Icons.schedule_rounded;
       title = 'Deletion Request Submitted';
-      subtitle = 'Your account is now in the 30-day account deletion period.';
+      subtitle = 'Check the status of your account deletion request.';
     } else if (_otpVerified) {
       iconColor = AppColors.successColor;
       icon = Icons.verified_user_rounded;
@@ -963,9 +1021,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _processDivider(),
           _buildProcessStep(
             number: '3',
-            title: '30-day cancellation period',
+            title: 'Cancellation while queued',
             description:
-                'You can cancel the deletion request before the scheduled deletion date.',
+                'You can cancel while your request is queued. That option ends when processing starts.',
           ),
           _processDivider(),
           _buildProcessStep(
@@ -1294,9 +1352,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           const SizedBox(height: 12),
           _buildWarningBox(
             icon: Icons.schedule_rounded,
-            title: '30-day cancellation period',
+            title: 'Cancellation while queued',
             message:
-                'After submitting this request, normal account access will be unavailable. You may cancel the deletion request within 30 days. If it is not cancelled, your account and applicable data will be permanently deleted.',
+                'You can cancel while the request is queued. Once processing starts, your account access ends and deletion cannot be canceled.',
             color: Colors.orange.shade800,
           ),
           const SizedBox(height: 16),
@@ -1353,7 +1411,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           const SizedBox(height: 8),
           const SmartReTranslator(
             text:
-                'Your account deletion request has been received. You can cancel the request before the scheduled deletion date.',
+                'Your account deletion request was accepted. You can cancel while it is queued.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 12,
@@ -1383,7 +1441,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const SmartReTranslator(
-                        text: 'Scheduled deletion',
+                        text: 'Request status',
                         style: TextStyle(
                           fontSize: 11,
                           color: AppColors.textSecondary,
@@ -1391,8 +1449,13 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
                         ),
                       ),
                       const SizedBox(height: 4),
-                      Text(
-                        _formatDeletionDate(),
+                      SmartReTranslator(
+                        text: switch (_deletionState) {
+                          'canceled' => 'Canceled',
+                          'completed' => 'Completed',
+                          'processing' || 'cleanup' => 'Processing',
+                          _ => 'Queued',
+                        },
                         style: const TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w800,
@@ -1406,6 +1469,25 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
             ),
           ),
           const SizedBox(height: 16),
+          if (_deletionState == 'queued')
+            TextButton(
+              onPressed: _checkingRequest
+                  ? null
+                  : () => _updateRequest(cancel: true),
+              child: const SmartReTranslator(text: 'Cancel deletion request'),
+            ),
+          TextButton(
+            onPressed: _checkingRequest ? null : () => _updateRequest(),
+            child: const SmartReTranslator(text: 'Refresh request status'),
+          ),
+          if (_receipt != null)
+            TextButton(
+              onPressed: () async {
+                await Clipboard.setData(ClipboardData(text: _receipt!));
+                if (mounted) _showSuccess('Private request receipt copied.');
+              },
+              child: const SmartReTranslator(text: 'Copy private receipt'),
+            ),
           _PrimaryActionButton(
             icon: Icons.check_rounded,
             text: 'Done',

@@ -135,10 +135,16 @@ class _AiChatScreenState extends State<AiChatScreen>
 
   // ─── API Methods ─────────────────────────────────────────────────────────
 
+  int _sessionsRequest = 0;
+  int _messagesRequest = 0;
+  bool _isCreatingSession = false;
+
   Future<void> _loadSessions() async {
+    if (!mounted) return;
+    final request = ++_sessionsRequest;
     setState(() => _isLoadingSessions = true);
     final sessions = await ChatService.instance.getSessions();
-    if (mounted) {
+    if (mounted && request == _sessionsRequest) {
       setState(() {
         _sessions = sessions;
         _isLoadingSessions = false;
@@ -154,31 +160,44 @@ class _AiChatScreenState extends State<AiChatScreen>
   }
 
   Future<void> _createSession({String title = 'New Chat'}) async {
-    final session = await ChatService.instance.createSession(title: title);
-    if (session == null) {
-      _snack('Failed to create chat', error: true);
-      return;
+    if (!mounted || _isCreatingSession || _isSending) return;
+    _isCreatingSession = true;
+    try {
+      final session = await ChatService.instance.createSession(title: title);
+      if (!mounted) return;
+      if (session == null) {
+        _snack('Failed to create chat', error: true);
+        return;
+      }
+      _messagesRequest++;
+      _sessionsRequest++;
+      setState(() {
+        _isLoadingSessions = false;
+        _sessions.insert(0, session);
+        _activeSession = session;
+        _entries = [];
+        _isLoadingMessages = false;
+      });
+    } finally {
+      _isCreatingSession = false;
     }
-    setState(() {
-      _sessions.insert(0, session);
-      _activeSession = session;
-      _entries = [];
-    });
   }
 
   Future<void> _loadMessages(ChatSession session) async {
+    if (!mounted || _isSending || _isCreatingSession) return;
     if (_activeSession?.sessionId == session.sessionId) {
       Navigator.pop(context);
       return;
     }
     Navigator.pop(context);
+    final request = ++_messagesRequest;
     setState(() {
       _activeSession = session;
       _entries = [];
       _isLoadingMessages = true;
     });
     final msgs = await ChatService.instance.getMessages(session.sessionId);
-    if (mounted) {
+    if (mounted && request == _messagesRequest) {
       setState(() {
         _entries = msgs
             .map((m) => _ChatEntry(message: m, revealed: true))
@@ -192,7 +211,13 @@ class _AiChatScreenState extends State<AiChatScreen>
   // Entry point for sending — checks rate limit first
   Future<void> _sendMessage() async {
     final text = _messageController.text.trim();
-    if (text.isEmpty || _isSending || _isRevealing) return;
+    if (text.isEmpty ||
+        _isSending ||
+        _isRevealing ||
+        _isCreatingSession ||
+        _isLoadingMessages) {
+      return;
+    }
 
     if (_activeSession == null) {
       await _createSession(
@@ -200,6 +225,11 @@ class _AiChatScreenState extends State<AiChatScreen>
       );
     }
 
+    if (!mounted ||
+        _activeSession == null ||
+        _messageController.text.trim() != text) {
+      return;
+    }
     _messageController.clear();
 
     // Always add user bubble immediately for responsive UI
@@ -267,12 +297,16 @@ class _AiChatScreenState extends State<AiChatScreen>
 
   // Performs the actual API call and updates chat
   Future<void> _doSend(String text) async {
+    final sessionId = _activeSession?.sessionId;
+    if (!mounted || sessionId == null) return;
     try {
-      final result = await ChatService.instance.sendMessage(
-        _activeSession!.sessionId,
-        text,
-      );
+      final result = await ChatService.instance.sendMessage(sessionId, text);
 
+      if (!mounted) return;
+      if (_activeSession?.sessionId != sessionId) {
+        setState(() => _isSending = false);
+        return;
+      }
       final aiId = result['assistantMessageId']!;
       final confirmedUserId = result['userMessageId']!.isNotEmpty
           ? result['userMessageId']!
@@ -317,6 +351,7 @@ class _AiChatScreenState extends State<AiChatScreen>
       _scrollToBottom();
       _loadSessions();
     } catch (_) {
+      if (!mounted) return;
       setState(() {
         _entries.removeWhere((e) => e.message.messageId == _pendingTempId);
         _isSending = false;
@@ -335,14 +370,17 @@ class _AiChatScreenState extends State<AiChatScreen>
       confirmLabel: 'Delete',
       destructive: true,
     );
-    if (!ok) return;
+    if (!mounted || !ok || _isSending) return;
     final success = await ChatService.instance.deleteSession(session.sessionId);
+    if (!mounted) return;
     if (success) {
       setState(() {
         _sessions.removeWhere((s) => s.sessionId == session.sessionId);
         if (_activeSession?.sessionId == session.sessionId) {
+          _messagesRequest++;
           _activeSession = null;
           _entries = [];
+          _isLoadingMessages = false;
         }
       });
     } else {
@@ -359,7 +397,7 @@ class _AiChatScreenState extends State<AiChatScreen>
 
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollController.hasClients) {
+      if (mounted && _scrollController.hasClients) {
         _scrollController.animateTo(
           _scrollController.position.maxScrollExtent,
           duration: const Duration(milliseconds: 300),

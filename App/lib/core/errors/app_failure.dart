@@ -23,6 +23,10 @@ class AppFailure implements Exception {
     'Something went wrong',
     'We could not complete that action. Please try again.',
   );
+  static const offline = AppFailure(
+    'You are offline',
+    'Check your internet connection and try again.',
+  );
 
   static AppFailure from(Object error) {
     if (error is AppFailure) return error;

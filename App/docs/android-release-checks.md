@@ -4,11 +4,11 @@ The Android project pins NDK **28.2.13676358 (r28c)** and uses AGP **9.0.1** wit
 
 ## Build and inspect
 
-From `App/`, with release signing configured in `android/key.properties`:
+From `App/`, configure release signing in `android/key.properties` and pass the approved HTTPS API origin and API path. The example URL is a placeholder.
 
 ```sh
 flutter analyze --no-pub
-flutter build appbundle --release
+flutter build appbundle --release --dart-define=API_BASE_URL=https://api.example.invalid/api
 python tool/check_android_native.py build/app/outputs/bundle/release/app-release.aab
 python -m unittest discover -s tool -p test_check_android_native.py
 ```

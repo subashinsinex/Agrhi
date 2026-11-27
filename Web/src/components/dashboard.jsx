@@ -10,6 +10,7 @@ import {
   MessageSquare, // For Advisory
   PersonStanding, // For Account
   Store, // For Retail Manager
+  ShieldAlert,
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 
@@ -70,6 +71,13 @@ const dashboardModules = [
     icon: MessageSquare,
     color: "#84cc16",
     path: "/feedback",
+  },
+  {
+    title: "Content Moderation",
+    description: "Review reported Marketplace and Community content.",
+    icon: ShieldAlert,
+    color: "#dc6b35",
+    path: "/content-moderation",
   },
   {
     title: "Retail Manager",
@@ -191,6 +199,7 @@ const Dashboard = () => {
     .card-icon-84cc16 { background-color: #84cc16; }
     .card-icon-8b5cf6 { background-color: #8b5cf6; }
     .card-icon-cabf23ff { background-color: #cabf23ff; }
+    .card-icon-dc6b35 { background-color: #dc6b35; }
 
 
     .card-title-block h2 {

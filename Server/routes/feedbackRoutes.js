@@ -9,9 +9,9 @@ const logger = require("../utils/logger");
 router.post("/addfeedback", jwtChecker, async (req, res) => {
   
   try {
-    const { user_id, message, isproblem } = req.body;
+    const { message, isproblem } = req.body;
     const feedback = await feedbackServices.addFeedback({
-      user_id,
+      user_id: req.user_id,
       message,
       isproblem,
     });
@@ -38,7 +38,7 @@ router.get("/getfeedback", jwtChecker, adminChecker, async (req, res) => {
 router.get("/getfeedback/:id", jwtChecker, async (req, res) => {
   
   try {
-    const feedback = await feedbackServices.getFeedbackById(req.params.id);
+    const feedback = await feedbackServices.getFeedbackById(req.user_id);
     if (!feedback) {
       return res.status(404).json({ error: "Feedback not found" });
     }

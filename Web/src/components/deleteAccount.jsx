@@ -84,13 +84,35 @@ export default function DeleteAccount() {
 
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
+  const [step, setStep] = useState("start");
+  const [otp, setOtp] = useState("");
+  const [grant, setGrant] = useState("");
+  const [confirmed, setConfirmed] = useState(false);
+  const [receipt, setReceipt] = useState("");
+  const [request, setRequest] = useState(null);
   const [status, setStatus] = useState({
     type: "",
     message: "",
   });
 
+  async function post(url, body) {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      cache: "no-store",
+      redirect: "error",
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data?.success !== true) {
+      throw new Error(data?.message || "Unable to complete this step. Please try again.");
+    }
+    return data;
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
 
     setStatus({
       type: "",
@@ -100,39 +122,26 @@ export default function DeleteAccount() {
     try {
       setLoading(true);
 
-      const response = await fetch("/api/users/delete-account-request", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          email: email.trim(),
-        }),
-      });
-
-      let data = {};
-
-      try {
-        data = await response.json();
-      } catch {
-        data = {};
+      if (step === "start") {
+        const data = await post("/api/users/delete-account-request", { email: email.trim() });
+        setStatus({ type: "success", message: data.message });
+        setStep("verify");
+      } else if (step === "verify") {
+        const data = await post("/api/account-deletion/public/verify", { email: email.trim(), otp });
+        setGrant(data.verificationToken);
+        setOtp("");
+        setStep("confirm");
+      } else if (step === "confirm") {
+        const data = await post("/api/account-deletion/public/confirm", { verificationToken: grant, confirmed });
+        setReceipt(data.receipt);
+        setRequest(data);
+        setGrant("");
+        setEmail("");
+        setStep("status");
+        setStatus({ type: "success", message: "Your verified deletion request was accepted." });
+      } else {
+        setRequest(await post("/api/account-deletion/status", { receipt }));
       }
-
-      if (!response.ok) {
-        throw new Error(
-          data.message ||
-            "Unable to submit your account deletion request right now. Please try again later.",
-        );
-      }
-
-      setStatus({
-        type: "success",
-        message:
-          data.message ||
-          "Your account deletion request has been submitted successfully.",
-      });
-
-      setEmail("");
     } catch (error) {
       setStatus({
         type: "error",
@@ -144,6 +153,20 @@ export default function DeleteAccount() {
       setLoading(false);
     }
   };
+
+  async function cancel() {
+    if (loading) return;
+    setLoading(true);
+    try {
+      setRequest(await post("/api/account-deletion/cancel", { receipt }));
+      setStatus({ type: "success", message: "Your request was canceled." });
+    } catch (error) {
+      setStatus({ type: "error", message: error.message });
+      try { setRequest(await post("/api/account-deletion/status", { receipt })); } catch {}
+    } finally {
+      setLoading(false);
+    }
+  }
 
   return (
     <>
@@ -1011,7 +1034,7 @@ export default function DeleteAccount() {
                   <div className="step-number">2</div>
                   <strong>Verify ownership</strong>
                   <span>
-                    We may contact you to confirm that you own the account.
+                    Enter the code sent to the registered inbox, then confirm deletion.
                   </span>
                 </div>
 
@@ -1019,13 +1042,13 @@ export default function DeleteAccount() {
                   <div className="step-number">3</div>
                   <strong>Account deletion</strong>
                   <span>
-                    After verification, your account and applicable data are
-                    deleted.
+                    Processing starts when the request is picked up. You can cancel while it is queued.
                   </span>
                 </div>
               </div>
 
               <form className="form-section" onSubmit={handleSubmit}>
+                {(step === "start" || step === "verify") && <>
                 <label className="form-label" htmlFor="deletion-email">
                   Registered email address
                 </label>
@@ -1043,6 +1066,7 @@ export default function DeleteAccount() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     autoComplete="email"
+                    readOnly={step === "verify"}
                     required
                   />
                 </div>
@@ -1051,6 +1075,33 @@ export default function DeleteAccount() {
                   Your email address will only be used to identify and verify
                   the AGRHI account related to this deletion request.
                 </p>
+                </>}
+                {step === "verify" && <label className="form-label">Verification code
+                  <input className="email-input" value={otp} onChange={(event) => setOtp(event.target.value)}
+                    autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required />
+                </label>}
+                {step === "confirm" && <label className="form-label">
+                  <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} required />
+                  {" "}I confirm permanent deletion of my AGRHI account and associated data. Cancellation ends when processing starts.
+                </label>}
+                {step === "status" && <>
+                  <label className="form-label">Private request receipt
+                    <input className="email-input" type="password" value={receipt} onChange={(event) => {
+                      setReceipt(event.target.value);
+                      setRequest(null);
+                    }} autoComplete="off" required />
+                  </label>
+                  {request && <p role="status">Status {request.state}. {request.needsAttention ? "Cleanup will be retried." : ""}</p>}
+                  {request && <button type="button" onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(receipt);
+                      setStatus({ type: "success", message: "Private receipt copied." });
+                    } catch {
+                      setStatus({ type: "error", message: "Could not copy the receipt on this device." });
+                    }
+                  }}>Copy private receipt</button>}
+                  {request?.canCancel && <button type="button" disabled={loading} onClick={cancel}>Cancel deletion</button>}
+                </>}
 
                 <button
                   type="submit"
@@ -1059,13 +1110,19 @@ export default function DeleteAccount() {
                 >
                   <Icon name="trash" size={19} />
 
-                  {loading
-                    ? "Submitting Request..."
-                    : "Request Account Deletion"}
+                  {loading ? "Please wait…" : {
+                    start: "Send verification code", verify: "Verify account", confirm: "Confirm permanent deletion", status: "Check request status",
+                  }[step]}
                 </button>
+                {step !== "confirm" && <button type="button" disabled={loading} onClick={() => {
+                  setStatus({ type: "", message: "" });
+                  setStep(step === "start" ? "status" : "start");
+                  setOtp("");
+                }}>{step === "start" ? "Check an existing request" : "Start a new request"}</button>}
 
                 {status.message && (
                   <div
+                    role={status.type === "error" ? "alert" : "status"}
                     className={`status-message ${
                       status.type === "success" ? "success" : "error"
                     }`}

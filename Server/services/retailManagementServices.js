@@ -1,3 +1,4 @@
+const { listingActivation } = require("./termsServices");
 // Retailer and product management services
 const { query } = require("../db/database");
 const { v4: uuidv4 } = require("uuid");
@@ -232,6 +233,7 @@ exports.getRetailerById = async (req, res) => {
       LEFT JOIN user_details ud ON r.user_id = ud.user_id
       LEFT JOIN images img ON r.image_id = img.image_id
       WHERE r.user_id = $1
+        AND marketplace_inventory_visible(r.user_id)
     `;
     const result = await query(sql, [id]);
 
@@ -265,6 +267,7 @@ exports.getRetailerByRetailId = async (req, res) => {
       LEFT JOIN user_details ud ON r.user_id = ud.user_id
       LEFT JOIN images img ON r.image_id = img.image_id
       WHERE r.retailer_id = $1
+        AND marketplace_inventory_visible(r.user_id)
     `;
     const result = await query(sql, [id]);
 
@@ -296,6 +299,7 @@ exports.getAllRetailers = async (req, res) => {
       FROM retailers r
       LEFT JOIN user_details ud ON r.user_id = ud.user_id
       LEFT JOIN images img ON r.image_id = img.image_id
+      WHERE marketplace_inventory_visible(r.user_id)
       ORDER BY r.created_at DESC
     `;
     const result = await query(sql);
@@ -322,10 +326,9 @@ exports.updateRetailer = async (req, res) => {
           gst_number     = COALESCE($4, gst_number),
           business_type  = COALESCE($5, business_type),
           license_number = COALESCE($6, license_number),
-          is_verified    = COALESCE($7, is_verified),
-          image_id       = COALESCE($8, image_id),
-          shop_number    = COALESCE($9, shop_number)
-      WHERE retailer_id = $1
+          is_verified    = CASE WHEN current_user='agrhi_admin' THEN COALESCE($7, is_verified) ELSE is_verified END,
+          shop_number    = COALESCE($8, shop_number)
+      WHERE retailer_id = $1 AND (user_id=$9 OR current_user='agrhi_admin')
       RETURNING *
     `;
     const result = await query(sql, [
@@ -336,8 +339,8 @@ exports.updateRetailer = async (req, res) => {
       updates.business_type,
       updates.license_number,
       updates.is_verified,
-      updates.image_id,
       updates.shop_number,
+      req.user_id,
     ]);
 
     if (result.rowCount === 0) {
@@ -384,6 +387,7 @@ exports.getNearbyRetailers = async (req, res) => {
         JOIN user_details ud ON r.user_id = ud.user_id
         WHERE r.latitude  BETWEEN $1 - 0.05 AND $1 + 0.05
           AND r.longitude BETWEEN $2 - 0.05 AND $2 + 0.05
+          AND marketplace_seller_visible(r.user_id)
       )
       SELECT * FROM nearby
       WHERE distance_km <= 5
@@ -440,6 +444,7 @@ exports.getRetailersWithProducts = async (req, res) => {
       LEFT JOIN images img            ON r.image_id   = img.image_id
       LEFT JOIN retailer_products rp  ON r.retailer_id = rp.retailer_id
       LEFT JOIN images img_p          ON rp.image_id  = img_p.image_id
+      WHERE marketplace_inventory_visible(r.user_id)
       ORDER BY r.created_at DESC, rp.created_at DESC
     `;
 
@@ -568,6 +573,7 @@ exports.createProduct = async (req, res) => {
     });
   } catch (error) {
     await query("ROLLBACK");
+    if (error.code === 'P4403') return res.status(403).json({ message: error.message });
     logger.error("createProduct error:", error);
     res.status(500).json({
       success: false,
@@ -588,8 +594,10 @@ exports.getProductsByRetailer = async (req, res) => {
         rp.*,
         img.image_url AS product_image_url
       FROM retailer_products rp
+      JOIN retailers r ON r.retailer_id = rp.retailer_id
       LEFT JOIN images img ON rp.image_id = img.image_id
       WHERE rp.retailer_id = $1
+        AND marketplace_inventory_visible(r.user_id)
       ORDER BY rp.created_at DESC
     `;
     const result = await query(sql, [id]);
@@ -620,9 +628,11 @@ exports.updateProduct = async (req, res) => {
           price        = COALESCE($5, price),
           unit         = COALESCE($6, unit),
           stock_qty    = COALESCE($7, stock_qty),
-          is_active    = COALESCE($8, is_active),
-          image_id     = COALESCE($9, image_id)
-      WHERE product_id = $1
+          is_active    = COALESCE($8, is_active)
+      WHERE product_id = $1 AND EXISTS (
+        SELECT 1 FROM retailers r WHERE r.retailer_id=retailer_products.retailer_id
+          AND (r.user_id=$9 OR current_user='agrhi_admin')
+      )
       RETURNING *
     `;
     const result = await query(sql, [
@@ -634,7 +644,7 @@ exports.updateProduct = async (req, res) => {
       updates.unit,
       updates.stock_qty,
       updates.is_active,
-      updates.image_id,
+      req.user_id,
     ]);
 
     if (result.rowCount === 0) {
@@ -645,6 +655,7 @@ exports.updateProduct = async (req, res) => {
     logger.info("Product updated successfully", { id });
     res.json({ message: "Product updated", product: result.rows[0] });
   } catch (error) {
+    if (error.code === 'P4403') return res.status(403).json({ message: error.message });
     logger.error("updateProduct error:", { id, error });
     res.status(500).json({ message: "Error updating product", error });
   }
@@ -656,15 +667,19 @@ exports.toggleProductStatus = async (req, res) => {
   logger.info("Toggling product status", { id });
 
   try {
+    const activation = await listingActivation(req.user_id);
     const sql = `
       UPDATE retailer_products
       SET is_active = NOT is_active
-      WHERE product_id = $1
+      WHERE product_id = $1 AND ($2::boolean OR is_active IS TRUE)
+        AND EXISTS (SELECT 1 FROM retailers r WHERE r.retailer_id=retailer_products.retailer_id
+          AND (r.user_id=$3 OR current_user='agrhi_admin'))
       RETURNING product_id, product_name, is_active
     `;
-    const result = await query(sql, [id]);
+    const result = await query(sql, [id, activation.allowed, req.user_id]);
 
     if (result.rowCount === 0) {
+      if (activation.reject) return activation.reject(res);
       logger.warn("Product not found for toggle", { id });
       return res.status(404).json({ message: "Product not found" });
     }
@@ -677,6 +692,7 @@ exports.toggleProductStatus = async (req, res) => {
       is_active: product.is_active,
     });
   } catch (error) {
+    if (error.code === 'P4403') return res.status(403).json({ message: error.message });
     logger.error("toggleProductStatus error:", { id, error });
     res.status(500).json({ message: "Error toggling product status", error });
   }
@@ -724,6 +740,7 @@ exports.getStoreLocations = async (req, res) => {
       FROM retailers
       WHERE latitude  IS NOT NULL
         AND longitude IS NOT NULL
+        AND marketplace_seller_visible(user_id)
       ORDER BY created_at DESC
     `;
     const result = await query(sql);

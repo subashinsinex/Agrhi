@@ -1,3 +1,4 @@
+import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:flutter/material.dart';
 import 'package:agrhi/services/api_service.dart';
 
@@ -52,7 +53,7 @@ class MarketplaceService {
 
       if (response.isSuccess) {
         final data = response.data as Map<String, dynamic>;
-        final products = (data['products'] as List?) ?? [];
+        final products = data['products'] as List;
         final total = data['total'] ?? 0;
 
         debugPrint('✅ Found $total marketplace products');
@@ -81,7 +82,11 @@ class MarketplaceService {
       }
     } catch (e) {
       debugPrint('❌ Error fetching marketplace products: $e');
-      return {'success': false, 'message': 'Error: $e', 'products': []};
+      return {
+        'success': false,
+        'message': 'Could not load products.',
+        'products': [],
+      };
     }
   }
 
@@ -90,29 +95,21 @@ class MarketplaceService {
     required String productId,
     required String productType, // 'farm' or 'retail'
   }) async {
-    try {
-      debugPrint('🔍 Fetching product details: $productId ($productType)');
-
-      final response = await _apiService.get(
-        'marketplace/products/$productId?product_type=$productType',
-        requiresAuth: true,
+    final response = await _apiService.get(
+      'marketplace/products/$productId?product_type=$productType',
+      requiresAuth: true,
+    );
+    if (response.isOffline) throw AppFailure.offline;
+    if (response.statusCode == 404) return null;
+    final data = response.data;
+    final product = data is Map ? data['product'] : null;
+    if (!response.isSuccess || product is! Map) {
+      throw const AppFailure(
+        'Product unavailable',
+        'Could not load product details. Please try again.',
       );
-
-      if (response.isSuccess) {
-        final data = response.data as Map<String, dynamic>;
-        debugPrint('✅ Product details fetched');
-        return data['product'];
-      } else if (response.isOffline) {
-        debugPrint('⚠️ Offline - Cannot fetch product details');
-        return null;
-      } else {
-        debugPrint('❌ Failed to fetch product details: ${response.error}');
-        return null;
-      }
-    } catch (e) {
-      debugPrint('❌ Error fetching product details: $e');
-      return null;
     }
+    return Map<String, dynamic>.from(product);
   }
 
   /// Get product type options

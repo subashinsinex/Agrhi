@@ -4,6 +4,7 @@ const path = require("path");
 const fs = require("fs");
 const multer = require("multer");
 const jwtChecker = require("../middleware/jwtChecker");
+const { requireTerms } = require("../services/termsServices");
 const { asyncLocalStorage } = require("../db/database");
 const communityServices = require("../services/communityServices");
 
@@ -39,6 +40,7 @@ const upload = multer({
 // ─── Feed ─────────────────────────────────────────────────────────
 
 router.get("/getPosts", jwtChecker, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const { page, limit, category } = req.query;
     const posts = await communityServices.getPosts(
@@ -59,6 +61,7 @@ router.get("/getPosts", jwtChecker, async (req, res) => {
 router.post(
   "/createPost",
   jwtChecker,
+  requireTerms,
   upload.single("media"),
   async (req, res) => {
     await asyncLocalStorage.run({ userId: req.user_id }, async () => {
@@ -75,6 +78,10 @@ router.post(
         );
         res.status(201).json(post);
       } catch (error) {
+        if (error.status === 403) {
+          if (req.file?.path) await fs.promises.unlink(req.file.path).catch(() => {});
+          return res.status(403).json({ message: error.message });
+        }
         console.error("Route createPost error:", error);
         res.status(500).json({ message: "Error creating post" });
       }
@@ -110,7 +117,9 @@ router.post("/toggleLike/:postId", jwtChecker, async (req, res) => {
     );
     res.json(result);
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
     console.error("Route toggleLike error:", error);
+    if (error.message === "Post not found") return res.status(404).json({ message: error.message });
     res.status(500).json({ message: "Error toggling like" });
   }
 });
@@ -118,6 +127,7 @@ router.post("/toggleLike/:postId", jwtChecker, async (req, res) => {
 // ─── Get Comments ─────────────────────────────────────────────────
 
 router.get("/getComments/:postId", jwtChecker, async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   try {
     const comments = await communityServices.getComments(
       req.user_id,
@@ -125,6 +135,7 @@ router.get("/getComments/:postId", jwtChecker, async (req, res) => {
     );
     res.json(comments);
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
     console.error("Route getComments error:", error);
     res.status(500).json({ message: "Error fetching comments" });
   }
@@ -132,9 +143,9 @@ router.get("/getComments/:postId", jwtChecker, async (req, res) => {
 
 // ─── Add Comment ──────────────────────────────────────────────────
 
-router.post("/addComment/:postId", jwtChecker, async (req, res) => {
+router.post("/addComment/:postId", jwtChecker, requireTerms, async (req, res) => {
   try {
-    const { content } = req.body;
+    const { content, parent_comment_id } = req.body;
     if (!content || content.trim() === "") {
       return res.status(400).json({ message: "Comment cannot be empty" });
     }
@@ -142,10 +153,15 @@ router.post("/addComment/:postId", jwtChecker, async (req, res) => {
       req.user_id,
       req.params.postId,
       content.trim(),
+      parent_comment_id ?? null,
     );
     res.status(201).json(comment);
   } catch (error) {
+    if (error.status) return res.status(error.status).json({ message: error.message });
     console.error("Route addComment error:", error);
+    if (error.message === "Post not found" || error.message === "Parent comment not found") {
+      return res.status(404).json({ message: error.message });
+    }
     res.status(500).json({ message: "Error adding comment" });
   }
 });
@@ -182,6 +198,15 @@ router.get("/stream/:filename", (req, res) => {
     return res.status(400).json({ message: "Invalid filename" });
   }
 
+  communityServices.isMediaVisible(`/uploads/community/videos/compressed/${filename}`)
+    .then((visible) => {
+      if (!visible) return res.sendStatus(404);
+      streamVideo(req, res, filename);
+    })
+    .catch(() => res.sendStatus(404));
+});
+
+function streamVideo(req, res, filename) {
   const videoPath = path.join(
     __dirname,
     "../uploads/community/videos/compressed",
@@ -215,7 +240,7 @@ router.get("/stream/:filename", (req, res) => {
   });
 
   fs.createReadStream(videoPath, { start, end }).pipe(res);
-});
+}
 
 // ─── My Posts ─────────────────────────────────────────────────────
 
@@ -232,7 +257,7 @@ router.get("/getMyPosts", jwtChecker, async (req, res) => {
 
 // ─── Update Post ──────────────────────────────────────────────────
 
-router.put("/updatePost/:postId", jwtChecker, async (req, res) => {
+router.put("/updatePost/:postId", jwtChecker, requireTerms, async (req, res) => {
   try {
     const { content } = req.body;
     if (!content || content.trim() === "") {
@@ -246,6 +271,7 @@ router.put("/updatePost/:postId", jwtChecker, async (req, res) => {
     res.json(post);
   } catch (error) {
     console.error("Route updatePost error:", error);
+    if (error.status) return res.status(error.status).json({ message: error.message });
     if (error.message === "Not authorized or post not found") {
       return res.status(403).json({ message: error.message });
     }

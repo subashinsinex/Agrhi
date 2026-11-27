@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/core/utils/phone_number_input.dart';
 import 'package:agrhi/core/utils/text_input.dart';
@@ -32,12 +34,12 @@ class Validators {
       return 'Please enter your password';
     }
 
-    if (value.length < AppConstants.minPasswordLength) {
-      return 'Password must be at least ${AppConstants.minPasswordLength} characters';
+    if (value.runes.length < 8) {
+      return 'Password must be at least 8 characters';
     }
 
-    if (value.length > AppConstants.maxPasswordLength) {
-      return 'Password must not exceed ${AppConstants.maxPasswordLength} characters';
+    if (utf8.encode(value).length > 72) {
+      return 'Password must not exceed 72 bytes';
     }
 
     // Check for at least one uppercase letter
