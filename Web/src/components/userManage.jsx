@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, {
   useEffect,
   useState,
@@ -5,6 +6,7 @@ import React, {
   useMemo,
   useRef,
 } from "react";
+import { useSearchParams } from "react-router-dom";
 import { axiosInstance } from "../api/login";
 import {
   X,
@@ -77,7 +79,11 @@ const getCategoryDetails = (id) => {
 
 const apiBase = `${SERVER_ADDR}/api/users`;
 
-const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
+const UserManage = () => {
+  const [view, setView] = useRecordView("users");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const selectedId = searchParams.get("userId")?.trim().toLowerCase() || "";
+  const selectedCard = useRef(null);
   // State Management
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -87,7 +93,9 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
   const [userToDelete, setUserToDelete] = useState(null);
   const [searchTerm, setSearchTerm] = useState("");
   const [isFormVisible, setIsFormVisible] = useState(false);
-  const formOverlayRef = useRef(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [formError, setFormError] = useState("");
+  const formDialogRef = useRef(null);
 
   // Dashboard Analytics (Simulated/Calculated)
   const stats = useMemo(
@@ -119,15 +127,14 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
     category_id: "",
   });
   const [isEdit, setIsEdit] = useState(false);
-  const formSectionRef = useRef(null);
   const access_token = localStorage.getItem("access_token");
 
-  // Add this handler for clicking outside modal
-  const handleOverlayClick = useCallback((e) => {
-    if (formOverlayRef.current && !formOverlayRef.current.contains(e.target)) {
-      resetForm(false);
-    }
-  }, []);
+  useEffect(() => {
+    const dialog = formDialogRef.current;
+    if (!isFormVisible || !dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [isFormVisible]);
 
   // --- API OPERATIONS ---
 
@@ -192,6 +199,7 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
     setIsEdit(false);
     setErrorMsg("");
     setStatusMsg("");
+    setFormError("");
     setIsFormVisible(showForm);
   };
 
@@ -200,19 +208,16 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
       setIsFormVisible(false);
     } else {
       resetForm(true);
-      setTimeout(() => {
-        formSectionRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "start",
-        });
-      }, 100);
     }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSaving) return;
+    setIsSaving(true);
     setStatusMsg("");
     setErrorMsg("");
+    setFormError("");
     try {
       if (isEdit) {
         await axiosInstance.put(`${apiBase}/putUser/${form.user_id}`, form, {
@@ -228,10 +233,12 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
       fetchUsers();
       setIsFormVisible(false);
     } catch (err) {
-      setErrorMsg(
+      setFormError(
         err?.response?.data?.message ||
           "Operation failed. Please check inputs.",
       );
+    } finally {
+      setIsSaving(false);
     }
   };
 
@@ -247,55 +254,76 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
       password: "",
       category_id: user.category_id,
     });
+    setFormError("");
     setIsEdit(true);
     setIsFormVisible(true);
-    // Scroll ONLY to form (remove window.scrollTo)
-    setTimeout(() => {
-      formSectionRef.current?.scrollIntoView({
-        behavior: "smooth",
-        block: "start",
-      });
-    }, 100);
   };
 
   const filteredUsers = useMemo(() => {
+    if (selectedId) {
+      return users.filter((user) => user.user_id?.toLowerCase() === selectedId);
+    }
+    const query = searchTerm.trim().toLowerCase();
     return users.filter(
       (u) =>
-        u.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        u.email.toLowerCase().includes(searchTerm.toLowerCase()),
+        [u.name, u.email, u.user_id].some((value) => value?.toLowerCase().includes(query)),
     );
-  }, [users, searchTerm]);
+  }, [users, searchTerm, selectedId]);
+
+  const selectedUser = selectedId ? filteredUsers[0] : null;
+  useEffect(() => {
+    if (!loading && selectedUser) {
+      selectedCard.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [loading, selectedUser]);
+
+  function clearSelectedUser() {
+    setSearchParams((previous) => {
+      const next = new URLSearchParams(previous);
+      next.delete("userId");
+      return next;
+    }, { replace: true });
+  }
 
   // --- STYLING (AGRICULTURE MINIMALISM) ---
 
   const styles = `
-    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Outfit:wght@300;400;600;700&display=swap');
+    .ag-selected-account {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px 16px;
+      padding: 10px 12px;
+      margin: 0 0 10px;
+      background: var(--ops-tint);
+      border-radius: 10px;
+    }
+    .ag-selected-account span { overflow-wrap: anywhere; }
+    .ag-card[aria-current="true"] { outline: 2px solid var(--ops-primary); }
 
-    :root {
-      --ag-forest: rgba(5, 82, 25, 1);
-      --ag-sage: #8BA888;
-      --ag-leaf: #4A7C44;
-      --ag-sand: #F4F1EA;
+
+    .ag-wrapper {
+      --ag-forest: var(--ops-primary);
+      --ag-sage: var(--ops-muted);
+      --ag-leaf: var(--ops-forest);
+      --ag-sand: var(--ops-tint);
       --ag-clay: #D9C5B2;
-      --ag-white: #FFFFFF;
+      --ag-white: var(--ops-surface);
       --ag-slate: #34495E;
       --ag-shadow: rgba(27, 60, 53, 0.08);
-      --radius-organic: 24px;
+      --radius-organic: var(--ops-radius);
       --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
     }
 
     .ag-wrapper {
       min-height: 100vh;
       background: transparent; /* Show Three.js background */
-      font-family: 'Outfit', sans-serif;
+      font-family: var(--ops-font);
       padding: 30px;
       transition: margin-left 0.4s ease;
       color: var(--ag-forest);
       
-    }
-
-    @media (min-width: 1024px) {
-      .ag-wrapper.sidebar-open { margin-left: 260px; }
     }
 
     /* Minimalist Dashboard Header */
@@ -391,40 +419,95 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
     .ag-stat-info h4 { margin: 0; font-size: 0.85rem; color: var(--ag-sage); text-transform: uppercase; }
     .ag-stat-info h2 { margin: 0; font-size: 1.6rem; font-weight: 700; }
 
-    /* Professional Form */
-    .ag-form-container {
-      background: var(--ag-white);
-      border-radius: var(--radius-organic);
-      padding: 40px;
-      margin-bottom: 40px;
-      box-shadow: 0 20px 40px var(--ag-shadow);
-      animation: agriSlideIn 0.5s ease-out;
-      border: 1px solid rgba(139, 168, 136, 0.1);
+    .ag-user-dialog {
+      box-sizing: border-box;
+      width: min(calc(100% - 24px), 510px);
+      max-height: calc(100dvh - 24px);
+      padding: 0;
+      border: 1px solid var(--ops-line);
+      border-radius: var(--ops-radius);
+      background: var(--ops-surface);
+      color: var(--ops-forest);
+      box-shadow: 0 20px 56px #10201832;
+      overflow: auto;
     }
 
-    @keyframes agriSlideIn {
-      from { opacity: 0; transform: translateY(-20px); }
-      to { opacity: 1; transform: translateY(0); }
+    .ag-user-dialog::backdrop { background: #10201888; }
+    .ag-user-dialog-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 12px;
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--ops-line);
+    }
+    .ag-user-dialog-heading h2 { margin: 4px 0; font-size: 1.2rem; }
+    .ag-user-dialog-close {
+      display: grid;
+      place-items: center;
+      flex: none;
+      width: 40px;
+      height: 40px;
+      border: 1px solid var(--ops-line);
+      border-radius: 8px;
+      background: var(--ops-tint);
+      color: var(--ops-primary);
+      cursor: pointer;
     }
 
     .ag-form-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-      gap: 24px;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 12px;
+      border: 0;
+      padding: 14px 16px;
+      margin: 0;
+      min-width: 0;
     }
 
-    .ag-input-group { display: flex; flex-direction: column; gap: 8px; }
-    .ag-input-group label { font-size: 0.9rem; font-weight: 600; color: var(--ag-forest); opacity: 0.8; }
+    .ag-input-group { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+    .ag-input-group label { font-size: 0.82rem; font-weight: 650; }
+    .ag-input-group--wide { grid-column: 1 / -1; }
     .ag-input-group input, .ag-input-group select {
-      padding: 12px 16px;
-      border-radius: 12px;
-      border: 1.5px solid #eee;
-      background: #fafafa;
-      transition: var(--transition);
-      font-family: inherit;
+      box-sizing: border-box;
+      width: 100%;
+      min-width: 0;
+      min-height: 40px;
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--ops-line);
+      background: var(--ops-surface);
+      color: var(--ops-forest);
+      font: inherit;
     }
 
-    .ag-input-group input:focus { border-color: var(--ag-leaf); background: white; box-shadow: 0 0 0 4px rgba(74, 124, 68, 0.1); outline: none; }
+    .ag-user-dialog :is(input, select, button):focus-visible { outline: 2px solid var(--ops-primary); outline-offset: 2px; }
+    .ag-user-dialog .ag-alert { margin: 0 16px 12px; padding: 10px; border-radius: 8px; }
+    .ag-user-dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px 16px;
+      border-top: 1px solid var(--ops-line);
+      background: var(--ops-tint);
+    }
+    .ag-user-dialog-actions button {
+      min-height: 40px;
+      padding: 6px 14px;
+      border: 1px solid var(--ops-line);
+      border-radius: 8px;
+      background: var(--ops-surface);
+      color: var(--ops-primary);
+      font: inherit;
+      font-weight: 650;
+      cursor: pointer;
+    }
+    .ag-user-dialog-actions button[type="submit"] { border-color: var(--ops-primary); background: var(--ops-primary); color: white; }
+    .ag-user-dialog button:disabled { opacity: 0.58; cursor: default; }
+    @media (max-width: 460px) {
+      .ag-form-grid { grid-template-columns: minmax(0, 1fr); }
+    }
 
     /* User Grid */
     .ag-user-grid {
@@ -559,21 +642,24 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
   `;
 
   return (
-    <div className={`ag-wrapper ${isSidebarOpen ? "sidebar-open" : ""}`}>
+    <div className="ag-wrapper">
       <style>{styles}</style>
 
       {/* Header & Controls */}
       <div className="ag-header">
-        <div className="ag-title"></div>
 
         <div className="ag-controls">
           <div className="ag-search-bar">
             <Search size={18} />
             <input
               type="text"
-              placeholder="Filter by name or email..."
+              aria-label="Search users"
+              placeholder="Filter by name, email, or account ID..."
               value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                if (selectedId) clearSelectedUser();
+              }}
             />
           </div>
           <button
@@ -656,137 +742,89 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
         </div>
       )}
 
-      {/* Form Section */}
       {isFormVisible && (
-        <div className="ag-overlay" onClick={handleOverlayClick}>
-          <div className="ag-modal" ref={formOverlayRef}>
-            <h2
-              style={{ marginTop: 0, marginBottom: "30px", fontSize: "1.5rem" }}
-            >
-              {isEdit ? "Update User Profile" : "Add New User"}
-            </h2>
-            <form onSubmit={handleSubmit}>
-              <div className="ag-form-grid">
-                {/* All existing form fields stay exactly the same */}
-                <div className="ag-input-group">
-                  <label>Full Name</label>
-                  <input
-                    name="name"
-                    value={form.name}
-                    onChange={handleChange}
-                    required
-                    placeholder="Enter full name"
-                  />
-                </div>
-                {/* ... include ALL other input groups exactly as-is ... */}
-                <div className="ag-input-group">
-                  <label>Email Address</label>
-                  <input
-                    name="email"
-                    type="email"
-                    value={form.email}
-                    onChange={handleChange}
-                    required
-                    placeholder="email@example.com"
-                  />
-                </div>
-                <div className="ag-input-group">
-                  <label>Phone Number</label>
-                  <input
-                    name="phone_number"
-                    value={form.phone_number}
-                    onChange={handleChange}
-                    required
-                    placeholder="Contact number"
-                  />
-                </div>
-                <div className="ag-input-group">
-                  <label>Birth Date</label>
-                  <input
-                    name="dob"
-                    type="date"
-                    value={form.dob}
-                    onChange={handleChange}
-                    required
-                  />
-                </div>
-                <div className="ag-input-group">
-                  <label>User Category</label>
-                  <select
-                    name="category_id"
-                    value={form.category_id}
-                    onChange={handleChange}
-                    required
-                  >
-                    <option value="">Select Category</option>
-                    {categoryOptions.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="ag-input-group">
-                  <label>Pincode</label>
-                  <input
-                    name="pincode"
-                    value={form.pincode}
-                    onChange={handleChange}
-                    required
-                    placeholder="6-digit code"
-                  />
-                </div>
-                <div
-                  className="ag-input-group"
-                  style={{ gridColumn: "1 / -1" }}
-                >
-                  <label>User Address</label>
-                  <input
-                    name="address"
-                    value={form.address}
-                    onChange={handleChange}
-                    required
-                    placeholder="Full Home or Farm address"
-                  />
-                </div>
-
-                <div className="ag-input-group">
-                  <label>
-                    Secure Password {isEdit && "(Leave blank to skip)"}
-                  </label>
-                  <input
-                    name="password"
-                    type="password"
-                    value={form.password}
-                    onChange={handleChange}
-                    required={!isEdit}
-                  />
-                </div>
+        <dialog
+          className="ag-user-dialog"
+          ref={formDialogRef}
+          aria-labelledby="ag-user-dialog-title"
+          onCancel={(event) => {
+            event.preventDefault();
+            if (!isSaving) resetForm(false);
+          }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget && !isSaving) resetForm(false);
+          }}
+        >
+          <header className="ag-user-dialog-heading">
+            <h2 id="ag-user-dialog-title">{isEdit ? "Edit user" : "Add user"}</h2>
+            <button type="button" className="ag-user-dialog-close" aria-label="Close user form"
+              onClick={() => resetForm(false)} disabled={isSaving}>
+              <X size={18} aria-hidden="true" />
+            </button>
+          </header>
+          <form onSubmit={handleSubmit}>
+            <fieldset className="ag-form-grid" aria-label="User details" disabled={isSaving}>
+              <div className="ag-input-group">
+                <label htmlFor="ag-user-name">Full name</label>
+                <input id="ag-user-name" name="name" value={form.name} onChange={handleChange} autoComplete="name" required />
               </div>
-
-              <div style={{ marginTop: "40px", display: "flex", gap: "15px" }}>
-                <button
-                  className="btn-ag"
-                  type="submit"
-                  style={{ padding: "14px 40px", flex: 1 }}
-                >
-                  {isEdit ? "Update" : "Submit"}
-                </button>
-                <button
-                  className="btn-ag cancel"
-                  type="button"
-                  onClick={() => resetForm(false)}
-                  style={{ padding: "14px 40px", flex: 1 }}
-                >
-                  <X size={20} /> Cancel
-                </button>
+              <div className="ag-input-group">
+                <label htmlFor="ag-user-email">Email address</label>
+                <input id="ag-user-email" name="email" type="email" value={form.email} onChange={handleChange} autoComplete="email" required />
               </div>
-            </form>
-          </div>
-        </div>
+              <div className="ag-input-group">
+                <label htmlFor="ag-user-phone">Phone number</label>
+                <input id="ag-user-phone" name="phone_number" type="tel" value={form.phone_number} onChange={handleChange} autoComplete="tel" required />
+              </div>
+              <div className="ag-input-group">
+                <label htmlFor="ag-user-dob">Birth date</label>
+                <input id="ag-user-dob" name="dob" type="date" value={form.dob} onChange={handleChange} autoComplete="bday" required />
+              </div>
+              <div className="ag-input-group">
+                <label htmlFor="ag-user-category">User category</label>
+                <select id="ag-user-category" name="category_id" value={form.category_id} onChange={handleChange} required>
+                  <option value="">Select category</option>
+                  {categoryOptions.map((category) => (
+                    <option key={category.id} value={category.id}>{category.label}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="ag-input-group">
+                <label htmlFor="ag-user-pincode">Pincode</label>
+                <input id="ag-user-pincode" name="pincode" value={form.pincode} onChange={handleChange} autoComplete="postal-code" required />
+              </div>
+              <div className="ag-input-group ag-input-group--wide">
+                <label htmlFor="ag-user-address">Address</label>
+                <input id="ag-user-address" name="address" value={form.address} onChange={handleChange} autoComplete="street-address" required />
+              </div>
+              <div className="ag-input-group ag-input-group--wide">
+                <label htmlFor="ag-user-password">{isEdit ? "New password (optional)" : "Password"}</label>
+                <input id="ag-user-password" name="password" type="password" value={form.password} onChange={handleChange}
+                  autoComplete="new-password" required={!isEdit} />
+              </div>
+            </fieldset>
+            {formError && <p className="ag-alert error" role="alert">{formError}</p>}
+            <footer className="ag-user-dialog-actions">
+              <button type="button" onClick={() => resetForm(false)} disabled={isSaving}>Cancel</button>
+              <button type="submit" disabled={isSaving}>
+                {isSaving ? "Saving…" : isEdit ? "Save changes" : "Add user"}
+              </button>
+            </footer>
+          </form>
+        </dialog>
       )}
 
+
       {/* User Data Grid */}
+      <RecordViewBar title="Member directory" count={loading ? undefined : filteredUsers.length} view={view} onChange={setView} />
+      {selectedId && (
+        <div className="ag-selected-account">
+          <span role="status">
+            {loading ? "Finding account…" : selectedUser ? <>Selected account <code>{selectedUser.user_id}</code></> : "The selected account is unavailable."}
+          </span>
+          <button type="button" className="btn-action" onClick={clearSelectedUser}>Show all users</button>
+        </div>
+      )}
       {loading ? (
         <div style={{ textAlign: "center", padding: "100px" }}>
           <Wind
@@ -799,10 +837,12 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
           </p>
         </div>
       ) : (
-        <div className="ag-user-grid">
+        <div className="ag-user-grid admin-records" data-view={view}>
           {filteredUsers.length > 0 ? (
             filteredUsers.map((u) => (
-              <div className="ag-card" key={u.user_id}>
+              <div className="ag-card" key={u.user_id}
+                ref={selectedUser === u ? selectedCard : undefined}
+                aria-current={selectedUser === u ? "true" : undefined}>
                 <div className="ag-card-header">
                   <div className="ag-avatar">{u.name.charAt(0)}</div>
                   <div>
@@ -865,7 +905,7 @@ const UserManage = ({ isSidebarOpen, toggleSidebar }) => {
             >
               <CloudSun size={48} color="#ddd" />
               <p style={{ color: "#999", marginTop: "15px" }}>
-                No records found for "{searchTerm}"
+                {selectedId ? "No matching account in the directory." : <>No records found for "{searchTerm}"</>}
               </p>
             </div>
           )}

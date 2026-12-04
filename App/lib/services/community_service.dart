@@ -9,6 +9,18 @@ import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/core/utils/storage_helper.dart';
 import 'package:agrhi/services/auth_service.dart';
 
+typedef CommunityMemberPage = ({
+  String userId,
+  String name,
+  String? photoUrl,
+  String? category,
+  bool isSelf,
+  bool followingAvailable,
+  bool following,
+  bool hasMore,
+  List<Map<String, dynamic>> posts,
+});
+
 class CommunityService {
   static final _storageHelper = StorageHelper();
 
@@ -94,6 +106,50 @@ class CommunityService {
 
   static Options _authOptions(String token) =>
       Options(headers: {'Authorization': 'Bearer $token'});
+
+  static Future<Map<String, String>> mediaHeaders(
+    Iterable<Map<String, dynamic>> posts,
+  ) async {
+    if (!posts.any((post) => post['media_url'] != null)) return const {};
+    final token = await _storageHelper.getAccessToken();
+    return token == null || token.isEmpty
+        ? const {}
+        : {'Authorization': 'Bearer $token'};
+  }
+
+  static Future<CommunityMemberPage> getMember(int postId, int page) =>
+      SessionCoordinator.instance.run(() async {
+        final token = await _getToken();
+        final response = await _dio.get<Map<String, dynamic>>(
+          '/community/posts/$postId/author',
+          queryParameters: {'page': page},
+          options: _authOptions(token),
+        );
+        final data = response.data!;
+        return (
+          userId: data['user_id'] as String,
+          name: data['name'] as String,
+          photoUrl: data['photo_url'] as String?,
+          category: data['category'] as String?,
+          isSelf: data['is_self'] == true,
+          followingAvailable: data['following_available'] != false,
+          following: data['is_following'] == true,
+          hasMore: data['has_more'] == true,
+          posts: List<Map<String, dynamic>>.from(data['posts'] as List),
+        );
+      });
+
+  static Future<bool> setMemberFollow(int postId, bool following) =>
+      SessionCoordinator.instance.run(() async {
+        final token = await _getToken();
+        final response = await _dio.request<Map<String, dynamic>>(
+          '/community/posts/$postId/author/follow',
+          options: _authOptions(
+            token,
+          ).copyWith(method: following ? 'PUT' : 'DELETE'),
+        );
+        return response.data?['is_following'] == true;
+      });
 
   // ─── Posts ─────────────────────────────────────────────────────────────────
 

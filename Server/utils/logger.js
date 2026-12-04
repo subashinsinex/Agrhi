@@ -235,10 +235,13 @@ const logger = {
   http: (data) => {
     const istTime = getISTTime();
     const istDate = getISTDate();
+    const user = data.authenticated ? "authenticated" : "unauthenticated";
+    const ip = data.hasIp ? "redacted" : "unknown";
 
-    const line = `[${istTime}] HTTP: ${data.method} ${data.endpoint} | user=${data.user_id || "unauthenticated"} | ip=${data.ip || "unknown"} | agent=${data.user_agent || "unknown"} | status=${data.status_code} | duration=${data.duration_ms}ms\n`;
-    console.log(line.trim());
-    fs.appendFileSync(getLogPaths().appLog, line);
+    const format = (userLabel, ipLabel) =>
+      `[${istTime}] HTTP: ${data.method} ${data.endpoint} | user=${userLabel} | ip=${ipLabel} | status=${data.status_code} | duration=${data.duration_ms}ms\n`;
+    console.log(format(data.user_id || user, data.ip || ip).trim());
+    fs.appendFileSync(getLogPaths().appLog, format(user, ip));
 
     bufferHttpLog({
       date: istDate,
@@ -247,9 +250,9 @@ const logger = {
       endpoint: data.endpoint,
       status_code: data.status_code,
       duration_ms: data.duration_ms,
-      user_id: data.user_id || "unauthenticated",
-      ip_address: data.ip || "unknown",
-      user_agent: data.user_agent || "unknown",
+      user_id: user,
+      ip_address: ip,
+      user_agent: "unknown",
     });
   },
 

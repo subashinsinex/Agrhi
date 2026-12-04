@@ -72,7 +72,11 @@ class SessionDataService {
 
   Future<void> signOut() => _transition(() async {
     await _requireNoPendingWork();
-    await _invalidateAndClear();
+    // Revoke local access before cleanup that can fail on disk or in a plugin.
+    await _storage.delete(key: 'access_token');
+    SessionCoordinator.instance.invalidateAccount();
+    await _storage.delete(key: 'refresh_token');
+    await _clearData();
   });
 
   Future<void> signIn({

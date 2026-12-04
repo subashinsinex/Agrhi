@@ -40,7 +40,7 @@ router.post('/reports',jwtChecker,async(req,res)=>{
 });
 
 router.get('/admin/reports',jwtChecker,adminChecker,async(req,res)=>{
-  if (req.query.content_type === 'user') return accountResponse(res, () => userSafety.listCases(req.query));
+  if (req.query.content_type === 'user') return accountResponse(res, () => userSafety.listCases(req.query, req.user_id));
   try {const reports=await moderation.listReports({status:req.query.status,priority:req.query.priority,limit:req.query.limit,offset:req.query.offset});res.json({success:true,reports});}
   catch(e){res.status(500).json({success:false,message:'Unable to load reports'});}
 });
@@ -71,6 +71,8 @@ router.put('/my-notices/:id/read', jwtChecker, (req, res) =>
   accountResponse(res, () => userSafety.readNotice(req.user_id, req.params.id), 204));
 router.get('/admin/user-cases/:id/history', jwtChecker, adminChecker, (req, res) =>
   accountResponse(res, () => userSafety.history(req.params.id, req.query)));
+router.get('/admin/user-cases/:id/reports', jwtChecker, adminChecker, (req, res) =>
+  accountResponse(res, () => userSafety.caseReports(req.params.id, req.query)));
 router.post('/admin/user-cases/:id/actions', jwtChecker, adminChecker, (req, res) =>
   accountResponse(res, async () => ({ item: await userSafety.action(req.user_id, req.params.id, req.body || {}) })));
 

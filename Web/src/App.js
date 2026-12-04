@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect } from "react";
-import { Routes, Route, useLocation } from "react-router-dom";
-import { Header } from "./components/header";
-import { DESKTOP_BREAKPOINT } from "./constant";
+import { lazy, Suspense } from "react";
+import { matchPath, Routes, Route, useLocation } from "react-router-dom";
+import { ADMIN_MODULES } from "./data/adminModules";
 import ProtectedRoute from "./components/protectedRoute";
+import { DELETE_ACCOUNT_PATH, PRIVACY_PATH, PROJECT_PAGES } from "./data/publicPages";
 
-const Sidebar = lazy(() => import("./components/sidebar"));
+const AdminWorkspace = lazy(() => import("./components/admin/AdminWorkspace"));
 const LoginForm = lazy(() => import("./components/LoginForm"));
 const Dashboard = lazy(() => import("./components/dashboard"));
 const UserManage = lazy(() => import("./components/userManage"));
@@ -22,155 +22,66 @@ const ResetPassword = lazy(() => import("./components/resetPassword"));
 const DeleteAccount = lazy(() => import("./components/deleteAccount"));
 const Privacy = lazy(() => import("./components/privacy"));
 const Home = lazy(() => import("./components/home"));
+const PublicSite = lazy(() => import("./components/public/PublicSite"));
+const ProjectPage = lazy(() => import("./components/agrhi/IntegratedAgrhiStory"));
 const AgrhiBackground = lazy(() => import("./parts/background"));
 const NotFound = lazy(() => import("./components/public/NotFound"));
 
-const COLLAPSED_WIDTH = "80px";
+const adminComponents = {
+  "/dashboard": Dashboard,
+  "/userManage": UserManage,
+  "/farmcrop": FarmCrop,
+  "/subsidies": Subsidies,
+  "/master": Master,
+  "/diseases": Disease,
+  "/reports": Report,
+  "/content-moderation": ContentModeration,
+  "/feedback": Feedback,
+  "/retail-manager": RetailManager,
+  "/marketplace-management": MarketPlaceManagement,
+  "/account": Account,
+};
 
 function App() {
   const location = useLocation();
-
+  const isPublicSite = location.pathname === "/" ||
+    matchPath(PRIVACY_PATH, location.pathname) || matchPath(DELETE_ACCOUNT_PATH, location.pathname) ||
+    PROJECT_PAGES.some(({ path }) => matchPath(path, location.pathname));
+  const isAdmin = ADMIN_MODULES.some(({ path }) => matchPath(path, location.pathname));
+  const ContentElement = isPublicSite || isAdmin ? "div" : "main";
   const isResetPasswordPage = location.pathname.startsWith("/reset-password");
-  const adminPaths = ["/dashboard", "/userManage", "/farmcrop", "/subsidies", "/master", "/diseases", "/reports", "/content-moderation", "/feedback", "/retail-manager", "/marketplace-management", "/account"];
-  const useStandardLayout = adminPaths.includes(location.pathname);
-  const showBackground = useStandardLayout || location.pathname === "/login" || isResetPasswordPage;
-
-  useEffect(() => {
-    if (!useStandardLayout) return;
-    const onStorage = (event) => {
-      if (event.storageArea !== localStorage) return;
-      if (event.key === "refresh_token" || event.key === null) {
-        window.location.reload();
-      }
-    };
-    window.addEventListener("storage", onStorage);
-    return () => window.removeEventListener("storage", onStorage);
-  }, [useStandardLayout]);
 
   return (
     <>
-      {showBackground && <Suspense fallback={null}><AgrhiBackground /></Suspense>}
+      {isResetPasswordPage && <Suspense fallback={null}><AgrhiBackground /></Suspense>}
 
       <div className="admin-layout">
-        {useStandardLayout && <Suspense fallback={null}><Sidebar /></Suspense>}
 
-        <main
-          className={
-            useStandardLayout
-              ? "admin-content admin-content--with-sidebar"
-              : "admin-content admin-content--full"
-          }
-        >
-          {useStandardLayout && <Header />}
+        <ContentElement className="admin-content">
 
           <Suspense fallback={<div className="route-loading" role="status"><span />Loading AGRHI…</div>}>
           <Routes>
-            <Route path="/" element={<Home />} />
+            <Route element={<PublicSite />}>
+              <Route index element={<Home />} />
+              {PROJECT_PAGES.map((page) => (
+                <Route key={page.path} path={page.path} element={<ProjectPage key={page.key} page={page} />} />
+              ))}
+              <Route path={PRIVACY_PATH} element={<Privacy />} />
+              <Route path={DELETE_ACCOUNT_PATH} element={<DeleteAccount />} />
+            </Route>
             <Route path="/login" element={<LoginForm />} />
             <Route path="/reset-password" element={<ResetPassword />} />
 
-            <Route
-              path="/dashboard"
-              element={
-                <ProtectedRoute>
-                  <Dashboard />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/userManage"
-              element={
-                <ProtectedRoute>
-                  <UserManage />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/farmcrop"
-              element={
-                <ProtectedRoute>
-                  <FarmCrop />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/subsidies"
-              element={
-                <ProtectedRoute>
-                  <Subsidies />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/master"
-              element={
-                <ProtectedRoute>
-                  <Master />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/diseases"
-              element={
-                <ProtectedRoute>
-                  <Disease />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/reports"
-              element={
-                <ProtectedRoute>
-                  <Report />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/content-moderation"
-              element={
-                <ProtectedRoute>
-                  <ContentModeration />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/feedback"
-              element={
-                <ProtectedRoute>
-                  <Feedback />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/retail-manager"
-              element={
-                <ProtectedRoute>
-                  <RetailManager />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/marketplace-management"
-              element={
-                <ProtectedRoute>
-                  <MarketPlaceManagement />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/account"
-              element={
-                <ProtectedRoute>
-                  <Account />
-                </ProtectedRoute>
-              }
-            />
-            <Route path="/delete-account" element={<DeleteAccount />} />
-            <Route path="/privacy" element={<Privacy />} />
+            <Route element={<ProtectedRoute><AdminWorkspace /></ProtectedRoute>}>
+              {ADMIN_MODULES.map(({ path }) => {
+                const Page = adminComponents[path];
+                return <Route key={path} path={path} element={<Page />} />;
+              })}
+            </Route>
             <Route path="*" element={<NotFound />} />
           </Routes>
           </Suspense>
-        </main>
+        </ContentElement>
       </div>
 
       <style>{`
@@ -220,29 +131,6 @@ function App() {
           background: transparent;
         }
 
-        .admin-content--with-sidebar {
-          width: calc(100% - ${COLLAPSED_WIDTH});
-          padding: 88px 10px 20px;
-          margin-left: ${COLLAPSED_WIDTH};
-        }
-
-        .admin-content--full {
-          width: 100%;
-          margin-left: 0;
-          padding: 0;
-        }
-
-        @media (max-width: ${DESKTOP_BREAKPOINT - 1}px) {
-          .admin-content--with-sidebar {
-            width: 100%;
-            margin-left: 0;
-            padding: 88px 20px 20px;
-          }
-
-          .admin-content--full {
-            padding: 0;
-          }
-        }
       `}</style>
     </>
   );

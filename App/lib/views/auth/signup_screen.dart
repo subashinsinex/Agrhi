@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agrhi/app/navigation/navigation_service.dart';
 import 'package:agrhi/core/utils/text_input.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
@@ -5,7 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
-import 'package:agrhi/views/shared/language_switcher.dart';
+import 'package:agrhi/views/auth/auth_page.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/features/about_screen.dart';
 import 'package:agrhi/core/utils/colors.dart';
@@ -41,44 +43,23 @@ class _SignupScreenState extends State<SignupScreen> {
   final TextEditingController _pincodeController = TextEditingController();
 
   bool _isLoading = false;
-  bool _obscurePassword = true;
-  bool _obscureConfirmPassword = true;
-  bool _agreedToTerms = false;
+  String? _errorMessage;
+  String _progressMessage = 'Checking registration terms...';
   DateTime? _selectedDate;
   String? _selectedCategoryId;
 
-  static const Color primaryTextColor = Color(0xFF14332A);
-  static const Color secondaryTextColor = Color(0xB214332A);
-  static const Color hintTextColor = Color(0x8014332A);
-
-  final List<Map<String, dynamic>> _categories = [
-    {
-      'id': '582d0c0c-8bf2-4753-8c6c-1a398930b0e7',
-      'name': 'Farmer',
-      'key': 'farmer',
-    },
-    {
-      'id': 'c944ecb8-524d-483f-9610-ed9e2e985e49',
-      'name': 'Expert',
-      'key': 'expert',
-    },
-    {
-      'id': 'c7f2d8e1-9a54-4a6c-8e37-5d2b1f8c4e12',
-      'name': 'Retailer',
-      'key': 'retailer',
-    },
-    {
-      'id': 'a3e9a9b4-4c2d-4b1f-9b3b-23f5c4a7d901',
-      'name': 'Consumer',
-      'key': 'consumer',
-    },
+  static const _categories = [
+    (id: '582d0c0c-8bf2-4753-8c6c-1a398930b0e7', name: 'Farmer'),
+    (id: 'c944ecb8-524d-483f-9610-ed9e2e985e49', name: 'Expert'),
+    (id: 'c7f2d8e1-9a54-4a6c-8e37-5d2b1f8c4e12', name: 'Retailer'),
+    (id: 'a3e9a9b4-4c2d-4b1f-9b3b-23f5c4a7d901', name: 'Consumer'),
   ];
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _preloadTranslations();
+      if (mounted) unawaited(_preloadTranslations());
     });
   }
 
@@ -94,12 +75,17 @@ class _SignupScreenState extends State<SignupScreen> {
       'Phone Number',
       'Email Address',
       'Password',
-      'Verify Password',
+      'Confirm Password',
       'Date of Birth',
       'Address',
       'Postal Code',
-      'Category',
-      'Select Category',
+      'Account type',
+      'Personal details',
+      'Location',
+      'Account security',
+      'Use at least 8 characters, including an uppercase letter, a lowercase letter and a number.',
+      'Checking registration terms...',
+      'Creating your account...',
       'Account created successfully!',
       'Already have an account?',
       'Sign In',
@@ -108,7 +94,6 @@ class _SignupScreenState extends State<SignupScreen> {
       'Expert',
       'Retailer',
       'Consumer',
-      'Please fill all required fields correctly',
       'Please select a category',
       'Please enter your email',
       'Enter a valid email address',
@@ -121,12 +106,10 @@ class _SignupScreenState extends State<SignupScreen> {
       'Server error. Please try again later',
       'No internet connection',
       'Request timeout. Please try again',
-      'Please accept the Terms & Conditions and Privacy Policy',
-      'Welcome. Create your AGRHI account.',
-      'I have read and agree to the ',
+      'Please accept the Terms & Conditions',
+      'I agree to the AGRHI Terms & Conditions',
       'Terms & Conditions',
       'Privacy Policy',
-      ' of AGRHI.',
     ], highPriority: true);
   }
 
@@ -155,7 +138,7 @@ class _SignupScreenState extends State<SignupScreen> {
             colorScheme: const ColorScheme.light(
               primary: AppColors.primaryGreen,
               onPrimary: Colors.white,
-              onSurface: primaryTextColor,
+              onSurface: AppColors.textPrimary,
             ),
           ),
           child: child!,
@@ -163,32 +146,25 @@ class _SignupScreenState extends State<SignupScreen> {
       },
     );
 
-    if (picked != null && picked != _selectedDate) {
-      setState(() {
-        _selectedDate = picked;
-        _dobController.text = DateFormat('yyyy-MM-dd').format(picked);
-      });
-    }
+    if (!mounted || picked == null || picked == _selectedDate) return;
+    _selectedDate = picked;
+    _dobController.text = MaterialLocalizations.of(
+      context,
+    ).formatMediumDate(picked);
   }
 
   Future<void> _handleSignup() async {
     if (!mounted || _isLoading) return;
-    if (!(_formKey.currentState?.validate() ?? false)) {
-      _showErrorSnackBar('Please fill all required fields correctly');
-      return;
-    }
+    if (!validateAuthForm(_formKey)) return;
+    final dob = _selectedDate;
+    final category = _selectedCategoryId;
+    if (dob == null || category == null) return;
 
-    if (!_agreedToTerms) {
-      _showErrorSnackBar('Please accept the Terms & Conditions');
-      return;
-    }
-
-    if (_selectedCategoryId == null) {
-      _showErrorSnackBar('Please select a category');
-      return;
-    }
-
-    setState(() => _isLoading = true);
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+      _progressMessage = 'Checking registration terms...';
+    });
 
     try {
       final current = await ApiService.instance.get(
@@ -211,17 +187,18 @@ class _SignupScreenState extends State<SignupScreen> {
         if (!accepted) return;
       }
 
+      setState(() => _progressMessage = 'Creating your account...');
       final response = await ApiService.instance.post(
         '/profile/createUser',
         body: {
           'name': normalizeTextInput(_nameController.text),
-          'dob': _dobController.text.trim(),
+          'dob': DateFormat('yyyy-MM-dd', 'en').format(dob),
           'address': normalizeTextInput(_addressController.text),
           'pincode': normalizePhoneNumber(_pincodeController.text),
           'phone_number': normalizePhoneNumber(_phoneController.text),
           'email': normalizeTextInput(_emailController.text),
           'password': _passwordController.text,
-          'category_id': _selectedCategoryId,
+          'category_id': category,
           if (policy != null) 'termsAcceptance': policy.acceptance,
         },
         requiresAuth: false,
@@ -231,6 +208,9 @@ class _SignupScreenState extends State<SignupScreen> {
       if (response.isSuccess || response.statusCode == 201) {
         if (!mounted) return;
 
+        TextInput.finishAutofillContext();
+        _passwordController.clear();
+        _confirmPasswordController.clear();
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Row(
@@ -245,7 +225,7 @@ class _SignupScreenState extends State<SignupScreen> {
                 ),
               ],
             ),
-            backgroundColor: AppColors.successColor,
+            backgroundColor: AppColors.primaryGreen,
             behavior: SnackBarBehavior.floating,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(10),
@@ -277,676 +257,257 @@ class _SignupScreenState extends State<SignupScreen> {
     } catch (e) {
       if (!mounted) return;
 
-      final errorMessage = AppFailure.from(e).message;
-
-      _showErrorSnackBar(errorMessage);
+      setState(() => _errorMessage = AppFailure.from(e).message);
     } finally {
       if (mounted) setState(() => _isLoading = false);
     }
   }
 
-  void _showErrorSnackBar(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.error, color: Colors.white),
-            const SizedBox(width: 8),
-            Expanded(
-              child: SmartReTranslator(
-                text: message,
-                style: const TextStyle(color: Colors.white),
-              ),
-            ),
-          ],
-        ),
-        backgroundColor: AppColors.errorColor,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-        duration: const Duration(seconds: 4),
-      ),
-    );
-  }
-
-  InputDecoration _modernInputDecoration({
-    required String hintText,
-    required IconData icon,
-  }) {
-    return InputDecoration(
-      hintText: hintText,
-      hintStyle: const TextStyle(
-        color: hintTextColor,
-        fontSize: 14,
-        fontWeight: FontWeight.w500,
-      ),
-      prefixIcon: Icon(icon, color: secondaryTextColor, size: 20),
-      filled: true,
-      fillColor: Colors.white.withOpacity(0.22),
-      contentPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: BorderSide.none,
-      ),
-      enabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: BorderSide(color: Colors.white.withOpacity(0.30), width: 1),
-      ),
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: const BorderSide(color: AppColors.primaryGreen, width: 1.6),
-      ),
-      errorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: const BorderSide(color: AppColors.errorColor, width: 1.2),
-      ),
-      focusedErrorBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: const BorderSide(color: AppColors.errorColor, width: 1.5),
-      ),
-      disabledBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: BorderSide(color: Colors.white.withOpacity(0.18), width: 1),
-      ),
-    );
-  }
-
-  String? _validateDOB(String? value) {
-    if (value == null || value.isEmpty) {
-      return 'Please select your date of birth';
+  void _returnToLogin() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (Navigator.canPop(context)) {
+      Navigator.pop(context);
+    } else {
+      NavigationService.navigateToLogin(context);
     }
-    return null;
   }
 
-  String? _validateCategory(String? value) {
-    if (value == null) {
-      return 'Please select a category';
-    }
-    return null;
-  }
-
-  Widget _buildTermsCheckbox() {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 24,
-          height: 24,
-          child: Checkbox(
-            value: _agreedToTerms,
-            onChanged: _isLoading
-                ? null
-                : (value) => setState(() => _agreedToTerms = value ?? false),
-            activeColor: AppColors.primaryGreen,
-            fillColor: WidgetStateProperty.resolveWith<Color>((states) {
-              if (states.contains(WidgetState.selected)) {
-                return AppColors.primaryGreen;
-              }
-              return Colors.white.withOpacity(0.90);
-            }),
-            checkColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(5),
-            ),
-            side: BorderSide(
-              color: _agreedToTerms
-                  ? AppColors.primaryGreen
-                  : Colors.white.withOpacity(0.45),
-              width: 1.4,
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: GestureDetector(
-            onTap: _isLoading
-                ? null
-                : () => setState(() => _agreedToTerms = !_agreedToTerms),
-            child: RichText(
-              text: TextSpan(
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: secondaryTextColor,
-                  height: 1.5,
-                ),
+  @override
+  Widget build(BuildContext context) {
+    return AuthPage(
+      title: 'Create Account',
+      busy: _isLoading,
+      child: AutofillGroup(
+        onDisposeAction: AutofillContextAction.cancel,
+        child: Form(
+          key: _formKey,
+          onChanged: () {
+            if (_errorMessage != null) setState(() => _errorMessage = null);
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [
+              AuthFormSection(
+                title: 'Personal details',
                 children: [
-                  const TextSpan(text: 'I have read and agree to the '),
-                  WidgetSpan(
-                    alignment: PlaceholderAlignment.baseline,
-                    baseline: TextBaseline.alphabetic,
-                    child: GestureDetector(
-                      onTap: () => _openLegalSheet(context, openTerms: true),
-                      child: const Text(
-                        'Terms & Conditions',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.primaryGreen,
-                          fontWeight: FontWeight.w700,
-                          decoration: TextDecoration.underline,
-                          decorationColor: AppColors.primaryGreen,
-                        ),
-                      ),
-                    ),
+                  _input(
+                    controller: _nameController,
+                    label: 'Full Name',
+                    icon: Icons.person_outline_rounded,
+                    keyboardType: TextInputType.name,
+                    capitalization: TextCapitalization.words,
+                    autofillHint: AutofillHints.name,
+                    validator: Validators.validateName,
                   ),
-                  const TextSpan(text: ' of AGRHI. See the '),
-                  WidgetSpan(
-                    alignment: PlaceholderAlignment.baseline,
-                    baseline: TextBaseline.alphabetic,
-                    child: GestureDetector(
-                      onTap: () => _openLegalSheet(context, openTerms: false),
-                      child: const Text(
-                        'Privacy Policy',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: AppColors.primaryGreen,
-                          fontWeight: FontWeight.w700,
-                          decoration: TextDecoration.underline,
-                          decorationColor: AppColors.primaryGreen,
-                        ),
-                      ),
-                    ),
+                  _input(
+                    controller: _phoneController,
+                    label: 'Phone Number',
+                    icon: Icons.phone_outlined,
+                    keyboardType: TextInputType.phone,
+                    autofillHint: AutofillHints.telephoneNumberNational,
+                    inputFormatters: [phoneNumberInputFormatter],
+                    validator: Validators.validatePhone,
                   ),
-                  const TextSpan(text: '.'),
+                  _input(
+                    controller: _emailController,
+                    label: 'Email Address',
+                    icon: Icons.mail_outline_rounded,
+                    keyboardType: TextInputType.emailAddress,
+                    autofillHint: AutofillHints.email,
+                    validator: Validators.validateEmail,
+                  ),
+                  TextFormField(
+                    controller: _dobController,
+                    enabled: !_isLoading,
+                    readOnly: true,
+                    enableInteractiveSelection: false,
+                    onTap: _isLoading ? null : _selectDate,
+                    validator: (_) => _selectedDate == null
+                        ? 'Please select your date of birth'
+                        : null,
+                    autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+                    decoration:
+                        authInput(
+                          'Date of Birth',
+                          Icons.calendar_today_outlined,
+                        ).copyWith(
+                          suffixIcon: const Icon(Icons.expand_more_rounded),
+                        ),
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: _selectedCategoryId,
+                    isExpanded: true,
+                    borderRadius: BorderRadius.circular(12),
+                    icon: const Icon(Icons.expand_more_rounded),
+                    dropdownColor: Colors.white,
+                    decoration: authInput('Account type', Icons.badge_outlined),
+                    autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+                    validator: (value) =>
+                        value == null ? 'Please select a category' : null,
+                    onChanged: _isLoading
+                        ? null
+                        : (value) => _selectedCategoryId = value,
+                    items: [
+                      for (final category in _categories)
+                        DropdownMenuItem(
+                          value: category.id,
+                          child: SmartReTranslator(text: category.name),
+                        ),
+                    ],
+                  ),
                 ],
               ),
-            ),
+              AuthFormSection(
+                title: 'Location',
+                children: [
+                  _input(
+                    controller: _addressController,
+                    label: 'Address',
+                    icon: Icons.home_outlined,
+                    keyboardType: TextInputType.multiline,
+                    capitalization: TextCapitalization.sentences,
+                    autofillHint: AutofillHints.fullStreetAddress,
+                    validator: Validators.validateAddress,
+                    maxLines: 2,
+                  ),
+                  _input(
+                    controller: _pincodeController,
+                    label: 'Postal Code',
+                    icon: Icons.location_on_outlined,
+                    keyboardType: TextInputType.number,
+                    autofillHint: AutofillHints.postalCode,
+                    inputFormatters: [phoneNumberInputFormatter],
+                    validator: Validators.validatePincode,
+                  ),
+                ],
+              ),
+              AuthFormSection(
+                title: 'Account security',
+                children: [
+                  AuthPasswordField(
+                    controller: _passwordController,
+                    enabled: !_isLoading,
+                    validator: Validators.validatePassword,
+                    label: 'Password',
+                    autofillHint: AutofillHints.newPassword,
+                  ),
+                  SmartReTranslator(
+                    text:
+                        'Use at least 8 characters, including an uppercase letter, a lowercase letter and a number.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  AuthPasswordField(
+                    controller: _confirmPasswordController,
+                    enabled: !_isLoading,
+                    validator: (value) => Validators.validateConfirmPassword(
+                      value,
+                      _passwordController.text,
+                    ),
+                    label: 'Confirm Password',
+                    autofillHint: AutofillHints.newPassword,
+                    confirmation: true,
+                    onSubmitted: _handleSignup,
+                  ),
+                ],
+              ),
+              AuthFormSection(children: [_buildTerms()]),
+              if (_errorMessage case final message?)
+                AuthFormError(message: message),
+              AuthSubmitButton(
+                label: 'Sign Up',
+                progressMessage: _isLoading ? _progressMessage : null,
+                onPressed: _handleSignup,
+              ),
+              Wrap(
+                alignment: WrapAlignment.center,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  const SmartReTranslator(text: 'Already have an account?'),
+                  TextButton(
+                    onPressed: _isLoading ? null : _returnToLogin,
+                    child: const SmartReTranslator(text: 'Sign In'),
+                  ),
+                ],
+              ),
+            ],
           ),
         ),
-      ],
+      ),
     );
   }
 
-  void _openLegalSheet(BuildContext context, {required bool openTerms}) {
-    if (openTerms) {
-      AboutScreen.showTermsSheet(context);
-    } else {
-      AboutScreen.showPrivacySheet(context);
-    }
+  Widget _input({
+    required TextEditingController controller,
+    required String label,
+    required IconData icon,
+    required TextInputType keyboardType,
+    required String autofillHint,
+    required FormFieldValidator<String> validator,
+    TextCapitalization capitalization = TextCapitalization.none,
+    List<TextInputFormatter>? inputFormatters,
+    int maxLines = 1,
+  }) {
+    return TextFormField(
+      controller: controller,
+      enabled: !_isLoading,
+      keyboardType: keyboardType,
+      textCapitalization: capitalization,
+      autofillHints: [autofillHint],
+      inputFormatters: inputFormatters,
+      textInputAction: maxLines == 1
+          ? TextInputAction.next
+          : TextInputAction.newline,
+      validator: validator,
+      autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+      decoration: authInput(label, icon),
+      minLines: maxLines > 1 ? 1 : null,
+      maxLines: maxLines,
+    );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      resizeToAvoidBottomInset: true,
-      body: SafeArea(
-        child: Stack(
+  Widget _buildTerms() {
+    return FormField<bool>(
+      initialValue: false,
+      enabled: !_isLoading,
+      autovalidateMode: AutovalidateMode.onUserInteractionIfError,
+      validator: (accepted) =>
+          accepted == true ? null : 'Please accept the Terms & Conditions',
+      builder: (field) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Center(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 20,
-                  vertical: 24,
-                ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 460),
-                  child: Container(
-                    padding: const EdgeInsets.all(24),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withOpacity(0.18),
-                      borderRadius: BorderRadius.circular(28),
-                      border: Border.all(
-                        color: Colors.white.withOpacity(0.28),
-                        width: 1.2,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withOpacity(0.08),
-                          blurRadius: 24,
-                          offset: const Offset(0, 10),
-                        ),
-                      ],
-                    ),
-                    child: Form(
-                      key: _formKey,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Center(
-                            child: Column(
-                              children: [
-                                Container(
-                                  width: 92,
-                                  height: 92,
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withOpacity(0.24),
-                                    shape: BoxShape.circle,
-                                    border: Border.all(
-                                      color: Colors.white.withOpacity(0.28),
-                                    ),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(14),
-                                    child: ClipOval(
-                                      child: Image.asset(
-                                        'assets/images/logo.png',
-                                        fit: BoxFit.cover,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(height: 16),
-                                const Text(
-                                  'AGRHI',
-                                  style: TextStyle(
-                                    fontSize: 30,
-                                    fontWeight: FontWeight.w800,
-                                    color: primaryTextColor,
-                                    letterSpacing: 1.4,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                const SmartReTranslator(
-                                  text: 'Create Account',
-                                  style: TextStyle(
-                                    fontSize: 24,
-                                    fontWeight: FontWeight.w700,
-                                    color: primaryTextColor,
-                                  ),
-                                ),
-                                const SizedBox(height: 6),
-                                const SmartReTranslator(
-                                  text: 'Welcome. Create your AGRHI account.',
-                                  style: TextStyle(
-                                    fontSize: 14,
-                                    color: secondaryTextColor,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(height: 28),
-
-                          _ModernFormField(
-                            controller: _nameController,
-                            enabled: !_isLoading,
-                            keyboardType: TextInputType.name,
-                            validator: Validators.validateName,
-                            decoration: _modernInputDecoration(
-                              hintText: 'Full Name',
-                              icon: Icons.person_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _ModernFormField(
-                            controller: _phoneController,
-                            enabled: !_isLoading,
-                            keyboardType: TextInputType.phone,
-                            inputFormatters: [phoneNumberInputFormatter],
-                            validator: Validators.validatePhone,
-                            decoration: _modernInputDecoration(
-                              hintText: 'Phone Number',
-                              icon: Icons.phone_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _ModernFormField(
-                            controller: _emailController,
-                            enabled: !_isLoading,
-                            keyboardType: TextInputType.emailAddress,
-                            validator: Validators.validateEmail,
-                            decoration: _modernInputDecoration(
-                              hintText: 'Email Address',
-                              icon: Icons.email_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _DatePickerField(
-                            controller: _dobController,
-                            enabled: !_isLoading,
-                            onTap: _isLoading ? null : _selectDate,
-                            validator: _validateDOB,
-                            decoration:
-                                _modernInputDecoration(
-                                  hintText: 'Date of Birth',
-                                  icon: Icons.calendar_today_rounded,
-                                ).copyWith(
-                                  suffixIcon: const Icon(
-                                    Icons.keyboard_arrow_down_rounded,
-                                    color: secondaryTextColor,
-                                  ),
-                                ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _ModernFormField(
-                            controller: _addressController,
-                            enabled: !_isLoading,
-                            maxLines: 2,
-                            validator: Validators.validateAddress,
-                            decoration: _modernInputDecoration(
-                              hintText: 'Address',
-                              icon: Icons.location_on_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _ModernFormField(
-                            controller: _pincodeController,
-                            enabled: !_isLoading,
-                            keyboardType: TextInputType.number,
-                            inputFormatters: [phoneNumberInputFormatter],
-                            validator: Validators.validatePincode,
-                            decoration: _modernInputDecoration(
-                              hintText: 'Postal Code',
-                              icon: Icons.pin_drop_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _CategoryDropdown(
-                            value: _selectedCategoryId,
-                            categories: _categories,
-                            enabled: !_isLoading,
-                            onChanged: _isLoading
-                                ? null
-                                : (value) {
-                                    setState(() {
-                                      _selectedCategoryId = value;
-                                    });
-                                  },
-                            validator: _validateCategory,
-                            decoration: _modernInputDecoration(
-                              hintText: 'Select Category',
-                              icon: Icons.category_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _ModernPasswordField(
-                            controller: _passwordController,
-                            enabled: !_isLoading,
-                            obscureText: _obscurePassword,
-                            validator: Validators.validatePassword,
-                            onToggle: () {
-                              setState(() {
-                                _obscurePassword = !_obscurePassword;
-                              });
-                            },
-                            decoration: _modernInputDecoration(
-                              hintText: 'Password',
-                              icon: Icons.lock_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 16),
-
-                          _ModernPasswordField(
-                            controller: _confirmPasswordController,
-                            enabled: !_isLoading,
-                            obscureText: _obscureConfirmPassword,
-                            validator: (value) =>
-                                Validators.validateConfirmPassword(
-                                  value,
-                                  _passwordController.text,
-                                ),
-                            onToggle: () {
-                              setState(() {
-                                _obscureConfirmPassword =
-                                    !_obscureConfirmPassword;
-                              });
-                            },
-                            decoration: _modernInputDecoration(
-                              hintText: 'Verify Password',
-                              icon: Icons.lock_outline_rounded,
-                            ),
-                          ),
-                          const SizedBox(height: 24),
-
-                          _buildTermsCheckbox(),
-                          const SizedBox(height: 24),
-
-                          SizedBox(
-                            width: double.infinity,
-                            child: ElevatedButton(
-                              onPressed: _isLoading ? null : _handleSignup,
-                              style: ElevatedButton.styleFrom(
-                                minimumSize: const Size(0, 56),
-                                backgroundColor: AppColors.primaryGreen,
-                                foregroundColor: Colors.white,
-                                disabledBackgroundColor: AppColors.primaryGreen
-                                    .withOpacity(0.55),
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(18),
-                                ),
-                              ),
-                              child: _isLoading
-                                  ? const SizedBox(
-                                      width: 22,
-                                      height: 22,
-                                      child: CircularProgressIndicator(
-                                        semanticsLabel: 'Creating account',
-                                        strokeWidth: 2.4,
-                                        valueColor:
-                                            AlwaysStoppedAnimation<Color>(
-                                              Colors.white,
-                                            ),
-                                      ),
-                                    )
-                                  : const SmartReTranslator(
-                                      text: 'Sign Up',
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: 0.5,
-                                      ),
-                                    ),
-                            ),
-                          ),
-                          const SizedBox(height: 22),
-
-                          Center(
-                            child: TextButton(
-                              onPressed: _isLoading
-                                  ? null
-                                  : () => NavigationService.navigateToLogin(
-                                      context,
-                                    ),
-                              child: const SmartReTranslator(
-                                text: 'Sign in',
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: field.value ?? false,
+              onChanged: _isLoading ? null : field.didChange,
+              title: const SmartReTranslator(
+                text: 'I agree to the AGRHI Terms & Conditions',
               ),
             ),
-
-            Positioned(
-              top: 16,
-              right: 16,
-              child: Material(
-                color: Colors.transparent,
-                elevation: 8,
-                borderRadius: BorderRadius.circular(20),
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: Colors.black.withOpacity(0.30),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: Colors.white.withOpacity(0.28)),
-                  ),
-                  child: const LanguageSwitcher(showAsIcon: true),
+            if (field.errorText case final error?)
+              AuthFormError(message: error),
+            Wrap(
+              spacing: 5,
+              children: [
+                TextButton(
+                  onPressed: _isLoading
+                      ? null
+                      : () => AboutScreen.showTermsSheet(context),
+                  child: const SmartReTranslator(text: 'Terms & Conditions'),
                 ),
-              ),
+                TextButton(
+                  onPressed: _isLoading
+                      ? null
+                      : () => AboutScreen.showPrivacySheet(context),
+                  child: const SmartReTranslator(text: 'Privacy Policy'),
+                ),
+              ],
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ModernFormField extends StatelessWidget {
-  final TextEditingController controller;
-  final InputDecoration decoration;
-  final TextInputType? keyboardType;
-  final List<TextInputFormatter>? inputFormatters;
-  final String? Function(String?)? validator;
-  final bool enabled;
-  final int maxLines;
-
-  const _ModernFormField({
-    required this.controller,
-    required this.decoration,
-    this.keyboardType,
-    this.inputFormatters,
-    this.validator,
-    required this.enabled,
-    this.maxLines = 1,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextFormField(
-      controller: controller,
-      decoration: decoration,
-      keyboardType: keyboardType,
-      inputFormatters: inputFormatters,
-      validator: validator,
-      enabled: enabled,
-      maxLines: maxLines,
-      style: const TextStyle(
-        color: _SignupScreenState.primaryTextColor,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-      ),
-    );
-  }
-}
-
-class _ModernPasswordField extends StatelessWidget {
-  final TextEditingController controller;
-  final InputDecoration decoration;
-  final String? Function(String?)? validator;
-  final bool enabled;
-  final bool obscureText;
-  final VoidCallback onToggle;
-
-  const _ModernPasswordField({
-    required this.controller,
-    required this.decoration,
-    this.validator,
-    required this.enabled,
-    required this.obscureText,
-    required this.onToggle,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextFormField(
-      controller: controller,
-      obscureText: obscureText,
-      validator: validator,
-      enabled: enabled,
-      style: const TextStyle(
-        color: _SignupScreenState.primaryTextColor,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-      ),
-      decoration: decoration.copyWith(
-        suffixIcon: IconButton(
-          onPressed: onToggle,
-          icon: Icon(
-            obscureText
-                ? Icons.visibility_rounded
-                : Icons.visibility_off_rounded,
-            color: _SignupScreenState.secondaryTextColor,
-            size: 20,
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _DatePickerField extends StatelessWidget {
-  final TextEditingController controller;
-  final InputDecoration decoration;
-  final VoidCallback? onTap;
-  final String? Function(String?)? validator;
-  final bool enabled;
-
-  const _DatePickerField({
-    required this.controller,
-    required this.decoration,
-    required this.onTap,
-    required this.validator,
-    required this.enabled,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return TextFormField(
-      controller: controller,
-      readOnly: true,
-      onTap: onTap,
-      validator: validator,
-      enabled: enabled,
-      style: const TextStyle(
-        color: _SignupScreenState.primaryTextColor,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-      ),
-      decoration: decoration,
-    );
-  }
-}
-
-class _CategoryDropdown extends StatelessWidget {
-  final String? value;
-  final List<Map<String, dynamic>> categories;
-  final ValueChanged<String?>? onChanged;
-  final String? Function(String?)? validator;
-  final InputDecoration decoration;
-  final bool enabled;
-
-  const _CategoryDropdown({
-    required this.value,
-    required this.categories,
-    required this.onChanged,
-    required this.validator,
-    required this.decoration,
-    required this.enabled,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return DropdownButtonFormField<String>(
-      value: value,
-      onChanged: enabled ? onChanged : null,
-      validator: validator,
-      decoration: decoration,
-      icon: const Icon(
-        Icons.keyboard_arrow_down_rounded,
-        color: _SignupScreenState.secondaryTextColor,
-      ),
-      dropdownColor: const Color(0xFFF1FFF7),
-      style: const TextStyle(
-        color: _SignupScreenState.primaryTextColor,
-        fontSize: 15,
-        fontWeight: FontWeight.w600,
-      ),
-      items: categories.map((category) {
-        return DropdownMenuItem<String>(
-          value: category['id'] as String,
-          child: SmartReTranslator(
-            text: category['name'] as String,
-            style: const TextStyle(
-              color: _SignupScreenState.primaryTextColor,
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
         );
-      }).toList(),
+      },
     );
   }
 }

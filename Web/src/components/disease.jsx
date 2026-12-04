@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { axiosInstance } from "../api/login";
 import {
@@ -17,8 +18,8 @@ import { SERVER_ADDR } from "../constant";
 // --- CSS String (Refactored to New 'userManage' Design with Primary Color #4F46E5) ---
 const newComponentStyles = `
 /* --- Global Variables (New Theme) --- */
-:root {
-    --primary-new: rgba(5, 82, 25, 1);
+.app-container-new {
+    --primary-new: var(--ops-primary);
     --secondary-new: #6c757d; /* Grey */
     --accent-new: #ffc107; /* Orange/Warning */
     --danger-new: #dc3545; /* Red */
@@ -33,7 +34,7 @@ const newComponentStyles = `
     padding: 40px;
     background-color: var(--background-new);
     min-height: 100vh;
-    font-family: Arial, sans-serif;
+    font-family: var(--ops-font);
 }
 
 /* --- Header and Controls --- */
@@ -585,6 +586,7 @@ const StatusMessage = ({ msg, type }) => {
 };
 
 const Disease = () => {
+  const [view, setView] = useRecordView("diseases");
   // State variables for data
   const [diseases, setDiseases] = useState([]);
   const [plants, setPlants] = useState([]);
@@ -952,10 +954,10 @@ const Disease = () => {
       <style>{newComponentStyles}</style>
       {/* Header and Controls */}
       <div className="header-container-new">
-        <div className="main-title-new"> </div>
         <div className="controls-group-new">
           <div className="search-box-new">
             <input
+              aria-label="Search diseases"
               placeholder="Search by name, severity, or plant..."
               value={q}
               onChange={handleSearch}
@@ -981,8 +983,9 @@ const Disease = () => {
       {/* Status Messages */}
       <StatusMessage msg={msg} type="success" />
       <StatusMessage msg={errorMsg} type="error" />
+      <RecordViewBar title="Disease records" count={filteredDiseases.length} view={view} onChange={setView} />
       {/* Disease Card Grid */}
-      <div className="card-grid-new">
+      <div className="card-grid-new admin-records" data-view={view}>
         {filteredDiseases.length === 0 ? (
           <p className="no-data-message-new">
             No diseases found matching your search criteria.
@@ -994,7 +997,12 @@ const Disease = () => {
               key={disease.disease_id}
               onClick={() => openDetailModal(disease)}
             >
-              <h2 className="card-title-new">{disease.name}</h2>
+              <h3 className="card-title-new">
+                <button className="admin-record-title" type="button" onClick={(event) => {
+                  event.stopPropagation();
+                  openDetailModal(disease);
+                }}>{disease.name}</button>
+              </h3>
               <p className="card-description-new">
                 Severity:{" "}
                 <span

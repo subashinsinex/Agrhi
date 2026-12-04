@@ -77,7 +77,9 @@ const getSessionMessages = async (sessionId, user_Id) => {
 };
 
 function sessionUnavailable() {
-  return Object.assign(new Error("Session not found or unauthorized"), { status: 403 });
+  return Object.assign(new Error("Session not found or unauthorized"), {
+    code: "CHAT_SESSION_UNAVAILABLE",
+  });
 }
 
 // Gate both messages on the same session UPDATE. Migration 004's account

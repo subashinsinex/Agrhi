@@ -425,7 +425,7 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
           if (_showPreview && _croppedImagePath != null)
             _buildImagePreview(size),
           _buildCaptureFlash(),
-          if (!_showPreview) _buildCameraUI(size) else _buildPreviewUI(size),
+          if (!_showPreview) _buildCameraUI(size) else _buildPreviewUI(),
         ],
       ),
     );
@@ -779,277 +779,155 @@ class _SmartCameraScreenState extends State<SmartCameraScreen>
     );
   }
 
-  Widget _buildPreviewUI(Size size) {
+  Widget _buildPreviewUI() {
     final isPlant = _verificationResult?['is_plant'] == true;
     final confidence =
         (_verificationResult?['confidence'] as num?)?.toDouble() ?? 0.0;
-    final isGoodQuality = isPlant && confidence > 0.7;
+    final canUse = !_isVerifying && isPlant && confidence > 0.7;
+    final title = _isVerifying
+        ? 'Checking the photo...'
+        : canUse
+        ? 'Ready to analyze'
+        : isPlant
+        ? 'A clearer photo is needed'
+        : 'No clear leaf detected';
 
-    return Stack(
-      children: [
-        _buildPreviewTopBar(),
-        if (!_isVerifying)
-          _buildVerificationResult(isGoodQuality, confidence, isPlant),
-        if (_isVerifying) _buildVerificationLoading(),
-        _buildPreviewActions(isGoodQuality),
-      ],
-    );
-  }
-
-  Widget _buildPreviewTopBar() {
-    return Positioned(
-      top: 0,
-      left: 0,
-      right: 0,
-      child: SafeArea(
-        child: Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [Colors.black.withOpacity(0.8), Colors.transparent],
-            ),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const SmartReTranslator(
-                text: 'Preview',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Container(
-                decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: IconButton(
-                  tooltip: 'Close camera',
-                  icon: const Icon(Icons.close, color: Colors.white),
-                  onPressed: () => Navigator.pop(context),
-                ),
-              ),
-            ],
-          ),
-        ),
+    final retake = OutlinedButton.icon(
+      onPressed: _isVerifying ? null : _resetCapture,
+      icon: const Icon(Icons.refresh_rounded),
+      label: const SmartReTranslator(text: 'Retake photo'),
+      style: OutlinedButton.styleFrom(
+        foregroundColor: Colors.white,
+        disabledForegroundColor: Colors.white60,
+        side: const BorderSide(color: Colors.white60),
+        minimumSize: const Size(0, 50),
       ),
     );
-  }
-
-  Widget _buildVerificationResult(
-    bool isGoodQuality,
-    double confidence,
-    bool isPlant,
-  ) {
-    return Positioned(
-      top: 100,
-      left: 16,
-      right: 16,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: isGoodQuality
-              ? const Color(0xFF4CAF50)
-              : const Color(0xFFF44336),
-          borderRadius: BorderRadius.circular(16),
-          boxShadow: [
-            BoxShadow(
-              color:
-                  (isGoodQuality
-                          ? const Color(0xFF4CAF50)
-                          : const Color(0xFFF44336))
-                      .withOpacity(0.5),
-              blurRadius: 20,
-              spreadRadius: 5,
-            ),
-          ],
-        ),
-        child: Row(
-          children: [
-            Icon(
-              isGoodQuality ? Icons.check_circle : Icons.error,
-              color: Colors.white,
-              size: 28,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SmartReTranslator(
-                    text: isGoodQuality
-                        ? 'Perfect! Crop detected'
-                        : isPlant
-                        ? 'Low quality - Recapture required'
-                        : 'Not a Crop - Recapture required',
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 16,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${(confidence * 100).toStringAsFixed(0)}% confidence',
-                    style: const TextStyle(color: Colors.white70, fontSize: 12),
-                  ),
-                  if (!isGoodQuality) ...[
-                    const SizedBox(height: 2),
-                    const SmartReTranslator(
-                      text: 'Please capture again closer to leaf',
-                      style: TextStyle(color: Colors.white70, fontSize: 11),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildVerificationLoading() {
-    return Positioned(
-      top: 100,
-      left: 16,
-      right: 16,
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: AppColors.primaryGreen,
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: const Row(
-          children: [
-            SizedBox(
-              width: 24,
-              height: 24,
-              child: CircularProgressIndicator(
-                strokeWidth: 3,
-                valueColor: AlwaysStoppedAnimation(Colors.white),
-              ),
-            ),
-            SizedBox(width: 12),
-            SmartReTranslator(
-              text: 'Verifying image quality...',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildPreviewActions(bool isGoodQuality) {
-    return Positioned(
-      bottom: 0,
-      left: 0,
-      right: 0,
-      child: SafeArea(
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.bottomCenter,
-              end: Alignment.topCenter,
-              colors: [Colors.black.withOpacity(0.9), Colors.transparent],
-            ),
-          ),
-          child: Column(
-            children: [
-              if (!_isVerifying && !isGoodQuality) _buildWarningMessage(),
-              Row(
-                children: [
-                  Expanded(
-                    flex: isGoodQuality ? 1 : 2,
-                    child: _buildRetakeButton(isGoodQuality),
-                  ),
-                  if (isGoodQuality) ...[
-                    const SizedBox(width: 16),
-                    Expanded(flex: 2, child: _buildUsePhotoButton()),
-                  ],
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildWarningMessage() {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: Colors.orange.withOpacity(0.2),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.orange, width: 1),
-      ),
-      child: const Row(
-        children: [
-          Icon(Icons.info_outline, color: Colors.orange, size: 20),
-          SizedBox(width: 8),
-          Expanded(
-            child: SmartReTranslator(
-              text:
-                  'Please Recapture - better quality needed for accurate diagnosis',
-              style: TextStyle(color: Colors.white, fontSize: 12),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildRetakeButton(bool isGoodQuality) {
-    return ElevatedButton.icon(
-      onPressed: _resetCapture,
-      icon: const Icon(Icons.refresh, size: 20),
-      label: SmartReTranslator(
-        text: isGoodQuality ? 'Recapture' : 'Recapture Photo',
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-      ),
-      style: ElevatedButton.styleFrom(
-        backgroundColor: isGoodQuality
-            ? Colors.white.withOpacity(0.2)
-            : const Color(0xFFFF9800),
-        foregroundColor: isGoodQuality ? Colors.white : Colors.black87,
-        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 10),
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: BorderSide(
-            color: isGoodQuality ? Colors.white : Colors.orange,
-            width: 2,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildUsePhotoButton() {
-    return ElevatedButton.icon(
-      onPressed: _isVerifying ? null : _confirmCapture,
-      icon: const Icon(Icons.check, size: 24),
-      label: const SmartReTranslator(
-        text: 'Use Photo',
-        style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-      ),
-      style: ElevatedButton.styleFrom(
+    final use = FilledButton.icon(
+      onPressed: canUse ? _confirmCapture : null,
+      icon: const Icon(Icons.check_rounded),
+      label: const SmartReTranslator(text: 'Use photo'),
+      style: FilledButton.styleFrom(
         backgroundColor: AppColors.primaryGreen,
         foregroundColor: Colors.white,
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        elevation: 8,
+        minimumSize: const Size(0, 50),
+      ),
+    );
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                _buildCloseButton(),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: SmartReTranslator(
+                    text: 'Review photo',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      shadows: [Shadow(color: Colors.black, blurRadius: 8)],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Expanded(
+              child: SingleChildScrollView(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xED183B2B),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Row(
+                      children: [
+                        if (_isVerifying)
+                          const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(
+                              color: Colors.white,
+                              strokeWidth: 2,
+                            ),
+                          )
+                        else
+                          Icon(
+                            canUse
+                                ? Icons.check_circle_outline
+                                : Icons.info_outline,
+                            color: Colors.white,
+                          ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            spacing: 4,
+                            children: [
+                              Semantics(
+                                liveRegion: true,
+                                child: SmartReTranslator(
+                                  text: title,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                              if (!_isVerifying && !canUse)
+                                const SmartReTranslator(
+                                  text:
+                                      'Move closer and keep one leaf in focus.',
+                                  style: TextStyle(color: Colors.white),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Material(
+              color: const Color(0xE61B2820),
+              borderRadius: BorderRadius.circular(14),
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: LayoutBuilder(
+                  builder: (context, space) {
+                    if (!canUse) {
+                      return SizedBox(width: double.infinity, child: retake);
+                    }
+                    final sideBySide =
+                        space.maxWidth >= 280 &&
+                        MediaQuery.textScalerOf(context).scale(14) <= 18;
+                    return sideBySide
+                        ? Row(
+                            spacing: 8,
+                            children: [
+                              Expanded(child: retake),
+                              Expanded(child: use),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: 8,
+                            children: [retake, use],
+                          );
+                  },
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

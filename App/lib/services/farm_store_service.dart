@@ -1,10 +1,12 @@
 import 'package:agrhi/core/errors/app_failure.dart';
+import 'package:agrhi/core/utils/storage_helper.dart';
 // lib/services/farm_store_service.dart
 
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http_parser/http_parser.dart';
+import 'package:jwt_decoder/jwt_decoder.dart';
 import 'dart:convert';
 import 'package:agrhi/services/api_service.dart';
 
@@ -86,9 +88,12 @@ class FarmStoreService {
   /// Get current farmer's shop location
   static Future<Map<String, dynamic>> getMyShopPlace() async {
     try {
-      final userId = await _getCurrentUserId();
+      final token = await StorageHelper().getAccessToken();
+      final userId = token == null
+          ? null
+          : JwtDecoder.decode(token)['user_id']?.toString();
 
-      if (userId == null) {
+      if (userId == null || userId.trim().isEmpty) {
         return {
           'success': false,
           'message': 'User not found',
@@ -96,10 +101,8 @@ class FarmStoreService {
         };
       }
 
-      debugPrint('📍 Fetching my shop place (user_id: $userId)...');
-
       final response = await _apiService.get(
-        'farmstore/farmer-shop-places/$userId',
+        'farmstore/farmer-shop-places/${Uri.encodeComponent(userId)}',
         requiresAuth: true,
       );
 
@@ -131,7 +134,7 @@ class FarmStoreService {
       }
     } catch (e) {
       debugPrint('❌ Error fetching my shop place (${e.runtimeType})');
-      return {'success': false, 'message': 'Error: $e'};
+      return {'success': false, 'message': 'Could not check your shop setup'};
     }
   }
 

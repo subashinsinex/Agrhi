@@ -16,7 +16,7 @@ async function canAccessAccount(req, res, token) {
     const result = await (client || basePool).query(
       `SELECT password${deletionConfigured ? ', deletion_started_at' : ''}
        FROM users_auth WHERE user_id=$1 ${client ? 'FOR KEY SHARE' : ''}`,
-      [req.user_id],
+      [token.user_id],
     );
     const account = result.rows[0];
     if (deletionConfigured && (!account || account.deletion_started_at)) {
@@ -80,12 +80,12 @@ const jwtChecker = (req, res, next) => {
         });
     }
 
-    req.user_id = decoded.user_id;
-    if (typeof req.user_id !== "string" || !uuid.test(req.user_id)) {
+    if (typeof decoded.user_id !== "string" || !uuid.test(decoded.user_id)) {
       return res.status(401).json({ success: false, message: 'Invalid account session' });
     }
     if (!await canAccessAccount(req, res, decoded)) return;
 
+    req.user_id = decoded.user_id;
     asyncLocalStorage.run({ userId: req.user_id }, () => {
       next();
     });

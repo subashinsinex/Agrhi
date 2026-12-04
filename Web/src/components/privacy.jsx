@@ -1,24 +1,17 @@
-import React, { useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
-import AnimatedContent from "./reactbits/AnimatedContent";
+import { useEffect, useRef, useState } from "react";
+import { Link, useOutletContext } from "react-router-dom";
+import { ArrowRight, Check, Clock3, Cookie, Database, Image, Leaf, LockKeyhole, Mail, MapPin, ShieldCheck, Trash2, Users } from "lucide-react";
+import { DELETE_ACCOUNT_PATH, PRIVACY_PATH } from "../data/publicPages";
 import usePageMetadata from "../hooks/usePageMetadata";
+import { AccountIntro, AccountNavigation, AccountSupport } from "./public/AccountPage";
 
-const LOGO_SRC = "/logo.png";
-const LANGUAGE_STORAGE_KEY = "agrhi-website-language";
-
-const LANGUAGES = [
-  { code: "en", label: "English" },
-  { code: "ta", label: "தமிழ்" },
-  { code: "hi", label: "हिन्दी" },
-  { code: "te", label: "తెలుగు" },
-];
+const policyIcons = {
+  database: Database, leaf: Leaf, users: Users, lock: LockKeyhole, map: MapPin,
+  image: Image, shield: ShieldCheck, check: Check, clock: Clock3, cookie: Cookie, mail: Mail,
+};
 
 const PRIVACY_TRANSLATIONS = {
   en: {
-    homeAria: "Go to AGRHI home",
-    logoTag: "Leading the Future of Agriculture.",
-    backHome: "Back to Home",
-    language: "Language",
     badge: "AGRHI Privacy & Data Protection",
     title: ["Your privacy", "matters to AGRHI."],
     description:
@@ -59,13 +52,8 @@ const PRIVACY_TRANSLATIONS = {
     supportTitle: "Questions about your privacy?",
     supportText:
       "Contact AGRHI for privacy questions, data requests, or concerns.",
-    footer: "Privacy Policy • Erasmus+ AGRHI Programme",
   },
   ta: {
-    homeAria: "AGRHI முகப்புக்குச் செல்லவும்",
-    logoTag: "வேளாண்மையின் எதிர்காலத்தை வழிநடத்துகிறோம்.",
-    backHome: "முகப்புக்குத் திரும்பு",
-    language: "மொழி",
     badge: "AGRHI தனியுரிமை மற்றும் தரவுப் பாதுகாப்பு",
     title: ["உங்கள் தனியுரிமை", "AGRHIக்கு முக்கியமானது."],
     description:
@@ -106,13 +94,8 @@ const PRIVACY_TRANSLATIONS = {
     supportTitle: "உங்கள் தனியுரிமை குறித்து கேள்விகள் உள்ளதா?",
     supportText:
       "தனியுரிமைக் கேள்விகள், தரவுக் கோரிக்கைகள் அல்லது கவலைகளுக்கு AGRHIயைத் தொடர்புகொள்ளவும்.",
-    footer: "தனியுரிமைக் கொள்கை • Erasmus+ AGRHI திட்டம்",
   },
   hi: {
-    homeAria: "AGRHI होम पर जाएँ",
-    logoTag: "कृषि के भविष्य का नेतृत्व।",
-    backHome: "होम पर वापस जाएँ",
-    language: "भाषा",
     badge: "AGRHI गोपनीयता और डेटा सुरक्षा",
     title: ["आपकी गोपनीयता", "AGRHI के लिए महत्वपूर्ण है।"],
     description:
@@ -153,13 +136,8 @@ const PRIVACY_TRANSLATIONS = {
     supportTitle: "आपकी गोपनीयता के बारे में प्रश्न हैं?",
     supportText:
       "गोपनीयता प्रश्नों, डेटा अनुरोधों या चिंताओं के लिए AGRHI से संपर्क करें।",
-    footer: "गोपनीयता नीति • Erasmus+ AGRHI कार्यक्रम",
   },
   te: {
-    homeAria: "AGRHI హోమ్‌కు వెళ్లండి",
-    logoTag: "వ్యవసాయ భవిష్యత్తుకు నాయకత్వం.",
-    backHome: "హోమ్‌కు తిరిగి వెళ్లండి",
-    language: "భాష",
     badge: "AGRHI గోప్యత మరియు డేటా రక్షణ",
     title: ["మీ గోప్యత", "AGRHIకి ముఖ్యం."],
     description:
@@ -200,129 +178,8 @@ const PRIVACY_TRANSLATIONS = {
     supportTitle: "మీ గోప్యత గురించి ప్రశ్నలు ఉన్నాయా?",
     supportText:
       "గోప్యతా ప్రశ్నలు, డేటా అభ్యర్థనలు లేదా ఆందోళనల కోసం AGRHIని సంప్రదించండి.",
-    footer: "గోప్యతా విధానం • Erasmus+ AGRHI కార్యక్రమం",
   },
 };
-
-function getInitialLanguage() {
-  try {
-    const savedLanguage = localStorage.getItem(LANGUAGE_STORAGE_KEY);
-    return PRIVACY_TRANSLATIONS[savedLanguage] ? savedLanguage : "en";
-  } catch {
-    return "en";
-  }
-}
-
-function Icon({ name, size = 24 }) {
-  const props = {
-    width: size,
-    height: size,
-    viewBox: "0 0 24 24",
-    fill: "none",
-    stroke: "currentColor",
-    strokeWidth: "1.9",
-    strokeLinecap: "round",
-    strokeLinejoin: "round",
-    "aria-hidden": true,
-  };
-
-  const icons = {
-    leaf: (
-      <>
-        <path d="M20 4c-7.3.6-12.3 4.2-14.2 11C10.7 15.7 16.4 12.1 20 4Z" />
-        <path d="M5 20c2.1-5.4 5.7-9.2 10.7-11.3" />
-      </>
-    ),
-    shield: (
-      <>
-        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
-        <path d="m9 12 2 2 4-5" />
-      </>
-    ),
-    globe: (
-      <>
-        <circle cx="12" cy="12" r="9" />
-        <path d="M3 12h18" />
-        <path d="M12 3a15 15 0 0 1 0 18" />
-        <path d="M12 3a15 15 0 0 0 0 18" />
-      </>
-    ),
-    home: (
-      <>
-        <path d="m3 11 9-8 9 8" />
-        <path d="M5 10v10h14V10" />
-        <path d="M9 20v-6h6v6" />
-      </>
-    ),
-    database: (
-      <>
-        <ellipse cx="12" cy="5" rx="8" ry="3" />
-        <path d="M4 5v6c0 1.7 3.6 3 8 3s8-1.3 8-3V5" />
-        <path d="M4 11v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6" />
-      </>
-    ),
-    lock: (
-      <>
-        <rect x="5" y="10" width="14" height="11" rx="2" />
-        <path d="M8 10V7a4 4 0 0 1 8 0v3" />
-      </>
-    ),
-    map: (
-      <>
-        <path d="M12 21s6-5.2 6-11a6 6 0 1 0-12 0c0 5.8 6 11 6 11Z" />
-        <circle cx="12" cy="10" r="2" />
-      </>
-    ),
-    image: (
-      <>
-        <rect x="3" y="4" width="18" height="16" rx="2" />
-        <circle cx="9" cy="9" r="2" />
-        <path d="m21 15-5-5L5 20" />
-      </>
-    ),
-    users: (
-      <>
-        <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-        <circle cx="9" cy="7" r="4" />
-        <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-        <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-      </>
-    ),
-    clock: (
-      <>
-        <circle cx="12" cy="12" r="9" />
-        <path d="M12 7v5l3 2" />
-      </>
-    ),
-    cookie: (
-      <>
-        <path d="M20.5 13.2A8.5 8.5 0 1 1 10.8 3.5 4.8 4.8 0 0 0 20.5 13.2Z" />
-        <circle cx="8" cy="10" r=".7" fill="currentColor" stroke="none" />
-        <circle cx="11" cy="15" r=".7" fill="currentColor" stroke="none" />
-        <circle cx="6.5" cy="15.5" r=".7" fill="currentColor" stroke="none" />
-      </>
-    ),
-    mail: (
-      <>
-        <rect x="3" y="5" width="18" height="14" rx="2" />
-        <path d="m3 7 9 6 9-6" />
-      </>
-    ),
-    trash: (
-      <>
-        <path d="M3 6h18" />
-        <path d="M8 6V4h8v2" />
-        <path d="M19 6l-1 14H6L5 6" />
-        <path d="M10 11v5" />
-        <path d="M14 11v5" />
-      </>
-    ),
-    check: <path d="m5 12 4 4L19 6" />,
-    arrow: <path d="m9 18 6-6-6-6" />,
-  };
-
-  return <svg {...props}>{icons[name]}</svg>;
-}
 
 const policySections = [
   {
@@ -898,1215 +755,105 @@ function LocalizedPolicyContent({ content, language }) {
 }
 
 export default function Privacy() {
+  const { language } = useOutletContext();
+  const t = PRIVACY_TRANSLATIONS[language];
+  const [activePolicy, setActivePolicy] = useState(policySections[0].id);
+  const [readingProgress, setReadingProgress] = useState(0);
+  const policyContent = useRef(null);
+
   usePageMetadata({
     title: "Privacy Policy — AGRHI Farm Management",
     description: "Learn how the AGRHI Farm Management Application collects, uses, protects and manages personal and device data.",
-    path: "/privacy",
+    path: PRIVACY_PATH,
   });
-  const navigate = useNavigate();
-  const [language, setLanguage] = useState(getInitialLanguage);
-  const [activePolicy, setActivePolicy] = useState(policySections[0].id);
-  const [readingProgress, setReadingProgress] = useState(0);
-  const t = PRIVACY_TRANSLATIONS[language];
 
   useEffect(() => {
-    document.documentElement.lang = language;
+    const content = policyContent.current;
+    const sections = [...content.children].reverse();
+    const updateReadingPosition = () => {
+      const offset = 112;
+      const { top, height } = content.getBoundingClientRect();
+      const traversable = Math.max(height - window.innerHeight + offset, 1);
+      const current = sections.find((section) => section.getBoundingClientRect().top <= offset);
+      setActivePolicy(current?.id ?? policySections[0].id);
+      setReadingProgress(Math.min(100, Math.max(0, Math.round(100 * (offset - top) / traversable))));
+    };
 
-    try {
-      localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
-    } catch {
-      // Continue without browser storage.
-    }
+    updateReadingPosition();
+    window.addEventListener("scroll", updateReadingPosition, { passive: true });
+    window.addEventListener("resize", updateReadingPosition);
+    return () => {
+      window.removeEventListener("scroll", updateReadingPosition);
+      window.removeEventListener("resize", updateReadingPosition);
+    };
   }, [language]);
-
-  useEffect(() => {
-    const syncLanguageFromStorage = () => {
-      const storedLanguage = getInitialLanguage();
-      setLanguage((currentLanguage) =>
-        currentLanguage === storedLanguage ? currentLanguage : storedLanguage,
-      );
-    };
-
-    window.addEventListener("pageshow", syncLanguageFromStorage);
-    window.addEventListener("popstate", syncLanguageFromStorage);
-    window.addEventListener("storage", syncLanguageFromStorage);
-
-    return () => {
-      window.removeEventListener("pageshow", syncLanguageFromStorage);
-      window.removeEventListener("popstate", syncLanguageFromStorage);
-      window.removeEventListener("storage", syncLanguageFromStorage);
-    };
-  }, []);
-
-  const handleLanguageChange = (nextLanguage) => {
-    try {
-      localStorage.setItem(LANGUAGE_STORAGE_KEY, nextLanguage);
-    } catch {
-      // Continue without browser storage.
-    }
-
-    setLanguage(nextLanguage);
-  };
-
-  useEffect(() => {
-    const updateProgress = () => {
-      const content = document.querySelector(".privacy-content");
-      if (!content) return;
-      const start = content.offsetTop - 100;
-      const distance = Math.max(content.offsetHeight - window.innerHeight, 1);
-      setReadingProgress(Math.min(100, Math.max(0, ((window.scrollY - start) / distance) * 100)));
-    };
-    const observer = new IntersectionObserver((entries) => {
-      const visible = entries.filter(entry => entry.isIntersecting).sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
-      if (visible) setActivePolicy(visible.target.id);
-    }, { rootMargin: "-18% 0px -62% 0px", threshold: [0, 0.15, 0.4] });
-    policySections.forEach(section => {
-      const node = document.getElementById(section.id);
-      if (node) observer.observe(node);
-    });
-    updateProgress();
-    window.addEventListener("scroll", updateProgress, { passive: true });
-    window.addEventListener("resize", updateProgress);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("scroll", updateProgress);
-      window.removeEventListener("resize", updateProgress);
-    };
-  }, []);
 
   return (
     <>
-      <style>{`
-        @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap");
-
-        :root {
-          --green-950: #003f14;
-          --green-900: #00551b;
-          --green-800: #086925;
-          --green-700: #2f7d1f;
-          --green-600: #3f8f21;
-          --green-100: #eaf5e6;
-          --green-50: #f6faf3;
-          --text: #111811;
-          --muted: #667066;
-          --line: #dfe5dd;
-          --white: #ffffff;
-          --page-pad: clamp(20px, 4vw, 64px);
-          --shadow-soft: 0 16px 45px rgba(25, 60, 22, 0.11);
-          --shadow-green: 0 14px 28px rgba(0, 88, 28, 0.2);
-        }
-
-        * {
-          box-sizing: border-box;
-        }
-
-        html {
-          margin: 0;
-          padding: 0;
-          background: #f6f7f4;
-          scroll-behavior: smooth;
-        }
-
-        body {
-          margin: 0;
-          font-family: "Inter", Arial, sans-serif;
-          color: var(--text);
-          background: #f6f7f4;
-        }
-
-        button,
-        a {
-          font: inherit;
-        }
-
-        .privacy-page {
-          width: 100vw;
-          min-height: 100vh;
-          margin-left: calc(50% - 50vw);
-          margin-right: calc(50% - 50vw);
-          padding-top: 82px;
-          background:
-            radial-gradient(
-              circle at 88% 17%,
-              rgba(130, 187, 79, 0.19),
-              transparent 22%
-            ),
-            linear-gradient(
-              180deg,
-              #f7faf4 0%,
-              #ffffff 38%,
-              #f7faf4 100%
-            );
-        }
-
-        /* NAVBAR */
-
-        .privacy-nav {
-          height: 82px;
-          background: rgba(243, 242, 242, 0.96);
-          border-bottom: 1px solid #dfe5dd;
-          box-shadow: 0 2px 12px rgba(0, 0, 0, 0.05);
-          position: fixed;
-          top: 0;
-          left: 0;
-          right: 0;
-          z-index: 50;
-          backdrop-filter: blur(12px);
-        }
-
-        .privacy-nav-inner {
-          width: calc(100% - (var(--page-pad) * 2));
-          height: 100%;
-          margin: 0 auto;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 20px;
-        }
-
-        .privacy-logo {
-          display: inline-flex;
-          align-items: center;
-          gap: 13px;
-          cursor: pointer;
-          border: 0;
-          background: transparent;
-          padding: 0;
-          color: inherit;
-        }
-
-        .privacy-logo-mark {
-          width: 58px;
-          height: 58px;
-          flex: 0 0 58px;
-          border-radius: 50%;
-          overflow: hidden;
-          background: white;
-          border: 1px solid #dfe5dd;
-          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
-        }
-
-        .privacy-logo-mark img {
-          width: 100%;
-          height: 100%;
-          object-fit: cover;
-          display: block;
-        }
-
-        .privacy-logo-copy {
-          display: flex;
-          flex-direction: column;
-          text-align: left;
-        }
-
-        .privacy-logo-name {
-          color: #397d21;
-          font-size: 30px;
-          line-height: 0.9;
-          font-weight: 900;
-        }
-
-        .privacy-logo-tag {
-          margin-top: 6px;
-          color: #777d76;
-          font-size: 10px;
-          white-space: nowrap;
-        }
-
-        .home-button {
-          height: 44px;
-          border: 1px solid #cfd8cc;
-          border-radius: 999px;
-          padding: 0 20px;
-          background: white;
-          color: var(--green-900);
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          gap: 9px;
-          font-weight: 700;
-          cursor: pointer;
-          transition:
-            transform 0.2s ease,
-            box-shadow 0.2s ease,
-            border-color 0.2s ease;
-        }
-
-        .home-button:hover {
-          transform: translateY(-1px);
-          border-color: var(--green-700);
-          box-shadow: 0 7px 18px rgba(30, 80, 25, 0.12);
-        }
-
-        .privacy-nav-actions {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-        }
-
-        .language-dropdown { position: relative; }
-
-        .language-trigger {
-          min-height: 42px;
-          padding: 0 12px;
-          border: 1px solid #d6e2d2;
-          border-radius: 999px;
-          color: var(--green-900);
-          background: rgba(255, 255, 255, 0.9);
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          font: inherit;
-          font-size: 13px;
-          font-weight: 700;
-          cursor: pointer;
-          transition: border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
-        }
-
-        .language-trigger:hover,
-        .language-dropdown.open .language-trigger {
-          border-color: #9fc294;
-          background: white;
-          box-shadow: 0 8px 22px rgba(24, 73, 32, 0.1);
-        }
-
-        .language-trigger:focus-visible,
-        .language-option:focus-visible {
-          outline: 2px solid var(--green-600);
-          outline-offset: 2px;
-        }
-
-        .language-menu {
-          position: absolute;
-          z-index: 50;
-          top: calc(100% + 10px);
-          right: 0;
-          width: 190px;
-          padding: 7px;
-          border: 1px solid #dbe7d7;
-          border-radius: 15px;
-          background: rgba(255, 255, 255, 0.98);
-          box-shadow: 0 18px 45px rgba(20, 62, 27, 0.16);
-          animation: language-menu-in 160ms ease-out;
-        }
-
-        @keyframes language-menu-in {
-          from { opacity: 0; transform: translateY(-6px) scale(0.98); }
-          to { opacity: 1; transform: translateY(0) scale(1); }
-        }
-
-        .language-option {
-          width: 100%;
-          min-height: 42px;
-          padding: 0 10px;
-          border: 0;
-          border-radius: 10px;
-          color: #314a34;
-          background: transparent;
-          display: grid;
-          grid-template-columns: 32px 1fr 16px;
-          align-items: center;
-          gap: 8px;
-          text-align: left;
-          font: inherit;
-          font-size: 13px;
-          font-weight: 700;
-          cursor: pointer;
-        }
-
-        .language-option:hover,
-        .language-option.selected { color: var(--green-900); background: #eef7e9; }
-        .language-option svg { justify-self: end; }
-        .language-code { color: #7b8e7d; font-size: 9px; letter-spacing: 0.08em; }
-
-        /* HERO */
-
-        .privacy-hero {
-          position: relative;
-          overflow: hidden;
-          padding: 72px var(--page-pad) 120px;
-          background:
-            linear-gradient(
-              90deg,
-              rgba(255, 255, 255, 0.98) 0%,
-              rgba(255, 255, 255, 0.91) 43%,
-              rgba(245, 250, 240, 0.76) 100%
-            ),
-            linear-gradient(
-              180deg,
-              #fbfcfa 0%,
-              #eef4e9 55%,
-              #dcebd0 100%
-            );
-        }
-
-        .privacy-hero::before {
-          content: "";
-          position: absolute;
-          width: 520px;
-          height: 520px;
-          right: -110px;
-          top: -190px;
-          border-radius: 50%;
-          background: rgba(86, 152, 48, 0.12);
-        }
-
-        .privacy-hero::after {
-          content: "";
-          position: absolute;
-          width: 380px;
-          height: 380px;
-          right: 115px;
-          bottom: -270px;
-          border-radius: 50%;
-          background: rgba(0, 85, 27, 0.08);
-        }
-
-        .privacy-hero-inner {
-          max-width: 1160px;
-          margin: 0 auto;
-          position: relative;
-          z-index: 2;
-          display: grid;
-          grid-template-columns: minmax(0, 1.25fr) minmax(280px, 0.75fr);
-          gap: 70px;
-          align-items: center;
-        }
-
-        .privacy-badge {
-          width: max-content;
-          display: inline-flex;
-          align-items: center;
-          gap: 9px;
-          padding: 8px 14px;
-          border-radius: 999px;
-          background: #e9f5e4;
-          border: 1px solid #d1e8c8;
-          color: var(--green-800);
-          font-size: 13px;
-          font-weight: 800;
-          margin-bottom: 22px;
-        }
-
-        .privacy-title {
-          margin: 0;
-          max-width: 700px;
-          color: var(--green-950);
-          font-size: clamp(42px, 5vw, 68px);
-          line-height: 0.98;
-          font-weight: 900;
-          letter-spacing: -1.8px;
-        }
-
-        .privacy-title span {
-          display: block;
-          color: #377f20;
-        }
-
-        .privacy-description {
-          max-width: 690px;
-          margin: 24px 0 0;
-          color: #425042;
-          font-size: 16px;
-          line-height: 1.75;
-          font-weight: 500;
-        }
-
-        .effective-date {
-          display: inline-flex;
-          margin-top: 20px;
-          padding: 8px 12px;
-          border: 1px solid #d6e5d0;
-          background: rgba(255, 255, 255, 0.8);
-          color: #61705f;
-          border-radius: 999px;
-          font-size: 12px;
-          font-weight: 700;
-        }
-
-        .hero-security-card {
-          padding: 30px;
-          border-radius: 24px;
-          color: white;
-          background: linear-gradient(145deg, #087027, #004c18);
-          box-shadow: 0 24px 55px rgba(0, 78, 23, 0.24);
-          position: relative;
-          overflow: hidden;
-        }
-
-        .hero-security-card::after {
-          content: "";
-          position: absolute;
-          width: 170px;
-          height: 170px;
-          right: -70px;
-          bottom: -75px;
-          border-radius: 50%;
-          background: rgba(255, 255, 255, 0.09);
-        }
-
-        .hero-security-icon {
-          width: 62px;
-          height: 62px;
-          border-radius: 18px;
-          background: rgba(255, 255, 255, 0.15);
-          display: grid;
-          place-items: center;
-          margin-bottom: 22px;
-        }
-
-        .hero-security-card h3 {
-          margin: 0 0 10px;
-          font-size: 21px;
-          line-height: 1.2;
-        }
-
-        .hero-security-card p {
-          margin: 0;
-          color: rgba(255, 255, 255, 0.85);
-          font-size: 14px;
-          line-height: 1.7;
-        }
-
-        /* MAIN */
-
-        .privacy-content {
-          max-width: 1160px;
-          margin: -62px auto 0;
-          padding: 0 var(--page-pad) 75px;
-          position: relative;
-          z-index: 5;
-        }
-
-        .privacy-main-grid {
-          display: grid;
-          grid-template-columns: minmax(0, 1.45fr) minmax(280px, 0.55fr);
-          gap: 28px;
-          align-items: start;
-        }
-
-        .policy-column {
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-        }
-
-        .policy-card,
-        .side-card {
-          background: rgba(255, 255, 255, 0.97);
-          border: 1px solid #e1e7df;
-          box-shadow: var(--shadow-soft);
-        }
-
-        .policy-card {
-          border-radius: 18px;
-          padding: 30px 32px;
-          scroll-margin-top: 102px;
-        }
-
-        .policy-heading {
-          display: flex;
-          align-items: flex-start;
-          gap: 15px;
-          margin-bottom: 18px;
-        }
-
-        .policy-icon {
-          width: 46px;
-          height: 46px;
-          flex: 0 0 46px;
-          border-radius: 13px;
-          display: grid;
-          place-items: center;
-          color: var(--green-800);
-          background: var(--green-100);
-        }
-
-        .policy-card h2 {
-          margin: 3px 0 0;
-          color: var(--green-950);
-          font-size: 21px;
-          line-height: 1.3;
-        }
-
-        .policy-body {
-          color: #526052;
-          font-size: 14px;
-          line-height: 1.75;
-        }
-
-        .policy-body p {
-          margin: 0 0 14px;
-        }
-
-        .policy-body p:last-child {
-          margin-bottom: 0;
-        }
-
-        .policy-body ul {
-          margin: 0 0 14px;
-          padding-left: 21px;
-        }
-
-        .policy-body li {
-          margin-bottom: 8px;
-        }
-
-        .policy-body strong {
-          color: #29482a;
-        }
-
-        .policy-body a {
-          color: var(--green-800);
-          font-weight: 700;
-          text-decoration: none;
-        }
-
-        .policy-body a:hover {
-          text-decoration: underline;
-        }
-
-        /* SIDE */
-
-        .side-column {
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-          position: sticky;
-          top: 98px;
-          max-height: calc(100vh - 114px);
-          overflow-y: auto;
-          overscroll-behavior: contain;
-          padding-right: 5px;
-          scrollbar-width: thin;
-          scrollbar-color: #b8cdb2 transparent;
-        }
-
-        .side-column::-webkit-scrollbar { width: 5px; }
-        .side-column::-webkit-scrollbar-thumb {
-          border-radius: 999px;
-          background: #b8cdb2;
-        }
-
-        .quick-links-card { order: -1; }
-
-        .side-card {
-          border-radius: 18px;
-          padding: 26px;
-        }
-
-        .side-title {
-          display: flex;
-          align-items: center;
-          gap: 11px;
-          color: var(--green-950);
-          margin-bottom: 16px;
-        }
-
-        .side-title-icon {
-          width: 38px;
-          height: 38px;
-          border-radius: 11px;
-          display: grid;
-          place-items: center;
-          color: var(--green-700);
-          background: var(--green-100);
-        }
-
-        .side-title h3 {
-          margin: 0;
-          font-size: 17px;
-        }
-
-        .summary-list {
-          list-style: none;
-          padding: 0;
-          margin: 0;
-          display: flex;
-          flex-direction: column;
-          gap: 11px;
-        }
-
-        .summary-list li {
-          display: flex;
-          align-items: flex-start;
-          gap: 9px;
-          color: #586458;
-          font-size: 13px;
-          line-height: 1.5;
-        }
-
-        .summary-check {
-          width: 21px;
-          height: 21px;
-          flex: 0 0 21px;
-          border-radius: 50%;
-          margin-top: 1px;
-          color: var(--green-700);
-          background: #edf7e9;
-          display: grid;
-          place-items: center;
-        }
-
-        .quick-links {
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-
-        .quick-links a {
-          padding: 10px 11px;
-          border-radius: 9px;
-          color: #4f5d4f;
-          font-size: 12px;
-          font-weight: 700;
-          text-decoration: none;
-          transition:
-            background 0.2s ease,
-            color 0.2s ease;
-        }
-
-        .quick-links a:hover {
-          background: #eef6ea;
-          color: var(--green-800);
-        }
-
-        .deletion-card {
-          background: linear-gradient(145deg, #f5faf2, #ffffff);
-        }
-
-        .deletion-card p {
-          margin: 0 0 16px;
-          color: #5e685e;
-          font-size: 13px;
-          line-height: 1.65;
-        }
-
-        .deletion-link {
-          min-height: 42px;
-          width: 100%;
-          border-radius: 10px;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          gap: 8px;
-          padding: 0 14px;
-          background: var(--green-800);
-          color: white;
-          text-decoration: none;
-          font-size: 13px;
-          font-weight: 800;
-          box-shadow: var(--shadow-green);
-        }
-
-        /* SUPPORT */
-
-        .support-card {
-          margin-top: 28px;
-          padding: 28px 32px;
-          border-radius: 18px;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 30px;
-          background: linear-gradient(135deg, #006123, #004b19);
-          color: white;
-          box-shadow: 0 16px 36px rgba(0, 73, 24, 0.18);
-        }
-
-        .support-copy {
-          display: flex;
-          align-items: center;
-          gap: 17px;
-        }
-
-        .support-icon {
-          width: 50px;
-          height: 50px;
-          flex: 0 0 50px;
-          border-radius: 14px;
-          background: rgba(255, 255, 255, 0.14);
-          display: grid;
-          place-items: center;
-        }
-
-        .support-card h3 {
-          margin: 0 0 4px;
-          font-size: 17px;
-        }
-
-        .support-card p {
-          margin: 0;
-          color: rgba(255, 255, 255, 0.78);
-          font-size: 13px;
-        }
-
-        .support-link {
-          flex: 0 0 auto;
-          min-height: 43px;
-          padding: 0 18px;
-          border-radius: 999px;
-          background: white;
-          color: #00551b;
-          font-size: 13px;
-          font-weight: 800;
-          text-decoration: none;
-          display: inline-flex;
-          align-items: center;
-          gap: 7px;
-        }
-
-        /* FOOTER */
-
-        .privacy-footer {
-          padding: 28px var(--page-pad);
-          border-top: 1px solid #e1e6df;
-          background: #f4f6f2;
-          text-align: center;
-          color: #737c72;
-          font-size: 12px;
-          line-height: 1.6;
-        }
-
-        .privacy-footer strong {
-          color: var(--green-800);
-        }
-
-        /* RESPONSIVE */
-
-        @media (max-width: 950px) {
-          .privacy-hero-inner,
-          .privacy-main-grid {
-            grid-template-columns: 1fr;
-          }
-
-          .privacy-hero {
-            padding-bottom: 105px;
-          }
-
-          .hero-security-card {
-            max-width: 520px;
-          }
-
-          .side-column {
-            position: static;
-            max-height: none;
-            overflow: visible;
-            padding-right: 0;
-          }
-
-          .quick-links-card {
-            display: none;
-          }
-        }
-
-        @media (max-width: 640px) {
-          :root {
-            --page-pad: 16px;
-          }
-
-          .privacy-nav {
-            height: 74px;
-          }
-
-          .privacy-logo-mark {
-            width: 48px;
-            height: 48px;
-            flex-basis: 48px;
-          }
-
-          .privacy-logo-name {
-            font-size: 25px;
-          }
-
-          .privacy-logo-tag {
-            display: none;
-          }
-
-          .home-button {
-            width: 43px;
-            height: 43px;
-            min-width: 43px;
-            padding: 0;
-          }
-
-          .home-button span {
-            display: none;
-          }
-
-          .privacy-nav-actions {
-            gap: 7px;
-          }
-
-          .language-trigger { padding: 0 10px; font-size: 12px; }
-          .language-trigger > svg { display: none; }
-          .language-menu { right: -42px; width: 180px; }
-
-          .privacy-hero {
-            padding-top: 48px;
-            padding-bottom: 92px;
-          }
-
-          .privacy-title {
-            font-size: 42px;
-            letter-spacing: -1px;
-          }
-
-          .privacy-description {
-            font-size: 14px;
-          }
-
-          .privacy-content {
-            margin-top: -48px;
-          }
-
-          .policy-card {
-            padding: 23px 18px;
-            border-radius: 16px;
-          }
-
-          .policy-card h2 {
-            font-size: 19px;
-          }
-
-          .side-card {
-            padding: 22px 19px;
-          }
-
-          .support-card {
-            padding: 24px 20px;
-            flex-direction: column;
-            align-items: flex-start;
-          }
-
-          .support-link {
-            width: 100%;
-            justify-content: center;
-          }
-        }
-      `}</style>
-
-      <style>{`
-        .privacy-v2 { background: #f4f7f2; }
-        .privacy-v2 .privacy-nav { background: rgba(249,251,248,.96); border-bottom-color: #dce6da; box-shadow: none; backdrop-filter: blur(18px); }
-        .privacy-progress { position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; overflow: hidden; }
-        .privacy-progress span { display: block; height: 100%; background: linear-gradient(90deg,#74b94a,#0d6b2b); transition: width 100ms linear; }
-        .privacy-v2 .privacy-hero { min-height: 520px; padding: clamp(72px,9vw,122px) 0 118px; color: white; background: radial-gradient(circle at 78% 28%,rgba(150,202,91,.28),transparent 26%),linear-gradient(135deg,#063f1a,#08702b); }
-        .privacy-v2 .privacy-hero-inner { grid-template-columns: minmax(0,1.2fr) minmax(310px,.65fr); gap: clamp(50px,8vw,110px); }
-        .privacy-v2 .privacy-badge { color: #d8efc1; border-color: rgba(255,255,255,.22); background: rgba(255,255,255,.1); }
-        .privacy-v2 .privacy-title { max-width: 760px; color: white; font-size: clamp(46px,6.4vw,82px); line-height: .98; letter-spacing: -3px; }
-        .privacy-v2 .privacy-title span { color: #b9dd91; }
-        .privacy-v2 .privacy-description { color: rgba(255,255,255,.78); font-size: 17px; }
-        .privacy-v2 .effective-date { color: white; border-color: rgba(255,255,255,.2); background: rgba(255,255,255,.1); }
-        .privacy-v2 .hero-security-card { padding: 34px; border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.1); box-shadow: none; backdrop-filter: blur(14px); }
-        .privacy-v2 .privacy-content { max-width: 1500px; margin: 0 auto; padding-top: clamp(65px,8vw,105px); }
-        .privacy-v2 .privacy-main-grid { grid-template-columns: 260px minmax(0,1fr) 300px; gap: clamp(22px,3vw,44px); }
-        .privacy-v2 .policy-column { gap: 22px; min-width: 0; }
-        .privacy-v2 .policy-card { padding: clamp(25px,4vw,42px); border-color: #dbe5d8; border-radius: 20px; background: white; box-shadow: 0 8px 28px rgba(24,63,27,.055); }
-        .privacy-v2 .policy-heading { padding-bottom: 20px; margin-bottom: 24px; border-bottom: 1px solid #e5ece3; align-items: center; }
-        .privacy-v2 .policy-icon { width: 48px; height: 48px; flex-basis: 48px; border-radius: 14px; }
-        .privacy-v2 .policy-heading h2 { font-size: clamp(19px,2vw,24px); }
-        .privacy-v2 .policy-body { max-width: 760px; font-size: 15px; line-height: 1.85; }
-        .privacy-v2 .policy-toc { align-self: stretch; position: relative; min-width: 0; }
-        .privacy-v2 .policy-toc .quick-links-card { position: sticky; top: 102px; overflow: visible; }
-        .privacy-v2 .side-column { position: sticky; top: 102px; align-self: start; max-height: none; overflow: visible; padding-right: 0; gap: 14px; }
-        .privacy-v2 .side-card { padding: 22px; border-radius: 18px; box-shadow: 0 8px 25px rgba(24,63,27,.06); }
-        .privacy-v2 .quick-links-card { overflow: visible; }
-        .privacy-v2 .quick-links a { position: relative; padding: 10px 12px 10px 34px; line-height: 1.35; }
-        .privacy-v2 .quick-links a::before { content: ''; position: absolute; left: 13px; top: 16px; width: 7px; height: 7px; border: 1px solid #9eb698; border-radius: 50%; }
-        .privacy-v2 .quick-links a.active { color: #07551f; background: #edf6e9; }
-        .privacy-v2 .quick-links a.active::before { border-color: #2f7d1f; background: #2f7d1f; box-shadow: 0 0 0 4px #deedd8; }
-        .privacy-v2 .support-card { margin-top: 42px; padding: 34px 38px; border-radius: 20px; }
-        .privacy-v2 .privacy-footer { background: #eef2ec; }
-        @media (max-width: 1180px) {
-          .privacy-v2 .privacy-main-grid { grid-template-columns: 245px minmax(0,1fr); }
-          .privacy-v2 .policy-toc { grid-column: 1; grid-row: 1; }
-          .privacy-v2 .policy-column { grid-column: 2; grid-row: 1; }
-          .privacy-v2 .side-column { position: static; grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: 1fr 1fr; }
-        }
-        @media (max-width: 760px) {
-          .privacy-v2 .privacy-hero { min-height: auto; padding-bottom: 80px; }
-          .privacy-v2 .privacy-main-grid { grid-template-columns: 1fr; }
-          .privacy-v2 .policy-toc { grid-column: 1; grid-row: 1; }
-          .privacy-v2 .policy-toc .quick-links-card { display: block; position: static; max-height: none; overflow: visible; }
-          .privacy-v2 .policy-column { grid-column: 1; grid-row: 2; }
-          .privacy-v2 .side-column { grid-column: 1; grid-row: 3; display: grid; grid-template-columns: 1fr; }
-          .privacy-v2 .quick-links { display: grid; grid-template-columns: 1fr 1fr; }
-        }
-        @media (max-width: 640px) {
-          .privacy-v2 { padding-top: 74px; }
-          .privacy-v2 .privacy-title { font-size: 43px; letter-spacing: -1.8px; }
-          .privacy-v2 .privacy-hero { padding-top: 55px; }
-          .privacy-v2 .privacy-content { padding-top: 34px; }
-          .privacy-v2 .quick-links { grid-template-columns: 1fr; max-height: 260px; overflow-y: auto; }
-          .privacy-v2 .policy-card { padding: 24px 19px; }
-        }
-      `}</style>
-
-      <main className="privacy-page privacy-v2">
-        <nav className="privacy-nav">
-          <div className="privacy-nav-inner">
-            <button
-              type="button"
-              className="privacy-logo"
-              onClick={() => navigate("/")}
-              aria-label={t.homeAria}
-            >
-              <div className="privacy-logo-mark">
-                <img src={LOGO_SRC} alt="AGRHI logo" />
-              </div>
-
-              <div className="privacy-logo-copy">
-                <span className="privacy-logo-name">Farmlead</span>
-                <span className="privacy-logo-tag">{t.logoTag}</span>
-              </div>
-            </button>
-
-            <div className="privacy-nav-actions">
-              <LanguageDropdown
-                language={language}
-                label={t.language}
-                onChange={handleLanguageChange}
-              />
-
-              <button
-                type="button"
-                className="home-button"
-                onClick={() => navigate("/")}
-              >
-                <Icon name="home" size={18} />
-                <span>{t.backHome}</span>
-              </button>
-            </div>
+      <AccountNavigation />
+      <article className="account-page notranslate" translate="no">
+        <AccountIntro
+          titleClassName="privacy-title"
+          label={t.badge}
+          title={<>{t.title[0]} <em>{t.title[1]}</em></>}
+          description={t.description}
+          note={t.effectiveDate}
+          highlightTitle={t.transparencyTitle}
+          highlightText={t.transparencyText}
+          jumpTo="#policy-sections"
+          jumpLabel={t.policySections}
+        />
+
+        <div className="account-page-overview">
+          <div className="home-shell account-page-grid">
+            <section className="account-page-info">
+              <div className="account-page-heading"><ShieldCheck aria-hidden="true" /><h2>{t.glance}</h2></div>
+              <ul className="account-page-list privacy-summary">
+                {t.summary.map((item) => <li key={item}><Check aria-hidden="true" />{item}</li>)}
+              </ul>
+            </section>
+            <section className="account-page-info">
+              <div className="account-page-heading"><Trash2 aria-hidden="true" /><h2>{t.deleteTitle}</h2></div>
+              <p>{t.deleteText}</p>
+              <Link className="home-button home-button--secondary" to={DELETE_ACCOUNT_PATH}>
+                {t.deleteLink}<ArrowRight aria-hidden="true" />
+              </Link>
+            </section>
           </div>
-          <div className="privacy-progress" aria-hidden="true"><span style={{ width: `${readingProgress}%` }} /></div>
-        </nav>
-
-        <section className="privacy-hero">
-          <div className="privacy-hero-inner">
-            <div>
-              <div className="privacy-badge">
-                <Icon name="leaf" size={16} />
-                {t.badge}
-              </div>
-
-              <h1 className="privacy-title">
-                {t.title[0]}
-                <span>{t.title[1]}</span>
-              </h1>
-
-              <p className="privacy-description">{t.description}</p>
-
-              <div className="effective-date">{t.effectiveDate}</div>
-            </div>
-
-            <div className="hero-security-card">
-              <div className="hero-security-icon">
-                <Icon name="shield" size={31} />
-              </div>
-
-              <h3>{t.transparencyTitle}</h3>
-
-              <p>{t.transparencyText}</p>
-            </div>
-          </div>
-        </section>
-
-        <section className="privacy-content">
-          <div className="privacy-main-grid">
-            <aside className="policy-toc" aria-label={t.policySections}>
-              <div className="side-card quick-links-card">
-                <div className="side-title">
-                  <div className="side-title-icon"><Icon name="database" size={20} /></div>
-                  <h3>{t.policySections}</h3>
-                </div>
-                <div className="quick-links">
-                  {policySections.map((section, index) => (
-                    <a className={activePolicy === section.id ? "active" : ""} aria-current={activePolicy === section.id ? "location" : undefined} key={section.id} href={`#${section.id}`}>
-                      {t.sectionTitles[index]}
-                    </a>
-                  ))}
-                </div>
-              </div>
-            </aside>
-
-            <div className="policy-column">
-              {policySections.map((section, index) => (
-                <AnimatedContent key={section.id} delay={Math.min(index, 3) * 0.035}>
-                <article className="policy-card" id={section.id}>
-                  <div className="policy-heading">
-                    <div className="policy-icon">
-                      <Icon name={section.icon} size={23} />
-                    </div>
-
-                    <h2>{t.sectionTitles[index]}</h2>
-                  </div>
-
-                  <div className="policy-body">
-                    {language === "en" ? (
-                      section.content
-                    ) : (
-                      <LocalizedPolicyContent
-                        content={POLICY_CONTENT_TRANSLATIONS[language][index]}
-                        language={language}
-                      />
-                    )}
-                  </div>
-                </article>
-                </AnimatedContent>
-              ))}
-            </div>
-
-            <aside className="side-column">
-              <div className="side-card">
-                <div className="side-title">
-                  <div className="side-title-icon">
-                    <Icon name="shield" size={20} />
-                  </div>
-                  <h3>{t.glance}</h3>
-                </div>
-
-                <ul className="summary-list">
-                  {t.summary.map((item) => (
-                    <li key={item}>
-                      <span className="summary-check">
-                        <Icon name="check" size={12} />
-                      </span>
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              <div className="side-card deletion-card">
-                <div className="side-title">
-                  <div className="side-title-icon">
-                    <Icon name="trash" size={20} />
-                  </div>
-                  <h3>{t.deleteTitle}</h3>
-                </div>
-
-                <p>{t.deleteText}</p>
-
-                <a className="deletion-link" href="/delete-account">
-                  {t.deleteLink}
-                  <Icon name="arrow" size={15} />
-                </a>
-              </div>
-            </aside>
-          </div>
-
-          <div className="support-card">
-            <div className="support-copy">
-              <div className="support-icon">
-                <Icon name="mail" size={23} />
-              </div>
-
-              <div>
-                <h3>{t.supportTitle}</h3>
-                <p>{t.supportText}</p>
-              </div>
-            </div>
-
-            <a className="support-link" href="mailto:support@farmlead.in">
-              support@farmlead.in
-              <Icon name="arrow" size={15} />
-            </a>
-          </div>
-        </section>
-
-        <footer className="privacy-footer">
-          <strong>AGRHI by Farmlead</strong>
-          <br />
-          {t.footer}
-        </footer>
-      </main>
-    </>
-  );
-}
-
-function LanguageDropdown({ language, label, onChange }) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef(null);
-  const optionRefs = useRef([]);
-  const selected = LANGUAGES.find((item) => item.code === language) ?? LANGUAGES[0];
-
-  useEffect(() => {
-    if (!open) return undefined;
-
-    const handlePointerDown = (event) => {
-      if (!rootRef.current?.contains(event.target)) setOpen(false);
-    };
-    const handleKeyDown = (event) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-        rootRef.current?.querySelector("button")?.focus();
-      }
-    };
-
-    document.addEventListener("pointerdown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [open]);
-
-  const moveFocus = (direction) => {
-    const current = optionRefs.current.indexOf(document.activeElement);
-    const next = (current + direction + LANGUAGES.length) % LANGUAGES.length;
-    optionRefs.current[next]?.focus();
-  };
-
-  return (
-    <div className={`language-dropdown ${open ? "open" : ""}`} ref={rootRef}>
-      <button
-        type="button"
-        className="language-trigger"
-        aria-label={label}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        onKeyDown={(event) => {
-          if (["ArrowDown", "ArrowUp"].includes(event.key)) {
-            event.preventDefault();
-            setOpen(true);
-            requestAnimationFrame(() => optionRefs.current[language === "en" ? 0 : LANGUAGES.findIndex((item) => item.code === language)]?.focus());
-          }
-        }}
-      >
-        <Icon name="globe" size={17} />
-        <span>{selected.label}</span>
-      </button>
-
-      {open && (
-        <div className="language-menu" role="listbox" aria-label={label}>
-          {LANGUAGES.map((item, index) => (
-            <button
-              type="button"
-              role="option"
-              aria-selected={item.code === language}
-              className={`language-option ${item.code === language ? "selected" : ""}`}
-              key={item.code}
-              ref={(node) => { optionRefs.current[index] = node; }}
-              onKeyDown={(event) => {
-                if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-                  event.preventDefault();
-                  moveFocus(event.key === "ArrowDown" ? 1 : -1);
-                }
-              }}
-              onClick={() => {
-                onChange(item.code);
-                setOpen(false);
-              }}
-            >
-              <span className="language-code">{item.code.toUpperCase()}</span>
-              <span>{item.label}</span>
-              {item.code === language && <Icon name="check" size={15} />}
-            </button>
-          ))}
         </div>
-      )}
-    </div>
+
+        <div className="home-shell account-page-body privacy-layout">
+          <nav className="privacy-contents" id="policy-sections" tabIndex={-1} aria-label={t.policySections}>
+            <p>{t.policySections}</p>
+            <div className="privacy-reading-progress" aria-hidden="true"><span style={{ width: `${readingProgress}%` }} /></div>
+            <ul>
+              {policySections.map(({ id }, index) => (
+                <li key={id}>
+                  <a href={`#${id}`} aria-current={activePolicy === id ? "location" : undefined}>{t.sectionTitles[index]}</a>
+                </li>
+              ))}
+            </ul>
+          </nav>
+          <div className="privacy-policy" ref={policyContent}>
+            {policySections.map(({ id, icon, content }, index) => {
+              const Icon = policyIcons[icon];
+              return (
+                <section className="privacy-policy-section" key={id} id={id} tabIndex={-1} aria-labelledby={`privacy-title-${id}`}>
+                  <div className="account-page-heading">
+                    <Icon aria-hidden="true" /><h2 id={`privacy-title-${id}`}>{t.sectionTitles[index]}</h2>
+                  </div>
+                  <div className="privacy-policy-copy">
+                    {language === "en" ? content : <LocalizedPolicyContent content={POLICY_CONTENT_TRANSLATIONS[language][index]} language={language} />}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
+        <div className="home-shell">
+          <AccountSupport title={t.supportTitle} description={t.supportText} />
+        </div>
+      </article>
+    </>
   );
 }

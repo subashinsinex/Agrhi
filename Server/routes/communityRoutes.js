@@ -56,6 +56,26 @@ router.get("/getPosts", jwtChecker, async (req, res) => {
   }
 });
 
+function memberHandler(handler) {
+  return async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    try {
+      res.json(await handler(req));
+    } catch (error) {
+      if (error.status) return res.status(error.status).json({ message: error.message });
+      console.error('Community member request failed', { code: error.code });
+      res.status(500).json({ message: 'Community member unavailable. Please try again.' });
+    }
+  };
+}
+
+router.get('/posts/:postId/author', jwtChecker, memberHandler(req =>
+  communityServices.getMember(req.user_id, req.params.postId, req.query.page)));
+router.put('/posts/:postId/author/follow', jwtChecker, memberHandler(req =>
+  communityServices.setMemberFollow(req.user_id, req.params.postId, true)));
+router.delete('/posts/:postId/author/follow', jwtChecker, memberHandler(req =>
+  communityServices.setMemberFollow(req.user_id, req.params.postId, false)));
+
 // ─── Create Post ──────────────────────────────────────────────────
 
 router.post(
@@ -191,14 +211,15 @@ router.delete(
 
 // ─── Stream Video ─────────────────────────────────────────────────
 
-router.get("/stream/:filename", (req, res) => {
+router.get("/stream/:filename", jwtChecker, (req, res) => {
+  res.set("Cache-Control", "private, no-store");
   const { filename } = req.params;
 
   if (!/^[\w\-]+\.mp4$/.test(filename)) {
     return res.status(400).json({ message: "Invalid filename" });
   }
 
-  communityServices.isMediaVisible(`/uploads/community/videos/compressed/${filename}`)
+  communityServices.isMediaVisible(req.user_id, `/uploads/community/videos/compressed/${filename}`)
     .then((visible) => {
       if (!visible) return res.sendStatus(404);
       streamVideo(req, res, filename);

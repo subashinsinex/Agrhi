@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { axiosInstance } from "../api/login";
 import { Search, Plus, Trash2, Edit, ExternalLink, MapPin } from "lucide-react";
@@ -10,6 +11,7 @@ const apiBase = `${SERVER_ADDR}/api/subsidies`;
 // --- State mapping logic is now handled by the backend's JOIN query ---
 
 const Subsidies = () => {
+  const [view, setView] = useRecordView("subsidies");
   const [subsidies, setSubsidies] = useState([]);
   const [q, setQ] = useState("");
   const [showForm, setShowForm] = useState(false);
@@ -216,10 +218,10 @@ const Subsidies = () => {
   // --- Styles ---
 
   const directoryStyles = `
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap');
+
     
     .directory-bg {
-      font-family: 'Inter', sans-serif;
+      font-family: var(--ops-font);
       padding: 30px;
       background: transparent; /* Transparent to show Three.js background */
       min-height: 100vh;
@@ -256,7 +258,7 @@ const Subsidies = () => {
       transition: border-color 0.2s;
     }
     .search-box input:focus {
-      border-color: rgba(5, 82, 25, 1);
+      border-color: var(--ops-primary);
       outline: none;
     }
     .search-box svg {
@@ -270,7 +272,7 @@ const Subsidies = () => {
     }
     
     .add-btn {
-      background: rgba(5, 82, 25, 1);
+      background: var(--ops-primary);
       color: #fff;
       border: none;
       border-radius: 20px;
@@ -284,7 +286,7 @@ const Subsidies = () => {
       align-items: center;
     }
     .add-btn:hover {
-      background: rgba(5, 82, 25, 1);
+      background: var(--ops-primary);
       transform: translateY(-1px);
     }
     .add-btn svg {
@@ -324,7 +326,7 @@ const Subsidies = () => {
       border-radius: 16px;
       padding: 25px;
       box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.05), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
-      border-left: 5px solid rgba(5, 82, 25, 1); /* Primary color border */
+      border-left: 5px solid var(--ops-primary); /* Primary color border */
       transition: transform 0.2s ease, box-shadow 0.2s ease;
       cursor: pointer; 
     }
@@ -455,7 +457,7 @@ const Subsidies = () => {
       justify-content: space-between;
     }
     .save-btn, .action-btn {
-      background: rgba(5, 82, 25, 1);
+      background: var(--ops-primary);
       color: #fff;
       border: none;
       padding: 10px 20px;
@@ -473,7 +475,7 @@ const Subsidies = () => {
       font-weight: 600;
       cursor: pointer;
     }
-    .save-btn:hover, .action-btn:hover { background: rgba(5, 82, 25, 1); }
+    .save-btn:hover, .action-btn:hover { background: var(--ops-primary); }
     
     .delete-btn {
       background: #fee2e2;
@@ -612,7 +614,6 @@ const Subsidies = () => {
 
       {/* Header with Search and Add Button */}
       <div className="header-container">
-        <div className="main-title"></div>
         <div className="controls-group">
           <div className="search-box">
             <Search />
@@ -620,6 +621,7 @@ const Subsidies = () => {
               type="text"
               value={q}
               onChange={handleSearch}
+              aria-label="Search subsidies"
               placeholder="Search by title, state, or description..."
             />
           </div>
@@ -633,8 +635,9 @@ const Subsidies = () => {
       {msg && <div className="status-msg">{msg}</div>}
       {errorMsg && <div className="error-msg">{errorMsg}</div>}
 
+      <RecordViewBar title="Subsidy programmes" count={filteredSubs.length} view={view} onChange={setView} />
       {/* Subsidy Card Grid */}
-      <div className="subsidy-card-grid">
+      <div className="subsidy-card-grid admin-records" data-view={view}>
         {filteredSubs.length === 0 && (
           <div
             style={{
@@ -653,7 +656,12 @@ const Subsidies = () => {
             key={s.id}
             onClick={() => openDetailModal(s)}
           >
-            <div className="card-title">{s.title}</div>
+            <h3 className="card-title">
+              <button className="admin-record-title" type="button" onClick={(event) => {
+                event.stopPropagation();
+                openDetailModal(s);
+              }}>{s.title}</button>
+            </h3>
 
             {/* Truncated description */}
             <div className="card-description">{s.description}</div>
@@ -669,7 +677,7 @@ const Subsidies = () => {
             >
               <MapPin style={{ color: "#ef4444" }} />
               <span style={{ fontWeight: 700, color: "#1a202c" }}>State:</span>
-              <span style={{ marginLeft: "5px", color: "rgba(5, 82, 25, 1)" }}>
+              <span style={{ marginLeft: "5px", color: "var(--ops-primary)" }}>
                 {s.state_name || "N/A"}
               </span>
             </div>

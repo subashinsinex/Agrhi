@@ -1,23 +1,22 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:agrhi/core/errors/app_failure.dart';
+import 'package:agrhi/core/utils/colors.dart';
+import 'package:agrhi/core/utils/page_transitions.dart';
 import 'package:agrhi/core/utils/storage_helper.dart';
 import 'package:agrhi/services/api_service.dart';
 import 'package:agrhi/services/profile_edits.dart';
 import 'package:agrhi/services/session_coordinator.dart';
-// lib/views/auth/email_verify_screen.dart
-
-import 'dart:async';
-import 'dart:convert';
-
+import 'package:agrhi/views/auth/auth_page.dart';
+import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-
-import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/views/shared/custom_app_bar.dart';
-import 'package:agrhi/views/shared/smart_retranslator.dart';
-import 'package:agrhi/core/utils/page_transitions.dart';
 
 class EmailVerifyScreen extends StatefulWidget {
-  const EmailVerifyScreen({super.key});
+  const EmailVerifyScreen({super.key, this.api});
+
+  final ApiService? api;
 
   static Route<bool> route() =>
       smoothPageRoute<bool>(const EmailVerifyScreen());
@@ -26,1238 +25,537 @@ class EmailVerifyScreen extends StatefulWidget {
   State<EmailVerifyScreen> createState() => _EmailVerifyScreenState();
 }
 
+enum _EmailAction { status, send, resend, verify }
+
 class _EmailVerifyScreenState extends State<EmailVerifyScreen> {
-  final _accountGeneration = SessionCoordinator.instance.generation;
-  final _storage = const FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock,
-      synchronizable: false,
-    ),
-  );
-
-  final _otpController = TextEditingController();
-  final _otpFocusNode = FocusNode();
-  String? _otpError;
-
-  bool _isLoading = false;
-  bool _isSendingOTP = false;
-  bool _emailVerified = false;
-  bool _hasPendingOTP = false;
-  bool _otpSent = false;
-
-  String? _emailHint;
-  String? _fullEmail;
-
+  final _session = SessionCoordinator.instance;
+  final _storage = StorageHelper();
+  final _code = TextEditingController();
+  final _codeFocus = FocusNode();
+  late final int _generation;
+  _EmailAction? _action;
+  bool _statusLoaded = false;
+  bool _hasEmail = true;
+  bool _hasCode = false;
+  bool _verified = false;
   int _attemptsRemaining = 5;
-  int _cooldownSeconds = 0;
-  int _expiresIn = 0;
+  DateTime? _expiresAt;
+  DateTime? _canResendAt;
+  Timer? _timer;
+  String? _emailHint;
+  String? _error;
+  String? _codeError;
+  bool _codeJustSent = false;
 
-  Timer? _cooldownTimer;
-  Timer? _expiryTimer;
+  bool get _sameAccount => mounted && _session.generation == _generation;
+  bool get _activeAccount => _sameAccount && !_session.isClosing;
+  bool get _busy => _action != null;
+  int get _expirySeconds => _secondsRemaining(_expiresAt);
+  int get _resendSeconds => _secondsRemaining(_canResendAt);
+  bool get _codeExpired =>
+      _hasCode && _expiresAt != null && _expirySeconds == 0;
+  bool get _canVerify => _hasCode && !_codeExpired && _attemptsRemaining > 0;
 
   @override
   void initState() {
     super.initState();
-
-    _loadEmailFromStorage();
-    _checkVerificationStatus();
+    _generation = _session.generation;
+    _session.accountChanges.addListener(_onAccountChanged);
+    unawaited(_checkStatus());
   }
 
   @override
   void dispose() {
-    _cooldownTimer?.cancel();
-    _expiryTimer?.cancel();
-
-    _otpController.dispose();
-    _otpFocusNode.dispose();
-
+    _session.accountChanges.removeListener(_onAccountChanged);
+    _timer?.cancel();
+    _code.dispose();
+    _codeFocus.dispose();
     super.dispose();
   }
 
-  // ===========================================================================
-  // STORAGE
-  // ===========================================================================
+  void _onAccountChanged() {
+    _timer?.cancel();
+    _code.clear();
+    _codeFocus.unfocus();
+    setState(() {
+      _action = null;
+      _verified = false;
+      _emailHint = null;
+      _hasCode = false;
+    });
+  }
 
-  Future<void> _loadEmailFromStorage() async {
+  Future<void> _run(_EmailAction action, Future<void> Function() work) async {
+    if (!_activeAccount || _busy) return;
+    setState(() {
+      _action = action;
+      _error = null;
+    });
     try {
-      final profileJson = await _storage.read(key: 'user_profile');
-
-      if (profileJson == null || profileJson.isEmpty) {
-        return;
+      await work();
+    } catch (error) {
+      if (_activeAccount) {
+        setState(() => _error = AppFailure.from(error).message);
       }
-
-      final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-
-      if (!mounted) return;
-
-      setState(() {
-        _fullEmail = profileData['email']?.toString();
-
-        _emailVerified =
-            profileData['email_verified'] == true ||
-            profileData['emailverified'] == true;
-      });
-    } catch (e) {
-      debugPrint('EMAIL_STORAGE_LOAD_ERROR (${e.runtimeType})');
+    } finally {
+      if (_sameAccount) setState(() => _action = null);
     }
   }
 
-  Future<void> _updateStorageVerificationStatus(bool verified) async {
-    try {
-      final session = SessionCoordinator.instance;
-      if (session.isClosing || session.generation != _accountGeneration) return;
-      await session.run(
-        () => ProfileEdits.withStorage(() async {
-          final profileJson = await _storage.read(key: ProfileEdits.profile);
-          if (profileJson == null || profileJson.isEmpty) return;
-          final profileData = jsonDecode(profileJson) as Map<String, dynamic>;
-          profileData['email_verified'] = verified;
-          await _storage.write(
-            key: ProfileEdits.profile,
-            value: jsonEncode(profileData),
+  Future<({int status, Map<String, dynamic> data})> _request(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+  }) async {
+    final response = await _session.run(() async {
+      final token = await _storage.getAccessToken();
+      if (token == null || !_activeAccount) {
+        throw const AppFailure(
+          'Sign-in required',
+          'Sign in again to verify your email.',
+        );
+      }
+      return (widget.api ?? ApiService.instance).sendAccountRequest(
+        method,
+        '/email-verification/$path',
+        token,
+        body: body,
+      );
+    });
+    if (!_activeAccount) {
+      throw const AppFailure(
+        'Session closed',
+        'Sign in again to verify your email.',
+      );
+    }
+    if (response.statusCode == 401 || response.statusCode == 403) {
+      throw const AppFailure(
+        'Sign-in required',
+        'Sign in again to verify your email.',
+      );
+    }
+    if (response.statusCode == 429) {
+      throw const AppFailure(
+        'Request limit reached',
+        'Too many requests. Try again later.',
+      );
+    }
+    if (response.statusCode >= 500) {
+      throw const AppFailure(
+        'Verification unavailable',
+        'The verification service is unavailable. Try again.',
+      );
+    }
+    final data = jsonDecode(response.body) as Map<String, dynamic>;
+    if (response.statusCode == 410 && data['code'] == 'ACCOUNT_REMOVAL') {
+      _session.signalAccountRemoval(_generation);
+      throw const AppFailure(
+        'Account access ended',
+        'Account access has ended.',
+      );
+    }
+    return (status: response.statusCode, data: data);
+  }
+
+  Future<void> _checkStatus() => _run(_EmailAction.status, _loadStatus);
+
+  Future<void> _loadStatus() async {
+    final result = await _request('GET', 'status');
+    if (!_activeAccount) return;
+    final data = result.data;
+    if (result.status != 200 || data['success'] == false) {
+      throw const AppFailure(
+        'Status unavailable',
+        'Could not check email verification status. Try again.',
+      );
+    }
+    setState(() {
+      _statusLoaded = true;
+      _hasEmail = data['hasEmail'] != false;
+      _emailHint = data['emailHint'] as String?;
+      _hasCode = data['hasPendingOTP'] == true;
+      _attemptsRemaining = _readInt(data['attemptsRemaining']) ?? 5;
+      _expiresAt = DateTime.tryParse(data['otpExpiresAt']?.toString() ?? '');
+      _canResendAt = _deadline(_readInt(data['cooldownSeconds']) ?? 0);
+      _codeJustSent = false;
+    });
+    _scheduleClock();
+    if (data['emailVerified'] == true) await _completeVerification();
+  }
+
+  Future<void> _sendCode({required bool resend}) async {
+    if (!_hasEmail || _resendSeconds > 0) return;
+    await _run(resend ? _EmailAction.resend : _EmailAction.send, () async {
+      final result = await _request('POST', resend ? 'resend-otp' : 'send-otp');
+      if (!_activeAccount) return;
+      final data = result.data;
+      if (result.status == 200 && data['success'] == true) {
+        _code.clear();
+        setState(() {
+          _hasCode = true;
+          _emailHint = data['emailHint'] as String? ?? _emailHint;
+          _expiresAt = _deadline(_readInt(data['expiresIn']) ?? 600);
+          _canResendAt = _deadline(60);
+          _attemptsRemaining = 5;
+          _codeError = null;
+          _codeJustSent = true;
+        });
+        _scheduleClock();
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_activeAccount && !_busy && _canVerify) _codeFocus.requestFocus();
+        });
+        return;
+      }
+
+      final seconds = _readInt(data['secondsRemaining']);
+      if (seconds != null && seconds > 0) {
+        setState(() => _canResendAt = _deadline(seconds));
+        _scheduleClock();
+        return;
+      }
+      switch (data['message']) {
+        case 'Email is already verified':
+          await _loadStatus();
+        case 'No email address found for this account':
+          setState(() => _hasEmail = false);
+        case 'Too many OTP requests. Please try again in 1 hour.':
+          setState(
+            () => _error = 'Too many code requests. Try again in an hour.',
           );
+        default:
+          setState(
+            () => _error = 'Could not send a verification code. Try again.',
+          );
+      }
+    });
+  }
+
+  Future<void> _verifyCode() async {
+    if (!_activeAccount || _busy || !_canVerify) return;
+    final value = _code.text;
+    if (!RegExp(r'^[0-9]{6}$').hasMatch(value)) {
+      setState(() => _codeError = 'Enter all 6 digits.');
+      _codeFocus.requestFocus();
+      return;
+    }
+
+    _codeFocus.unfocus();
+    setState(() => _codeError = null);
+    await _run(_EmailAction.verify, () async {
+      final result = await _request('POST', 'verify-otp', body: {'otp': value});
+      if (!_activeAccount) return;
+      if (result.status == 200 && result.data['success'] == true) {
+        await _completeVerification();
+        return;
+      }
+
+      switch (result.data['message']) {
+        case 'Invalid OTP' when result.status == 400:
+          _code.clear();
+          setState(() {
+            _attemptsRemaining =
+                _readInt(result.data['attemptsRemaining']) ??
+                (_attemptsRemaining - 1).clamp(0, 5);
+            _codeError = _attemptsRemaining > 0
+                ? 'That code is incorrect. Try again.'
+                : null;
+          });
+        case 'OTP has expired. Please request a new one.'
+            when result.status == 400:
+          setState(() => _expiresAt = DateTime.now());
+        case 'Maximum verification attempts exceeded. Please request a new OTP.'
+            when result.status == 400:
+          setState(() => _attemptsRemaining = 0);
+        case 'This OTP has already been used' when result.status == 400:
+          await _loadStatus();
+        default:
+          setState(() => _error = 'Could not verify the code. Try again.');
+      }
+    });
+  }
+
+  Future<void> _completeVerification() async {
+    _timer?.cancel();
+    _code.clear();
+    try {
+      await _session.run(
+        () => ProfileEdits.withStorage(() async {
+          if (!_activeAccount) return;
+          final raw = await _storage.getUserProfile();
+          if (raw == null) return;
+          final profile = jsonDecode(raw) as Map<String, dynamic>;
+          profile['email_verified'] = true;
+          await _storage.write(ProfileEdits.profile, jsonEncode(profile));
         }),
       );
-    } catch (e) {
-      debugPrint('EMAIL_VERIFICATION_STORAGE_ERROR (${e.runtimeType})');
+    } catch (_) {
+      // Verification has completed on the server even if the local cache is unavailable.
     }
+    if (_activeAccount) setState(() => _verified = true);
   }
 
-  // ===========================================================================
-  // STATUS
-  // ===========================================================================
+  int? _readInt(Object? value) => int.tryParse(value?.toString() ?? '');
 
-  Future<void> _checkVerificationStatus() async {
-    if (mounted) {
-      setState(() {
-        _isLoading = true;
-      });
-    }
+  DateTime _deadline(int seconds) =>
+      DateTime.now().add(Duration(seconds: seconds));
 
-    try {
-      final token = await StorageHelper().getAccessToken();
-
-      if (token == null || token.isEmpty) {
-        _showError('Please log in again');
-        return;
-      }
-
-      final response = await ApiService.instance.sendAccountRequest(
-        'GET',
-        '/email-verification/status',
-        token,
-      );
-
-      if (response.statusCode != 200) {
-        return;
-      }
-
-      final data = jsonDecode(response.body);
-
-      if (!mounted) return;
-
-      setState(() {
-        _emailVerified = data['emailVerified'] == true;
-
-        _emailHint = data['emailHint']?.toString();
-
-        _hasPendingOTP = data['hasPendingOTP'] == true;
-
-        _attemptsRemaining = data['attemptsRemaining'] ?? 5;
-
-        _cooldownSeconds = data['cooldownSeconds'] ?? 0;
-      });
-
-      if (_emailVerified) {
-        await _updateStorageVerificationStatus(true);
-
-        if (!mounted) return;
-
-        await Future.delayed(const Duration(milliseconds: 400));
-
-        if (mounted) {
-          Navigator.of(context).pop(true);
-        }
-
-        return;
-      }
-
-      if (_hasPendingOTP) {
-        setState(() {
-          _otpSent = true;
-          _otpError = null;
-        });
-
-        _startCooldownTimer();
-        _calculateExpiry(data['otpExpiresAt']);
-      }
-    } catch (e) {
-      debugPrint('EMAIL_STATUS_ERROR (${e.runtimeType})');
-
-      if (mounted) {
-        _showError('Connection error. Please try again.');
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
-    }
+  int _secondsRemaining(DateTime? deadline) {
+    if (deadline == null) return 0;
+    final remaining = deadline.difference(DateTime.now()).inMilliseconds;
+    return remaining <= 0 ? 0 : (remaining / 1000).ceil();
   }
 
-  // ===========================================================================
-  // SEND OTP
-  // ===========================================================================
-
-  Future<void> _sendOTP() async {
-    if (_isSendingOTP) return;
-
-    setState(() {
-      _isSendingOTP = true;
-    });
-
-    try {
-      final token = await StorageHelper().getAccessToken();
-
-      if (token == null || token.isEmpty) {
-        _showError('Please log in again');
-        return;
-      }
-
-      final response = await ApiService.instance.sendAccountRequest(
-        'POST',
-        '/email-verification/send-otp',
-        token,
-      );
-
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['success'] == true) {
-        if (!mounted) return;
-
-        setState(() {
-          _emailHint = data['emailHint']?.toString();
-
-          _expiresIn = data['expiresIn'] ?? 600;
-
-          _hasPendingOTP = true;
-          _otpSent = true;
-          _otpError = null;
-          _cooldownSeconds = 60;
-        });
-
-        _clearOTP();
-
-        _showSuccess(
-          'Verification code sent to '
-          '${_emailHint ?? 'your email'}',
-        );
-
-        _startCooldownTimer();
-        _startExpiryTimer();
-
-        await Future.delayed(const Duration(milliseconds: 250));
-
-        if (mounted) {
-          _otpFocusNode.requestFocus();
-        }
-      } else {
-        _showError('Failed to send OTP');
-      }
-    } catch (e) {
-      debugPrint('SEND_OTP_ERROR (${e.runtimeType})');
-
-      if (mounted) {
-        _showError('Connection error. Please try again.');
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isSendingOTP = false;
-        });
-      }
-    }
-  }
-
-  // ===========================================================================
-  // RESEND OTP
-  // ===========================================================================
-
-  Future<void> _resendOTP() async {
-    if (_cooldownSeconds > 0 || _isSendingOTP) {
-      return;
-    }
-
-    setState(() {
-      _isSendingOTP = true;
-    });
-
-    try {
-      final token = await StorageHelper().getAccessToken();
-
-      if (token == null || token.isEmpty) {
-        _showError('Please log in again');
-        return;
-      }
-
-      final response = await ApiService.instance.sendAccountRequest(
-        'POST',
-        '/email-verification/resend-otp',
-        token,
-      );
-
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['success'] == true) {
-        if (!mounted) return;
-
-        setState(() {
-          _expiresIn = data['expiresIn'] ?? 600;
-
-          _cooldownSeconds = 60;
-          _hasPendingOTP = true;
-          _otpSent = true;
-          _otpError = null;
-        });
-
-        _clearOTP();
-
-        _showSuccess(
-          'Verification code resent to '
-          '${_emailHint ?? 'your email'}',
-        );
-
-        _startCooldownTimer();
-        _startExpiryTimer();
-
-        _otpFocusNode.requestFocus();
-      } else {
-        _showError('Failed to resend OTP');
-      }
-    } catch (e) {
-      debugPrint('RESEND_OTP_ERROR (${e.runtimeType})');
-
-      if (mounted) {
-        _showError('Connection error. Please try again.');
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isSendingOTP = false;
-        });
-      }
-    }
-  }
-
-  // ===========================================================================
-  // VERIFY OTP
-  // ===========================================================================
-
-  Future<void> _verifyOTP() async {
-    if (_isLoading) return;
-
-    final otp = _otpController.text;
-
-    if (otp.length != 6) {
-      setState(() => _otpError = 'Enter all 6 digits');
-      _otpFocusNode.requestFocus();
-      return;
-    }
-
-    setState(() {
-      _isLoading = true;
-    });
-
-    try {
-      final token = await StorageHelper().getAccessToken();
-
-      if (token == null || token.isEmpty) {
-        _showError('Please log in again');
-        return;
-      }
-
-      final response = await ApiService.instance.sendAccountRequest(
-        'POST',
-        '/email-verification/verify-otp',
-        token,
-        body: {'otp': otp},
-      );
-
-      final data = jsonDecode(response.body);
-
-      if (response.statusCode == 200 && data['success'] == true) {
-        if (!mounted) return;
-
-        setState(() {
-          _emailVerified = true;
-          _hasPendingOTP = false;
-        });
-
-        _cooldownTimer?.cancel();
-        _expiryTimer?.cancel();
-
-        await _updateStorageVerificationStatus(true);
-
-        _showSuccess('Email verified successfully!');
-
-        await Future.delayed(const Duration(milliseconds: 900));
-
-        if (mounted) {
-          Navigator.of(context).pop(true);
-        }
-      } else {
-        if (!mounted) return;
-
-        setState(() {
-          _attemptsRemaining = (_attemptsRemaining - 1).clamp(0, 5);
-          _otpError = 'Invalid verification code';
-        });
-
-        _clearOTP();
-
-        _otpFocusNode.requestFocus();
-      }
-    } catch (e) {
-      debugPrint('VERIFY_OTP_ERROR (${e.runtimeType})');
-
-      if (mounted) {
-        _showError('Connection error. Please try again.');
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-        });
-      }
-    }
-  }
-
-  // ===========================================================================
-  // OTP HELPERS
-  // ===========================================================================
-
-  void _clearOTP() => _otpController.clear();
-
-  // ===========================================================================
-  // TIMERS
-  // ===========================================================================
-
-  void _startCooldownTimer() {
-    _cooldownTimer?.cancel();
-
-    if (_cooldownSeconds <= 0) {
-      return;
-    }
-
-    _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
+  void _scheduleClock() {
+    _timer?.cancel();
+    if (_expirySeconds == 0 && _resendSeconds == 0) return;
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!_sameAccount) {
         timer.cancel();
         return;
       }
-
-      if (_cooldownSeconds > 0) {
-        setState(() {
-          _cooldownSeconds--;
-        });
-      } else {
-        timer.cancel();
-      }
+      setState(() {});
+      if (_expirySeconds == 0 && _resendSeconds == 0) timer.cancel();
     });
   }
 
-  void _startExpiryTimer() {
-    _expiryTimer?.cancel();
-
-    if (_expiresIn <= 0) {
-      return;
-    }
-
-    _expiryTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!mounted) {
-        timer.cancel();
-        return;
-      }
-
-      if (_expiresIn > 0) {
-        setState(() {
-          _expiresIn--;
-        });
-      } else {
-        timer.cancel();
-
-        setState(() {
-          _hasPendingOTP = false;
-        });
-      }
-    });
-  }
-
-  void _calculateExpiry(String? expiresAtString) {
-    if (expiresAtString == null) {
-      return;
-    }
-
-    try {
-      final expiresAt = DateTime.parse(expiresAtString);
-
-      final difference = expiresAt.difference(DateTime.now()).inSeconds;
-
-      if (!mounted) return;
-
-      setState(() {
-        _expiresIn = difference > 0 ? difference : 0;
-      });
-
-      _startExpiryTimer();
-    } catch (e) {
-      debugPrint('OTP_EXPIRY_ERROR (${e.runtimeType})');
+  void _back() {
+    if (!_busy && Navigator.canPop(context)) {
+      Navigator.pop(context, _sameAccount && _verified);
     }
   }
-
-  // ===========================================================================
-  // SNACKBARS
-  // ===========================================================================
-
-  void _showSuccess(String message) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(
-              Icons.check_circle_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: SmartReTranslator(
-                text: message,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: AppColors.primaryGreen,
-        margin: const EdgeInsets.all(16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
-    );
-  }
-
-  void _showError(String message) {
-    if (!mounted) return;
-
-    ScaffoldMessenger.of(context).hideCurrentSnackBar();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(
-              Icons.error_outline_rounded,
-              color: Colors.white,
-              size: 20,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: SmartReTranslator(
-                text: message,
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ],
-        ),
-        behavior: SnackBarBehavior.floating,
-        backgroundColor: AppColors.errorColor,
-        duration: const Duration(seconds: 3),
-        margin: const EdgeInsets.all(16),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      ),
-    );
-  }
-
-  String _formatTime(int seconds) {
-    final minutes = seconds ~/ 60;
-
-    final remaining = seconds % 60;
-
-    return '${minutes.toString().padLeft(2, '0')}:'
-        '${remaining.toString().padLeft(2, '0')}';
-  }
-
-  // ===========================================================================
-  // BUILD
-  // ===========================================================================
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: CustomAppBar(
-        title: 'Email Verification',
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        showOnlineStatus: true,
-        onBackPressed: () => Navigator.of(context).pop(false),
+    final title = _verified
+        ? 'Email verified'
+        : _hasCode
+        ? 'Check your email'
+        : 'Verify your email';
+    final intro = !_sameAccount || _verified
+        ? null
+        : _hasCode
+        ? 'Enter the 6-digit code from your AGRHI email.'
+        : 'Confirm the email address linked to your AGRHI account.';
+
+    return PopScope<bool>(
+      canPop: !_verified,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _verified) _back();
+      },
+      child: AuthPage(
+        title: title,
+        intro: intro,
+        busy: _busy,
+        onBack: _back,
+        child: _content(context),
       ),
-      body: _isLoading && !_otpSent
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.primaryGreen),
-            )
-          : SingleChildScrollView(
-              physics: const AlwaysScrollableScrollPhysics(),
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
-              child: Column(
-                children: [
-                  _buildVerificationHeader(),
-                  const SizedBox(height: 18),
-                  _buildEmailCard(),
-                  const SizedBox(height: 12),
-                  if (_emailVerified)
-                    _buildVerifiedSection()
-                  else if (_otpSent)
-                    _buildOTPSection()
-                  else
-                    _buildSendSection(),
-                ],
-              ),
-            ),
     );
   }
 
-  // ===========================================================================
-  // VERIFICATION HEADER
-  // ===========================================================================
-
-  Widget _buildVerificationHeader() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 8, 8, 4),
-      child: Column(
+  Widget _content(BuildContext context) {
+    if (!_sameAccount) {
+      return const AuthFormSection(
         children: [
-          Container(
-            width: 86,
-            height: 86,
-            decoration: BoxDecoration(
-              color: _emailVerified
-                  ? AppColors.successColor.withOpacity(0.10)
-                  : AppColors.primaryGreen.withOpacity(0.10),
-              shape: BoxShape.circle,
-              border: Border.all(
-                color: _emailVerified
-                    ? AppColors.successColor.withOpacity(0.25)
-                    : AppColors.primaryGreen.withOpacity(0.20),
-                width: 1.5,
-              ),
-            ),
-            child: Icon(
-              _emailVerified
-                  ? Icons.verified_rounded
-                  : _otpSent
-                  ? Icons.mark_email_read_rounded
-                  : Icons.email_outlined,
-              size: 42,
-              color: _emailVerified
-                  ? AppColors.successColor
-                  : AppColors.primaryGreen,
-            ),
-          ),
-          const SizedBox(height: 14),
-          SmartReTranslator(
-            text: _emailVerified
-                ? 'Email Verified!'
-                : _otpSent
-                ? 'Enter Verification Code'
-                : 'Verify Your Email',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              color: AppColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 6),
-          SmartReTranslator(
-            text: _emailVerified
-                ? 'Your email has been successfully verified.'
-                : _otpSent
-                ? 'Enter the 6-digit code sent to your email address.'
-                : 'Verify your email to keep your Agrhi account secure.',
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              fontSize: 13,
-              height: 1.45,
-              color: AppColors.textSecondary,
-            ),
-          ),
+          AuthFormError(message: 'Sign in again to verify your email.'),
         ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // EMAIL CARD
-  // ===========================================================================
-
-  Widget _buildEmailCard() {
-    final email = _emailHint ?? _fullEmail;
-
-    if (email == null || email.isEmpty) {
-      return const SizedBox.shrink();
+      );
     }
-
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.94),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.black.withOpacity(0.05)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 14,
-            offset: const Offset(0, 5),
-          ),
-        ],
-      ),
-      child: Row(
+    if (_verified) {
+      return AuthFormSection(
         children: [
-          Container(
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: AppColors.primaryGreen.withOpacity(0.10),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: const Icon(
-              Icons.email_outlined,
+          const Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: Icon(
+              Icons.verified_outlined,
+              size: 29,
               color: AppColors.primaryGreen,
-              size: 21,
             ),
           ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Semantics(
+            liveRegion: true,
+            child: const SmartReTranslator(
+              text: 'Your email address is verified.',
+            ),
+          ),
+          AuthSubmitButton(label: 'Done', onPressed: _back),
+        ],
+      );
+    }
+    if (!_statusLoaded) {
+      return AuthFormSection(
+        children: [
+          if (_busy)
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 12,
               children: [
-                const SmartReTranslator(
-                  text: 'Email Address',
-                  style: TextStyle(
-                    fontSize: 11,
-                    color: AppColors.textSecondary,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  email,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    color: AppColors.textPrimary,
-                    fontWeight: FontWeight.w600,
+                const LinearProgressIndicator(minHeight: 3),
+                Semantics(
+                  liveRegion: true,
+                  child: const SmartReTranslator(
+                    text: 'Checking verification status...',
                   ),
                 ),
               ],
+            )
+          else ...[
+            AuthFormError(
+              message: _error ?? 'Could not check email verification status.',
             ),
-          ),
-          if (_emailVerified)
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: AppColors.successColor.withOpacity(0.10),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                Icons.verified,
-                color: AppColors.successColor,
-                size: 16,
-              ),
-            ),
+            AuthSubmitButton(label: 'Try again', onPressed: _checkStatus),
+          ],
         ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // SEND SECTION
-  // ===========================================================================
-
-  Widget _buildSendSection() {
-    return _SectionCard(
-      child: Column(
+      );
+    }
+    if (!_hasEmail) {
+      return AuthFormSection(
+        title: 'Add an email address',
         children: [
-          _buildInfoRow(
-            icon: Icons.security_outlined,
-            title: 'Secure your account',
-            description: 'Verify your email to protect your Agrhi account.',
-          ),
-          const SizedBox(height: 16),
-          _PrimaryButton(
-            icon: Icons.mark_email_read_outlined,
-            text: 'Send Verification Code',
-            loading: _isSendingOTP,
-            onPressed: _isSendingOTP ? null : _sendOTP,
-          ),
-          const SizedBox(height: 10),
           const SmartReTranslator(
-            text: 'The verification code will be valid for 10 minutes.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: AppColors.textSecondary, fontSize: 11),
+            text:
+                'Add an email address in your profile before requesting a code.',
           ),
+          AuthSubmitButton(label: 'Go back', onPressed: _back),
         ],
-      ),
-    );
-  }
+      );
+    }
 
-  // ===========================================================================
-  // OTP SECTION
-  // ===========================================================================
-
-  Widget _buildOTPSection() {
-    return _SectionCard(
-      child: Column(
-        children: [
-          _buildInfoRow(
-            icon: Icons.lock_outline_rounded,
-            title: 'Enter your verification code',
-            description: 'We sent a 6-digit code to the email address above.',
-          ),
-          const SizedBox(height: 20),
-          _buildOTPField(),
-          const SizedBox(height: 16),
-          _buildOTPStatus(),
-          const SizedBox(height: 16),
-          _PrimaryButton(
-            icon: Icons.verified_outlined,
-            text: 'Verify Code',
-            loading: _isLoading,
-            onPressed: _isLoading ? null : _verifyOTP,
-          ),
-          const SizedBox(height: 6),
-          _buildResendButton(),
-        ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // INFO ROW
-  // ===========================================================================
-
-  Widget _buildInfoRow({
-    required IconData icon,
-    required String title,
-    required String description,
-  }) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final hint = _emailHint;
+    final cooldown = _resendSeconds;
+    return AuthFormSection(
+      title: _hasCode ? 'Verification code' : null,
       children: [
-        Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: AppColors.primaryGreen.withOpacity(0.10),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Icon(icon, color: AppColors.primaryGreen, size: 20),
-        ),
-        const SizedBox(width: 14),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+        if (hint != null && hint.isNotEmpty)
+          Row(
             children: [
-              SmartReTranslator(
-                text: title,
-                style: const TextStyle(
-                  fontSize: 14,
-                  color: AppColors.textPrimary,
-                  fontWeight: FontWeight.w700,
-                ),
+              const Icon(
+                Icons.mail_outline_rounded,
+                color: AppColors.primaryGreen,
+                size: 21,
               ),
-              const SizedBox(height: 4),
-              SmartReTranslator(
-                text: description,
-                style: const TextStyle(
-                  fontSize: 11,
-                  height: 1.4,
-                  color: AppColors.textSecondary,
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  hint,
+                  textDirection: TextDirection.ltr,
+                  style: Theme.of(context).textTheme.bodyMedium,
                 ),
               ),
             ],
           ),
-        ),
+        if (_hasCode) ..._codeFields(context),
+        if (_error case final error?) AuthFormError(message: error),
+        if (!_hasCode)
+          AuthSubmitButton(
+            label: 'Send verification code',
+            progressMessage: _action == _EmailAction.send
+                ? 'Sending code...'
+                : null,
+            onPressed: _busy || cooldown > 0
+                ? null
+                : () => _sendCode(resend: false),
+          )
+        else ...[
+          AuthSubmitButton(
+            label: 'Verify email',
+            progressMessage: _action == _EmailAction.verify
+                ? 'Verifying code...'
+                : null,
+            onPressed: _busy || !_canVerify ? null : _verifyCode,
+          ),
+          TextButton.icon(
+            onPressed: _busy || cooldown > 0
+                ? null
+                : () => _sendCode(resend: true),
+            icon: const Icon(Icons.refresh_rounded, size: 19),
+            label: SmartReTranslator(
+              text: _action == _EmailAction.resend
+                  ? 'Sending a new code...'
+                  : 'Resend code',
+              textAlign: TextAlign.center,
+            ),
+          ),
+        ],
+        if (cooldown > 0)
+          _stat(context, 'New code available in', _formatTime(cooldown)),
       ],
     );
   }
 
-  // ===========================================================================
-  // OTP FIELDS
-  // ===========================================================================
-
-  Widget _buildOTPField() {
-    return TextFormField(
-      controller: _otpController,
-      focusNode: _otpFocusNode,
-      keyboardType: TextInputType.number,
-      textInputAction: TextInputAction.done,
-      autofillHints: const [AutofillHints.oneTimeCode],
-      readOnly: _isLoading,
-      maxLength: 6,
-      inputFormatters: [
-        FilteringTextInputFormatter.digitsOnly,
-        TextInputFormatter.withFunction(
-          (oldValue, newValue) =>
-              newValue.text.length > 6 ? oldValue : newValue,
+  List<Widget> _codeFields(BuildContext context) {
+    return [
+      if (_codeJustSent && _canVerify)
+        Semantics(
+          liveRegion: true,
+          child: const SmartReTranslator(text: 'Verification code sent.'),
         ),
-      ],
-      decoration: InputDecoration(
-        labelText: '6-digit code',
-        counterText: '',
-        errorText: _otpError,
-      ),
-      onChanged: (value) {
-        if (_otpError != null) setState(() => _otpError = null);
-        if (value.length == 6) {
-          _otpFocusNode.unfocus();
-          _verifyOTP();
-        }
-      },
-      onFieldSubmitted: (_) => _verifyOTP(),
-    );
-  }
-
-  // ===========================================================================
-  // OTP STATUS
-  // ===========================================================================
-
-  Widget _buildOTPStatus() {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAF7),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.black.withOpacity(0.05)),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: _StatusItem(
-              icon: Icons.timer_outlined,
-              value: _formatTime(_expiresIn),
-              label: 'Expires',
-              danger: _expiresIn < 60,
-            ),
+      if (_canVerify)
+        TextField(
+          controller: _code,
+          focusNode: _codeFocus,
+          enabled: !_busy,
+          keyboardType: TextInputType.number,
+          textInputAction: TextInputAction.done,
+          textDirection: TextDirection.ltr,
+          autofillHints: const [AutofillHints.oneTimeCode],
+          autocorrect: false,
+          enableSuggestions: false,
+          enableIMEPersonalizedLearning: false,
+          inputFormatters: [
+            FilteringTextInputFormatter.digitsOnly,
+            LengthLimitingTextInputFormatter(6),
+          ],
+          onSubmitted: (_) => _verifyCode(),
+          onChanged: (_) {
+            if (_codeError != null) setState(() => _codeError = null);
+          },
+          decoration: authInput('6-digit code', Icons.pin_outlined).copyWith(
+            error: _codeError == null
+                ? null
+                : SmartReTranslator(text: _codeError!),
           ),
-          Container(
-            width: 1,
-            height: 30,
-            color: Colors.black.withOpacity(0.08),
-          ),
-          Expanded(
-            child: _StatusItem(
-              icon: Icons.lock_outline_rounded,
-              value: '$_attemptsRemaining',
-              label: 'Attempts',
-              danger: _attemptsRemaining < 2,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // RESEND BUTTON
-  // ===========================================================================
-
-  Widget _buildResendButton() {
-    final canResend = _cooldownSeconds <= 0 && !_isSendingOTP;
-
-    return TextButton(
-      onPressed: canResend ? _resendOTP : null,
-      style: TextButton.styleFrom(
-        foregroundColor: AppColors.primaryGreen,
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            _cooldownSeconds > 0 ? Icons.timer_outlined : Icons.refresh_rounded,
-            size: 17,
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: SmartReTranslator(
-              text: _cooldownSeconds > 0
-                  ? 'Resend in ${_cooldownSeconds}s'
-                  : 'Resend Code',
-              style: TextStyle(
-                color: canResend
-                    ? AppColors.primaryGreen
-                    : AppColors.textSecondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // ===========================================================================
-  // VERIFIED SECTION
-  // ===========================================================================
-
-  Widget _buildVerifiedSection() {
-    return _SectionCard(
-      child: Column(
-        children: [
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: AppColors.successColor.withOpacity(0.08),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: AppColors.successColor.withOpacity(0.18),
-              ),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Icon(
-                  Icons.check_circle_rounded,
-                  color: AppColors.successColor,
-                  size: 22,
-                ),
-                const SizedBox(width: 10),
-                const Expanded(
-                  child: SmartReTranslator(
-                    text: 'Your email is verified and your account is secure.',
-                    style: TextStyle(
-                      color: AppColors.textPrimary,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
-                      height: 1.35,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 16),
-          _SuccessButton(onPressed: () => Navigator.of(context).pop(true)),
-        ],
-      ),
-    );
-  }
-}
-
-// =============================================================================
-// SECTION CARD
-// =============================================================================
-
-class _SectionCard extends StatelessWidget {
-  final Widget child;
-
-  const _SectionCard({required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.94),
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.black.withOpacity(0.05)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 14,
-            offset: const Offset(0, 5),
-          ),
-        ],
-      ),
-      child: child,
-    );
-  }
-}
-
-// =============================================================================
-// PRIMARY BUTTON
-// =============================================================================
-
-class _PrimaryButton extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  final bool loading;
-  final VoidCallback? onPressed;
-
-  const _PrimaryButton({
-    required this.icon,
-    required this.text,
-    required this.loading,
-    required this.onPressed,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          minimumSize: const Size(0, 52),
-          backgroundColor: AppColors.primaryGreen,
-          foregroundColor: Colors.white,
-          disabledBackgroundColor: AppColors.primaryGreen,
-          disabledForegroundColor: Colors.white70,
-          elevation: 2,
-          shadowColor: AppColors.primaryGreen.withOpacity(0.22),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
+        )
+      else
+        AuthFormError(
+          message: _codeExpired
+              ? 'This code has expired. Request a new code.'
+              : 'No attempts left. Request a new code.',
         ),
-        child: loading
-            ? SizedBox(
-                width: 21,
-                height: 21,
-                child: CircularProgressIndicator(
-                  semanticsLabel: text,
-                  strokeWidth: 2.4,
-                  color: Colors.white,
-                ),
-              )
-            : Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon, size: 19),
-                  const SizedBox(width: 9),
-                  Flexible(
-                    child: SmartReTranslator(
-                      text: text,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-      ),
-    );
-  }
-}
-
-// =============================================================================
-// SUCCESS BUTTON
-// =============================================================================
-
-class _SuccessButton extends StatelessWidget {
-  final VoidCallback onPressed;
-
-  const _SuccessButton({required this.onPressed});
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      width: double.infinity,
-      child: ElevatedButton(
-        onPressed: onPressed,
-        style: ElevatedButton.styleFrom(
-          minimumSize: const Size(0, 52),
-          backgroundColor: AppColors.primaryGreen,
-          foregroundColor: Colors.white,
-          elevation: 2,
-          shadowColor: AppColors.successColor.withOpacity(0.20),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-          ),
-        ),
-        child: const Row(
-          mainAxisAlignment: MainAxisAlignment.center,
+      if (_canVerify)
+        Wrap(
+          spacing: 16,
+          runSpacing: 6,
           children: [
-            Icon(Icons.arrow_forward_rounded, size: 19),
-            SizedBox(width: 8),
-            Flexible(
-              child: SmartReTranslator(
-                text: 'Continue',
-                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-              ),
-            ),
+            if (_expiresAt != null)
+              _stat(context, 'Expires in', _formatTime(_expirySeconds)),
+            _stat(context, 'Attempts left', _attemptsRemaining.toString()),
           ],
         ),
-      ),
-    );
+    ];
   }
-}
 
-// =============================================================================
-// STATUS ITEM
-// =============================================================================
-
-class _StatusItem extends StatelessWidget {
-  final IconData icon;
-  final String value;
-  final String label;
-  final bool danger;
-
-  const _StatusItem({
-    required this.icon,
-    required this.value,
-    required this.label,
-    required this.danger,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final color = danger ? AppColors.errorColor : AppColors.primaryGreen;
-
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
+  Widget _stat(BuildContext context, String label, String value) {
+    final style = Theme.of(context).textTheme.bodySmall;
+    return Wrap(
+      spacing: 5,
+      runSpacing: 3,
       children: [
-        Icon(icon, size: 17, color: color),
-        const SizedBox(height: 4),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Text(
-              value,
-              style: TextStyle(
-                color: danger ? AppColors.errorColor : AppColors.textPrimary,
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-            Text(
-              label,
-              style: const TextStyle(
-                color: AppColors.textSecondary,
-                fontSize: 10,
-                fontWeight: FontWeight.w500,
-              ),
-            ),
-          ],
+        SmartReTranslator(text: label, style: style),
+        Text(
+          value,
+          textDirection: TextDirection.ltr,
+          style: style?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: AppColors.primaryGreen,
+          ),
         ),
       ],
     );
+  }
+
+  String _formatTime(int seconds) {
+    final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
+    final remaining = (seconds % 60).toString().padLeft(2, '0');
+    return '$minutes:$remaining';
   }
 }

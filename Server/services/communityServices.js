@@ -4,7 +4,6 @@ const ffmpeg = require("fluent-ffmpeg");
 const ffmpegPath = require("ffmpeg-static");
 const ffprobePath = require("ffprobe-static").path;
 const { query, basePool } = require("../db/database");
-const moderationServices = require("./moderationServices");
 const userSafety = require("./userSafetyServices");
 
 ffmpeg.setFfmpegPath(ffmpegPath);
@@ -159,7 +158,10 @@ const getPosts = async (userId, page = 1, limit = 10, category) => {
       cp.media_url, cp.media_type,
       cp.video_thumbnail, cp.video_duration, cp.is_processing,
       cp.likes_count, cp.comments_count, cp.created_at,
-      COALESCE(ud.name, 'Deleted account') AS author_name,
+      CASE
+        WHEN cp.user_id IS NULL THEN 'Deleted account'
+        ELSE NULLIF(BTRIM(ud.name), '')
+      END AS author_name,
       ud.pic_url  AS author_pic,
       EXISTS (
         SELECT 1 FROM post_likes pl
@@ -180,10 +182,121 @@ const getPosts = async (userId, page = 1, limit = 10, category) => {
   baseQuery += ` ORDER BY cp.created_at DESC, cp.id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`;
   params.push(limitNum, offset);
 
-  const result = await query(baseQuery, params);
-  // ✅ normalize every row so Flutter always gets correct bool/int types
-  return result.rows.map(normalizePost);
+  const { rows } = await query(baseQuery, params);
+
+  // The feed query applies account blocks and moderation before we look up
+  // display names for visible posts whose author profile is private to the viewer.
+  const authorIds = [...new Set(rows
+    .filter(row => row.author_user_id && row.author_name == null)
+    .map(row => row.author_user_id))];
+  const displayNames = new Map();
+  if (authorIds.length > 0) {
+    const { rows: authors } = await basePool.query(
+      `SELECT user_id, NULLIF(BTRIM(name), '') AS display_name
+       FROM public.user_details WHERE user_id = ANY($1::uuid[])`,
+      [authorIds],
+    );
+    for (const author of authors) {
+      displayNames.set(author.user_id, author.display_name);
+    }
+  }
+
+  return rows.map(row => normalizePost({
+    ...row,
+    author_name: row.author_name ?? displayNames.get(row.author_user_id) ?? 'Community member',
+  }));
 };
+
+async function getVisibleAuthor(client, viewer, postId) {
+  if (!/^\d{1,19}$/.test(String(postId)) || BigInt(postId) > 9223372036854775807n) {
+    throw userSafety.error(404, 'Community member unavailable');
+  }
+  const { rows: [author] } = await client.query(
+    `SELECT cp.user_id, COALESCE(NULLIF(BTRIM(ud.name), ''), 'Community member') AS name,
+           NULLIF(NULLIF(BTRIM(ud.pic_url), ''), 'no-image') AS photo_url,
+           uc.category AS category,
+           cp.user_id = $1::uuid AS is_self
+     FROM public.community_posts cp
+     JOIN public.user_details ud ON ud.user_id = cp.user_id
+     LEFT JOIN public.user_category uc ON uc.category_id = ud.category_id
+     WHERE cp.id = $2
+       AND content_is_publicly_visible('community_post', cp.id::text)
+       AND NOT user_pair_blocked($1::uuid, cp.user_id)`,
+    [viewer, postId],
+  );
+  if (!author) throw userSafety.error(404, 'Community member unavailable');
+  return author;
+}
+
+async function followStorageReady(client) {
+  const { rows: [schema] } = await client.query(
+    "SELECT to_regclass('public.community_follows') IS NOT NULL AS available",
+  );
+  return schema.available;
+}
+
+const getMember = (viewer, postId, page = 1) => userSafety.transaction(async client => {
+  const author = await getVisibleAuthor(client, viewer, postId);
+  await userSafety.lockPairs(client, viewer, [author.user_id]);
+  const current = await getVisibleAuthor(client, viewer, postId);
+  if (current.user_id !== author.user_id) throw userSafety.error(404, 'Community member unavailable');
+  const pageSize = 10;
+  const currentPage = Math.min(10000, Math.max(1, parseInt(page, 10) || 1));
+  const { rows } = await client.query(
+    `SELECT cp.id, cp.user_id AS author_user_id, cp.content, cp.category,
+           cp.media_url, cp.media_type, cp.video_thumbnail, cp.video_duration,
+           cp.is_processing, cp.likes_count, cp.comments_count, cp.created_at,
+           cp.user_id = $1::uuid AS is_my_post,
+           EXISTS (SELECT 1 FROM post_likes pl
+                   WHERE pl.post_id = cp.id AND pl.user_id = $1::uuid) AS is_liked_by_me
+     FROM public.community_posts cp
+     WHERE cp.user_id = $2::uuid
+       AND content_is_publicly_visible('community_post', cp.id::text)
+       AND NOT user_pair_blocked($1::uuid, cp.user_id)
+     ORDER BY cp.created_at DESC, cp.id DESC
+     LIMIT $3 OFFSET $4`,
+    [viewer, author.user_id, pageSize + 1, (currentPage - 1) * pageSize],
+  );
+  const followingAvailable = !current.is_self && await followStorageReady(client);
+  const following = followingAvailable && (await client.query(
+    `SELECT 1 FROM public.community_follows
+     WHERE follower_id = $1 AND followed_id = $2
+       AND NOT user_pair_blocked($1::uuid, $2::uuid)`,
+    [viewer, current.user_id],
+  )).rowCount > 0;
+  return {
+    ...current,
+    following_available: followingAvailable,
+    is_following: following,
+    posts: rows.slice(0, pageSize).map(post => normalizePost({
+      ...post, author_name: current.name,
+    })),
+    has_more: rows.length > pageSize,
+  };
+});
+
+const setMemberFollow = (viewer, postId, following) => userSafety.transaction(async client => {
+  const author = await getVisibleAuthor(client, viewer, postId);
+  if (author.is_self) throw userSafety.error(400, 'You cannot follow your own account');
+  await userSafety.lockPairs(client, viewer, [author.user_id]);
+  const current = await getVisibleAuthor(client, viewer, postId);
+  if (current.user_id !== author.user_id) throw userSafety.error(404, 'Community member unavailable');
+  if (!await followStorageReady(client)) {
+    throw userSafety.error(503, 'Following is temporarily unavailable.');
+  }
+  if (following) {
+    await client.query(
+      'INSERT INTO public.community_follows (follower_id, followed_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
+      [viewer, author.user_id],
+    );
+  } else {
+    await client.query(
+      'DELETE FROM public.community_follows WHERE follower_id = $1 AND followed_id = $2',
+      [viewer, author.user_id],
+    );
+  }
+  return { is_following: following };
+});
 
 const createPost = async (userId, content, category, file) => {
   const isVideo = file?.mimetype.startsWith("video/");
@@ -456,12 +569,22 @@ const updatePost = async (userId, postId, content) => {
   return normalizePost(result.rows[0]);
 };
 
-const isMediaVisible = async (mediaUrl) => {
-  return moderationServices.isCommunityMediaVisible(mediaUrl);
+const isMediaVisible = async (viewer, mediaUrl) => {
+  const result = await query(
+    `SELECT 1 FROM public.community_posts
+     WHERE (media_url = $2 OR video_thumbnail = $2)
+       AND content_is_publicly_visible('community_post', id::text)
+       AND NOT user_pair_blocked($1::uuid, user_id)
+     LIMIT 1`,
+    [viewer, mediaUrl],
+  );
+  return result.rowCount > 0;
 };
 
 module.exports = {
   getPosts,
+  getMember,
+  setMemberFollow,
   getMyPosts,
   createPost,
   updatePost,

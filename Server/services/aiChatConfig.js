@@ -1,9 +1,11 @@
 const { createHash } = require("node:crypto");
 
 const responseConfig = {
-  model: "llama-3.1-8b-instant",
+  model: "openai/gpt-oss-20b",
   temperature: 0.7,
-  max_tokens: 512,
+  max_completion_tokens: 1024,
+  reasoning_effort: "low",
+  include_reasoning: false,
 };
 
 const SYSTEM_PROMPT = `You are AGRHI, an AI agricultural advisor built into the AGRHI app for Indian farmers.

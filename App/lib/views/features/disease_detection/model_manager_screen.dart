@@ -1,17 +1,22 @@
-import 'package:agrhi/models/model_download_status.dart';
-import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'dart:async';
+
 import 'package:agrhi/controllers/model_manager_controller.dart';
-import 'package:agrhi/services/model_download_service.dart';
-import 'package:agrhi/controllers/language_controller.dart';
-import 'package:agrhi/services/notification_service.dart';
-import 'package:agrhi/views/shared/smart_retranslator.dart';
-import 'package:agrhi/views/shared/custom_app_bar.dart';
-import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/routes.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:agrhi/core/errors/error_reporter.dart';
-import 'package:agrhi/views/shared/app_error_screen.dart';
+import 'package:agrhi/core/utils/colors.dart';
+import 'package:agrhi/core/utils/routes.dart';
+import 'package:agrhi/core/utils/system_ui.dart';
+import 'package:agrhi/models/model_download_status.dart';
+import 'package:agrhi/services/model_download_service.dart';
+import 'package:agrhi/services/notification_service.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
+import 'package:agrhi/views/shared/smart_retranslator.dart';
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+const _libraryBackground = Color(0xFFF3F5EF);
+const _libraryInk = Color(0xFF183B2B);
+const _libraryBorder = Color(0xFFDCE4D8);
 
 class ModelManagerScreen extends StatefulWidget {
   const ModelManagerScreen({super.key});
@@ -20,844 +25,683 @@ class ModelManagerScreen extends StatefulWidget {
   State<ModelManagerScreen> createState() => _ModelManagerScreenState();
 }
 
-class _ModelManagerScreenState extends State<ModelManagerScreen>
-    with TickerProviderStateMixin {
-  late AnimationController _headerController;
-  late Animation<double> _headerAnimation;
+class _ModelManagerScreenState extends State<ModelManagerScreen> {
+  final _actions = <String>{};
+  final _cancellations = <String, Future<void>>{};
+  bool _downloadedOnly = false;
+  bool _confirmingExit = false;
 
   @override
   void initState() {
     super.initState();
-    _headerController = AnimationController(
-      duration: const Duration(milliseconds: 800),
-      vsync: this,
-    );
-    _headerAnimation = CurvedAnimation(
-      parent: _headerController,
-      curve: Curves.easeOutCubic,
-    );
-    _headerController.forward();
-
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      context.read<ModelManagerController>().initialize();
-      _preloadPhrases();
+      if (mounted) {
+        unawaited(context.read<ModelManagerController>().initialize());
+      }
     });
   }
 
-  Future<void> _preloadPhrases() async {
-    final languageService = Provider.of<LanguageController>(
-      context,
-      listen: false,
-    );
-
-    await languageService.preloadTexts([
-      'Model Library',
-      'Loading models...',
-      'Available Models',
-      'crops',
-      'AI Models Library',
-      'MB',
-      'Download in Progress',
-      'Models are currently downloading. Leaving now will cancel all ongoing downloads. You can re-download them anytime.\n\nDo you want to exit?',
-      'Stay',
-      'Cancel Downloads & Exit',
-      'Downloading...',
-      'Ready',
-      'Delete Model',
-      'Are you sure you want to delete the',
-      'model? This will free up',
-      'of storage.',
-      'Cancel',
-      'Delete',
-      'model deleted successfully',
-      'model downloaded successfully',
-      'Download failed',
-      'Tap to open Model Library',
-      'Model download failed',
-      'Tap to retry.',
-      'model ready',
-      'Corn',
-      'Rice',
-      'Cotton',
-      'Banana',
-      'Coffee',
-      'Tomato',
-      'Coconut',
-      'Sugarcane',
-      'Wheat',
-      'Groundnut',
-    ], highPriority: true);
-  }
-
-  @override
-  void dispose() {
-    _headerController.dispose();
-    super.dispose();
-  }
-
-  List<String> _getDownloadingModels(ModelManagerController provider) {
-    return provider.modelStatuses.entries
+  Future<void> _confirmExit(ModelManagerController controller) async {
+    if (_confirmingExit) return;
+    final crops = controller.modelStatuses.entries
         .where((entry) => entry.value == ModelDownloadStatus.downloading)
         .map((entry) => entry.key)
         .toList();
-  }
+    if (crops.isEmpty) return;
 
-  bool _hasActiveDownloads(ModelManagerController provider) {
-    return _getDownloadingModels(provider).isNotEmpty;
-  }
-
-  Future<void> _cancelAllDownloads(ModelManagerController provider) async {
-    final downloadingModels = _getDownloadingModels(provider);
-    for (final cropName in downloadingModels) {
-      await provider.cancelDownload(cropName);
-    }
-  }
-
-  Future<bool> _onWillPop(ModelManagerController provider) async {
-    if (_hasActiveDownloads(provider)) {
-      final shouldExit = await showDialog<bool>(
+    setState(() => _confirmingExit = true);
+    try {
+      final confirmed = await showDialog<bool>(
         context: context,
-        barrierDismissible: false,
         builder: (context) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: AppColors.errorColor),
-              const SizedBox(width: 12),
-              const SmartReTranslator(
-                text: 'Download in Progress',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              ),
-            ],
-          ),
+          scrollable: true,
+          title: const SmartReTranslator(text: 'Leave Model Library?'),
           content: const SmartReTranslator(
             text:
-                'Models are currently downloading. Leaving now will cancel all ongoing downloads. You can re-download them anytime.\n\nDo you want to exit?',
-            style: TextStyle(fontSize: 14),
+                'Leaving will cancel the downloads in progress. Installed models will stay on this device.',
           ),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(context, false),
-              child: const SmartReTranslator(text: 'Stay', style: TextStyle()),
+              child: const SmartReTranslator(text: 'Stay'),
             ),
-            ElevatedButton(
+            FilledButton(
               onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.errorColor,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
               child: const SmartReTranslator(
-                text: 'Cancel Downloads & Exit',
-                style: TextStyle(color: Colors.white),
+                text: 'Cancel downloads and leave',
               ),
             ),
           ],
         ),
       );
-
-      if (shouldExit == true) {
-        await _cancelAllDownloads(provider);
-        return true;
+      if (!mounted || confirmed != true) return;
+      await Future.wait(crops.map((crop) => _cancelDownload(controller, crop)));
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.pop(context);
       }
-      return false;
+    } finally {
+      if (mounted) setState(() => _confirmingExit = false);
     }
-    return true;
   }
 
-  Future<void> _handleBackNavigation(ModelManagerController provider) async {
-    final shouldPop = await _onWillPop(provider);
-    if (shouldPop && mounted) {
-      Navigator.of(context).pop();
+  Future<void> _cancelDownload(
+    ModelManagerController controller,
+    String crop,
+  ) async {
+    final existing = _cancellations[crop];
+    if (existing != null) return existing;
+    final cancellation = controller.cancelDownload(crop);
+    setState(() {
+      _cancellations[crop] = cancellation;
+    });
+    try {
+      await cancellation;
+    } finally {
+      _cancellations.remove(crop);
+      if (mounted) setState(() {});
     }
+  }
+
+  Future<void> _download(ModelManagerController controller, String crop) async {
+    if (_confirmingExit || !_actions.add(crop)) return;
+    setState(() {});
+    try {
+      await controller.downloadModel(crop);
+      if (controller.modelStatuses[crop] != ModelDownloadStatus.downloaded) {
+        return;
+      }
+      _showNotice('Model downloaded and ready to use offline.');
+      await ErrorReporter.background(
+        'model_ready_notification',
+        () => NotificationService.showNotification(
+          id: crop.hashCode,
+          title: '$crop model ready',
+          body: 'Tap to open Model Library',
+          payload: Routes.modelManager,
+        ),
+      );
+    } catch (error) {
+      _showNotice(AppFailure.from(error).message, error: true);
+      await ErrorReporter.background(
+        'model_failed_notification',
+        () => NotificationService.showNotification(
+          id: crop.hashCode + 50000,
+          title: 'Model download failed',
+          body: '$crop download failed. Tap to retry.',
+          payload: Routes.modelManager,
+        ),
+      );
+    } finally {
+      _actions.remove(crop);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _remove(ModelManagerController controller, String crop) async {
+    if (_confirmingExit || !_actions.add(crop)) return;
+    setState(() {});
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          scrollable: true,
+          title: const SmartReTranslator(text: 'Remove crop model?'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 8,
+            children: [
+              SmartReTranslator(
+                text: crop,
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SmartReTranslator(
+                text:
+                    'This frees storage on this device. You can download the model again later.',
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const SmartReTranslator(text: 'Keep model'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: FilledButton.styleFrom(
+                backgroundColor: Theme.of(context).colorScheme.error,
+                foregroundColor: Theme.of(context).colorScheme.onError,
+              ),
+              child: const SmartReTranslator(text: 'Remove'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      await controller.deleteModel(crop);
+      _showNotice('Model removed from this device.');
+    } catch (error, stack) {
+      ErrorReporter.report(error, stack, operation: 'delete_model');
+      _showNotice(AppFailure.from(error).message, error: true);
+    } finally {
+      _actions.remove(crop);
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _showNotice(String message, {bool error = false}) {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    final colors = Theme.of(context).colorScheme;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          backgroundColor: error ? colors.error : AppColors.primaryGreen,
+          content: SmartReTranslator(
+            text: message,
+            style: TextStyle(color: error ? colors.onError : Colors.white),
+          ),
+        ),
+      );
   }
 
   @override
   Widget build(BuildContext context) {
-    return Consumer<ModelManagerController>(
-      builder: (context, provider, child) {
-        return PopScope(
-          canPop: !_hasActiveDownloads(provider),
-          onPopInvoked: (didPop) async {
-            if (didPop) return;
-            final shouldPop = await _onWillPop(provider);
-            if (shouldPop && context.mounted) {
-              Navigator.of(context).pop();
-            }
-          },
-          child: Scaffold(
-            appBar: CustomAppBar(
-              title: 'Model Library',
-              showOnlineStatus: true,
-              onBackPressed: () => _handleBackNavigation(provider),
+    final controller = context.read<ModelManagerController>();
+    final (loading, failure, size, hasDownloads) = context
+        .select<ModelManagerController, (bool, AppFailure?, double, bool)>(
+          (controller) => (
+            controller.isLoading ||
+                (controller.modelStatuses.isEmpty &&
+                    controller.failure == null),
+            controller.failure,
+            controller.totalSize,
+            controller.modelStatuses.containsValue(
+              ModelDownloadStatus.downloading,
             ),
-            backgroundColor: Colors.transparent,
-            body: _buildBody(provider),
           ),
         );
+    final downloaded = context.select<ModelManagerController, List<String>>(
+      (controller) => controller.modelStatuses.entries
+          .where((entry) => entry.value == ModelDownloadStatus.downloaded)
+          .map((entry) => entry.key)
+          .toList(),
+    );
+    final catalog = ModelDownloadService.modelInfo;
+    final crops = _downloadedOnly ? downloaded : catalog.keys.toList();
+
+    return PopScope(
+      canPop: !hasDownloads && !_confirmingExit,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) unawaited(_confirmExit(controller));
       },
-    );
-  }
-
-  Widget _buildBody(ModelManagerController provider) {
-    if (provider.failure != null) {
-      return AppErrorScreen(
-        failure: provider.failure!,
-        onRetry: provider.initialize,
-      );
-    }
-    if (provider.isLoading) {
-      return Center(
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const CircularProgressIndicator(),
-            const SizedBox(height: 16),
-            SmartReTranslator(
-              text: 'Loading models...',
-              style: TextStyle(color: AppColors.textSecondary, fontSize: 14),
-            ),
-          ],
+      child: Scaffold(
+        backgroundColor: _libraryBackground,
+        appBar: AppBar(
+          title: const SmartReTranslator(text: 'Model Library'),
+          foregroundColor: _libraryInk,
+          backgroundColor: _libraryBackground,
+          surfaceTintColor: Colors.transparent,
+          systemOverlayStyle: AppSystemUi.overlayStyle,
         ),
-      );
-    }
-
-    final downloadedCount = provider.modelStatuses.values
-        .where((s) => s == ModelDownloadStatus.downloaded)
-        .length;
-    final totalCount = ModelDownloadService.modelInfo.length;
-    final models = ModelDownloadService.modelInfo.keys.toList();
-
-    return RefreshIndicator(
-      onRefresh: provider.refresh,
-      child: CustomScrollView(
-        physics: const BouncingScrollPhysics(),
-        slivers: [
-          SliverToBoxAdapter(
-            child: FadeTransition(
-              opacity: _headerAnimation,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, -0.5),
-                  end: Offset.zero,
-                ).animate(_headerAnimation),
-                child: _buildStorageHeader(
-                  provider.totalSize,
-                  downloadedCount,
-                  totalCount,
-                ),
-              ),
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-              child: Row(
-                children: [
-                  const SmartReTranslator(
-                    text: 'Available Models',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                  const Spacer(),
-                  Row(
-                    children: [
-                      Text(
-                        '$totalCount ',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          color: AppColors.textSecondary,
+        body: SafeArea(
+          top: false,
+          child: LayoutBuilder(
+            builder: (context, viewport) {
+              final inset = viewport.maxWidth > 732
+                  ? (viewport.maxWidth - 700) / 2
+                  : 16.0;
+              return RefreshIndicator(
+                onRefresh: controller.refresh,
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    SliverPadding(
+                      padding: EdgeInsets.fromLTRB(inset, 6, inset, 10),
+                      sliver: SliverToBoxAdapter(
+                        child: _LibrarySummary(
+                          ready: failure == null && !loading
+                              ? downloaded.length
+                              : null,
+                          total: catalog.length,
+                          size: size,
                         ),
-                      ),
-                      const SmartReTranslator(
-                        text: 'crops',
-                        style: TextStyle(
-                          fontSize: 14,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-          SliverPadding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            sliver: SliverList(
-              delegate: SliverChildBuilderDelegate((context, index) {
-                return TweenAnimationBuilder<double>(
-                  duration: Duration(milliseconds: 300 + (index * 50)),
-                  tween: Tween(begin: 0.0, end: 1.0),
-                  curve: Curves.easeOutCubic,
-                  builder: (context, value, child) {
-                    return Opacity(
-                      opacity: value,
-                      child: Transform.translate(
-                        offset: Offset(0, 30 * (1 - value)),
-                        child: child,
-                      ),
-                    );
-                  },
-                  child: _buildModelListItem(context, models[index], provider),
-                );
-              }, childCount: totalCount),
-            ),
-          ),
-          const SliverToBoxAdapter(child: SizedBox(height: 24)),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStorageHeader(double totalSize, int downloaded, int total) {
-    final percentage = total > 0 ? downloaded / total : 0.0;
-
-    return Container(
-      margin: const EdgeInsets.all(16),
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [const Color(0xFF082E1B), const Color(0xFF005A2B)],
-        ),
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primaryGreen.withOpacity(0.4),
-            blurRadius: 20,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(14),
-                decoration: BoxDecoration(
-                  color: Colors.white.withOpacity(0.25),
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withOpacity(0.1),
-                      blurRadius: 8,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: const Icon(
-                  Icons.psychology_outlined,
-                  color: Colors.white,
-                  size: 36,
-                ),
-              ),
-              const SizedBox(width: 20),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const SmartReTranslator(
-                      text: 'AI Models Library',
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
                       ),
                     ),
-                    const SizedBox(height: 6),
-                    Row(
-                      children: [
-                        _buildStatChip(
-                          '${totalSize.toStringAsFixed(1)} MB',
-                          Icons.storage,
+                    if (failure != null)
+                      SliverPadding(
+                        padding: EdgeInsets.symmetric(horizontal: inset - 16),
+                        sliver: SliverToBoxAdapter(
+                          child: LoadErrorNotice(
+                            message: failure.message,
+                            onRetry: controller.initialize,
+                          ),
                         ),
-                        const SizedBox(width: 8),
-                        _buildStatChip(
-                          '$downloaded/$total',
-                          Icons.check_circle_outline,
-                        ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              SizedBox(
-                width: 50,
-                height: 50,
-                child: CircularProgressIndicator(
-                  value: percentage,
-                  backgroundColor: Colors.white.withOpacity(0.3),
-                  valueColor: const AlwaysStoppedAnimation(Colors.white),
-                  strokeWidth: 10,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: TweenAnimationBuilder<double>(
-                    duration: const Duration(milliseconds: 1000),
-                    tween: Tween(begin: 0.0, end: percentage),
-                    curve: Curves.easeOutCubic,
-                    builder: (context, value, child) {
-                      return LinearProgressIndicator(
-                        value: value,
-                        minHeight: 10,
-                        backgroundColor: Colors.white.withOpacity(0.3),
-                        valueColor: const AlwaysStoppedAnimation(Colors.white),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildStatChip(String text, IconData icon) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-      decoration: BoxDecoration(
-        color: Colors.white.withOpacity(0.2),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, color: Colors.white, size: 14),
-          const SizedBox(width: 4),
-          Text(
-            text,
-            style: const TextStyle(
-              color: Colors.white,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildModelListItem(
-    BuildContext context,
-    String cropName,
-    ModelManagerController provider,
-  ) {
-    final info = ModelDownloadService.modelInfo[cropName]!;
-    final status =
-        provider.modelStatuses[cropName] ?? ModelDownloadStatus.notDownloaded;
-    final progress = provider.downloadProgress[cropName] ?? 0.0;
-    final isDownloading = status == ModelDownloadStatus.downloading;
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.06),
-            blurRadius: 10,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: isDownloading
-              ? null
-              : () => _handleAction(context, cropName, status, provider),
-          borderRadius: BorderRadius.circular(16),
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SmartReTranslator(
-                        text: cropName,
-                        style: const TextStyle(
-                          fontSize: 17,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      if (isDownloading)
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(4),
-                                    child: LinearProgressIndicator(
-                                      value: progress,
-                                      minHeight: 6,
-                                      backgroundColor: AppColors.primaryGreen
-                                          .withOpacity(0.15),
-                                      valueColor: const AlwaysStoppedAnimation(
-                                        AppColors.primaryGreen,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 12),
-                                Text(
-                                  '${(progress * 100).toInt()}%',
-                                  style: const TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: AppColors.primaryGreen,
-                                  ),
-                                ),
-                              ],
+                      )
+                    else if (loading)
+                      const SliverToBoxAdapter(
+                        child: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 30),
+                          child: Center(
+                            child: CircularProgressIndicator(
+                              semanticsLabel: 'Loading crop models',
                             ),
-                            const SizedBox(height: 4),
-                            const SmartReTranslator(
-                              text: 'Downloading...',
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                              ),
+                          ),
+                        ),
+                      )
+                    else ...[
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(inset, 0, inset, 8),
+                        sliver: SliverToBoxAdapter(
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            children: [
+                              _buildFilter('All models', downloadedOnly: false),
+                              _buildFilter('Downloaded', downloadedOnly: true),
+                            ],
+                          ),
+                        ),
+                      ),
+                      if (crops.isEmpty)
+                        SliverPadding(
+                          padding: EdgeInsets.symmetric(horizontal: inset),
+                          sliver: SliverToBoxAdapter(
+                            child: _LibraryEmpty(
+                              onBrowse: () =>
+                                  setState(() => _downloadedOnly = false),
                             ),
-                          ],
+                          ),
                         )
                       else
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.storage_outlined,
-                              size: 14,
-                              color: AppColors.textSecondary,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              '${info.size.toStringAsFixed(1)} ',
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textSecondary,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            const SmartReTranslator(
-                              text: 'MB',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: AppColors.textSecondary,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                            if (status == ModelDownloadStatus.downloaded) ...[
-                              const SizedBox(width: 12),
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: AppColors.successColor.withOpacity(
-                                    0.1,
-                                  ),
-                                  borderRadius: BorderRadius.circular(8),
-                                ),
-                                child: const Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.check,
-                                      size: 12,
-                                      color: AppColors.successColor,
-                                    ),
-                                    SizedBox(width: 3),
-                                    SmartReTranslator(
-                                      text: 'Ready',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: AppColors.successColor,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ],
-                          ],
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(inset, 0, inset, 20),
+                          sliver: SliverList.builder(
+                            itemCount: crops.length,
+                            itemBuilder: (context, index) {
+                              final crop = crops[index];
+                              return _LibraryModelRow(
+                                key: ValueKey(crop),
+                                crop: crop,
+                                size: catalog[crop]!.size,
+                                busy:
+                                    _confirmingExit ||
+                                    _actions.contains(crop) ||
+                                    _cancellations.containsKey(crop),
+                                cancelling: _cancellations.containsKey(crop),
+                                onDownload: () => _download(controller, crop),
+                                onRemove: () => _remove(controller, crop),
+                                onCancel: _confirmingExit
+                                    ? null
+                                    : () => _cancelDownload(controller, crop),
+                              );
+                            },
+                          ),
                         ),
                     ],
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFilter(String label, {required bool downloadedOnly}) {
+    return ChoiceChip(
+      label: SmartReTranslator(text: label),
+      selected: _downloadedOnly == downloadedOnly,
+      showCheckmark: false,
+      selectedColor: const Color(0xFFE3EEDC),
+      backgroundColor: Colors.white,
+      side: BorderSide(
+        color: _downloadedOnly == downloadedOnly
+            ? const Color(0xFFB8CDB0)
+            : _libraryBorder,
+      ),
+      onSelected: (_) => setState(() => _downloadedOnly = downloadedOnly),
+    );
+  }
+}
+
+class _LibrarySummary extends StatelessWidget {
+  const _LibrarySummary({
+    required this.ready,
+    required this.total,
+    required this.size,
+  });
+
+  final int? ready;
+  final int total;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: ColoredBox(
+        color: _libraryInk,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Image.asset(
+                'assets/images/dashboard_bg.jpg',
+                fit: BoxFit.cover,
+                alignment: Alignment.bottomCenter,
+                cacheWidth: 1200,
+                excludeFromSemantics: true,
+              ),
+            ),
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: AlignmentDirectional.centerStart,
+                    end: AlignmentDirectional.centerEnd,
+                    colors: [Color(0xF9142F23), Color(0xBD142F23)],
                   ),
                 ),
-                const SizedBox(width: 12),
-                if (!isDownloading)
-                  _buildActionButton(context, cropName, status, provider),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildActionButton(
-    BuildContext context,
-    String cropName,
-    ModelDownloadStatus status,
-    ModelManagerController provider,
-  ) {
-    final isDownloaded = status == ModelDownloadStatus.downloaded;
-
-    return Material(
-      color: isDownloaded
-          ? AppColors.errorColor.withOpacity(0.1)
-          : AppColors.primaryGreen.withOpacity(0.1),
-      borderRadius: BorderRadius.circular(12),
-      child: InkWell(
-        onTap: () => _handleAction(context, cropName, status, provider),
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          padding: const EdgeInsets.all(10),
-          child: Icon(
-            isDownloaded ? Icons.delete_outline : Icons.download_rounded,
-            color: isDownloaded ? AppColors.errorColor : AppColors.primaryGreen,
-            size: 22,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _handleAction(
-    BuildContext context,
-    String cropName,
-    ModelDownloadStatus status,
-    ModelManagerController provider,
-  ) async {
-    if (status == ModelDownloadStatus.downloaded) {
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (context) => AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          title: Row(
-            children: [
-              Icon(Icons.delete_outline, color: AppColors.errorColor),
-              const SizedBox(width: 12),
-              const SmartReTranslator(
-                text: 'Delete Model',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SmartReTranslator(
-                text: 'Are you sure you want to delete the',
-                style: TextStyle(fontSize: 14),
-              ),
-              Text(
-                ' $cropName ',
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SmartReTranslator(
-                text: 'model? This will free up',
-                style: TextStyle(fontSize: 14),
-              ),
-              Text(
-                ' ${ModelDownloadService.modelInfo[cropName]!.size.toStringAsFixed(1)} MB ',
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SmartReTranslator(
-                text: 'of storage.',
-                style: TextStyle(fontSize: 14),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(context, false),
-              child: const SmartReTranslator(
-                text: 'Cancel',
-                style: TextStyle(color: AppColors.textSecondary),
               ),
             ),
-            ElevatedButton(
-              onPressed: () => Navigator.pop(context, true),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.errorColor,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-              child: const SmartReTranslator(
-                text: 'Delete',
-                style: TextStyle(color: Colors.white),
+            Padding(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: 5,
+                children: [
+                  Semantics(
+                    header: true,
+                    child: SmartReTranslator(
+                      text: 'Offline crop models',
+                      style: text.headlineSmall?.copyWith(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ),
+                  SmartReTranslator(
+                    text:
+                        'Download models to scan crops in Plant Doctor without internet.',
+                    style: text.bodyMedium?.copyWith(
+                      color: const Color(0xFFE7F0E0),
+                    ),
+                  ),
+                  if (ready case final count?) ...[
+                    const Divider(height: 18, color: Color(0x669FBBA6)),
+                    Wrap(
+                      spacing: 24,
+                      runSpacing: 10,
+                      children: [
+                        _LibraryMetric(
+                          value: '$count / $total',
+                          label: 'Models ready',
+                        ),
+                        _LibraryMetric(
+                          value: '${size.toStringAsFixed(1)} MB',
+                          label: 'Storage used',
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
               ),
             ),
           ],
         ),
-      );
+      ),
+    );
+  }
+}
 
-      if (confirm == true) {
-        try {
-          await provider.deleteModel(cropName);
-        } catch (error, stack) {
-          ErrorReporter.report(error, stack, operation: 'delete_model');
-          if (context.mounted) {
-            ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(AppFailure.from(error).message)),
-            );
-          }
-          return;
-        }
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.check_circle, color: Colors.white),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        SmartReTranslator(
-                          text: cropName,
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                        const Text(' ', style: TextStyle(color: Colors.white)),
-                        const SmartReTranslator(
-                          text: 'model deleted successfully',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              backgroundColor: AppColors.infoColor,
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          );
-        }
-      }
-    } else if (status == ModelDownloadStatus.notDownloaded ||
-        status == ModelDownloadStatus.error) {
-      try {
-        await provider.downloadModel(cropName);
-        if (provider.modelStatuses[cropName] !=
-            ModelDownloadStatus.downloaded) {
-          return;
-        }
+class _LibraryMetric extends StatelessWidget {
+  const _LibraryMetric({required this.value, required this.label});
 
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.check_circle, color: Colors.white),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Row(
-                      children: [
-                        SmartReTranslator(
-                          text: cropName,
-                          style: const TextStyle(color: Colors.white),
-                        ),
-                        const Text(' ', style: TextStyle(color: Colors.white)),
-                        const SmartReTranslator(
-                          text: 'model downloaded successfully',
-                          style: TextStyle(color: Colors.white),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              backgroundColor: AppColors.successColor,
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-            ),
-          );
-        }
+  final String value;
+  final String label;
 
-        await ErrorReporter.background(
-          'model_ready_notification',
-          () => NotificationService.showNotification(
-            id: cropName.hashCode,
-            title: '$cropName model ready',
-            body: 'Tap to open Model Library',
-            payload: Routes.modelManager,
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          value,
+          style: text.titleMedium?.copyWith(
+            color: Colors.white,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        SmartReTranslator(
+          text: label,
+          style: text.bodySmall?.copyWith(color: const Color(0xFFE7F0E0)),
+        ),
+      ],
+    );
+  }
+}
+
+class _LibraryEmpty extends StatelessWidget {
+  const _LibraryEmpty({required this.onBrowse});
+
+  final VoidCallback onBrowse;
+
+  @override
+  Widget build(BuildContext context) => _LibraryPanel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        SmartReTranslator(
+          text: 'No downloaded models',
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+            color: _libraryInk,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SmartReTranslator(
+          text: 'Browse the library and download the crops you work with.',
+        ),
+        TextButton(
+          onPressed: onBrowse,
+          child: const SmartReTranslator(text: 'Browse all models'),
+        ),
+      ],
+    ),
+  );
+}
+
+class _LibraryModelRow extends StatelessWidget {
+  const _LibraryModelRow({
+    super.key,
+    required this.crop,
+    required this.size,
+    required this.busy,
+    required this.cancelling,
+    required this.onDownload,
+    required this.onRemove,
+    required this.onCancel,
+  });
+
+  final String crop;
+  final double size;
+  final bool busy;
+  final bool cancelling;
+  final VoidCallback onDownload;
+  final VoidCallback onRemove;
+  final VoidCallback? onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final (status, progress) = context
+        .select<ModelManagerController, (ModelDownloadStatus, double)>(
+          (controller) => (
+            controller.modelStatuses[crop] ?? ModelDownloadStatus.notDownloaded,
+            controller.downloadProgress[crop] ?? 0.0,
           ),
         );
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.error_outline, color: Colors.white),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      AppFailure.from(e).message,
-                      style: const TextStyle(color: Colors.white),
-                    ),
-                  ),
-                ],
+    final statusLabel = switch (status) {
+      ModelDownloadStatus.downloaded => 'Ready offline',
+      ModelDownloadStatus.downloading =>
+        cancelling ? 'Cancelling…' : 'Downloading',
+      ModelDownloadStatus.error => 'Download failed',
+      ModelDownloadStatus.notDownloaded => null,
+    };
+    final ready = status == ModelDownloadStatus.downloaded;
+    final downloading = status == ModelDownloadStatus.downloading;
+    final percent = '${(progress * 100).floor()}%';
+    final text = Theme.of(context).textTheme;
+    final caption = text.bodySmall?.copyWith(color: const Color(0xFF506257));
+    final leading = DecoratedBox(
+      decoration: BoxDecoration(
+        color: ready ? const Color(0xFFE8F1DB) : const Color(0xFFF0F4ED),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: SizedBox.square(
+        dimension: 40,
+        child: Icon(
+          ready ? Icons.offline_pin_outlined : Icons.eco_outlined,
+          size: 20,
+          color: AppColors.primaryGreen,
+        ),
+      ),
+    );
+    final description = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 3,
+      children: [
+        SmartReTranslator(
+          text: crop,
+          style: text.titleMedium?.copyWith(
+            fontWeight: FontWeight.w800,
+            color: _libraryInk,
+          ),
+        ),
+        Wrap(
+          spacing: 7,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text('${size.toStringAsFixed(1)} MB', style: caption),
+            if (statusLabel != null)
+              SmartReTranslator(
+                text: statusLabel,
+                style: caption?.copyWith(
+                  color: status == ModelDownloadStatus.error
+                      ? Theme.of(context).colorScheme.error
+                      : ready
+                      ? AppColors.primaryGreen
+                      : null,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-              backgroundColor: AppColors.errorColor,
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12),
-              ),
-              duration: const Duration(seconds: 4),
-            ),
-          );
-        }
+            if (downloading && !cancelling && progress > 0)
+              Text(percent, style: caption),
+          ],
+        ),
+      ],
+    );
 
-        await NotificationService.showNotification(
-          id: cropName.hashCode + 50000,
-          title: 'Model download failed',
-          body: '$cropName download failed. Tap to retry.',
-          payload: Routes.modelManager,
-        );
-      }
-    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: _LibraryPanel(
+        child: LayoutBuilder(
+          builder: (context, space) {
+            final iconOnly =
+                space.maxWidth < 290 ||
+                MediaQuery.textScalerOf(context).scale(14) > 18;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              spacing: 10,
+              children: [
+                Row(
+                  children: [
+                    leading,
+                    const SizedBox(width: 10),
+                    Expanded(child: description),
+                    const SizedBox(width: 6),
+                    _action(status, iconOnly: iconOnly),
+                  ],
+                ),
+                if (downloading)
+                  LinearProgressIndicator(
+                    value: cancelling || progress == 0 ? null : progress,
+                    minHeight: 3,
+                    borderRadius: BorderRadius.circular(3),
+                    semanticsLabel: '$crop download progress',
+                  ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
   }
+
+  Widget _action(ModelDownloadStatus status, {required bool iconOnly}) {
+    final (label, icon, onPressed) = switch (status) {
+      ModelDownloadStatus.downloaded => (
+        'Remove',
+        Icons.delete_outline_rounded,
+        busy ? null : onRemove,
+      ),
+      ModelDownloadStatus.downloading => (
+        'Cancel',
+        Icons.close_rounded,
+        cancelling ? null : onCancel,
+      ),
+      ModelDownloadStatus.error => (
+        'Retry',
+        Icons.refresh_rounded,
+        busy ? null : onDownload,
+      ),
+      ModelDownloadStatus.notDownloaded => (
+        'Download',
+        Icons.download_outlined,
+        busy ? null : onDownload,
+      ),
+    };
+    if (iconOnly ||
+        status == ModelDownloadStatus.downloaded ||
+        status == ModelDownloadStatus.downloading) {
+      return IconButton(
+        tooltip: '$label $crop model',
+        onPressed: onPressed,
+        icon: Icon(icon, size: 21),
+      );
+    }
+    return Tooltip(
+      message: '$label $crop model',
+      child: TextButton.icon(
+        onPressed: onPressed,
+        style: TextButton.styleFrom(minimumSize: const Size(0, 48)),
+        icon: Icon(icon, size: 18),
+        label: SmartReTranslator(text: label),
+      ),
+    );
+  }
+}
+
+class _LibraryPanel extends StatelessWidget {
+  const _LibraryPanel({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Material(
+    color: Colors.white,
+    shape: RoundedRectangleBorder(
+      borderRadius: BorderRadius.circular(14),
+      side: const BorderSide(color: _libraryBorder),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      child: child,
+    ),
+  );
 }

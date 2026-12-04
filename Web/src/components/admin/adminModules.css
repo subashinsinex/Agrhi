@@ -1,0 +1,117 @@
+.admin-main :is(.ag-wrapper, .ag-master-wrapper, .ag-main-wrapper, .app-container-new, .directory-bg, .feedback-page, .cm-page) {
+  min-height: 0;
+  margin-inline: 0;
+  padding: 0;
+  font-family: var(--ops-font);
+}
+
+.admin-main :is(.ag-header, .ag-top-nav, .header-container, .header-container-new) {
+  margin: 0 0 20px;
+  padding: 12px;
+  border: 1px solid var(--ops-line);
+  border-radius: var(--ops-radius);
+  background: var(--ops-surface);
+  box-shadow: none;
+}
+
+.admin-main :is(.ag-controls, .controls-group, .controls-group-new, .admin-farm-controls) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.admin-main :is(.ag-search-bar, .search-box-new, .search-bar) {
+  max-width: 100%;
+  border: 1px solid var(--ops-line);
+  border-radius: 8px;
+  box-shadow: none;
+}
+.admin-main :is(.ag-search-bar, .search-box-new, .search-bar):focus-within { border-color: var(--ops-primary); }
+.admin-main .ag-search-bar:focus-within { width: 300px; }
+.admin-main :is(.search-box, .search-box input) { max-width: 100%; }
+.admin-main :is(.search-box input, .btn-ag, .btn-new, .add-btn) { border-radius: 8px; box-shadow: none; }
+.admin-main :is(.btn-ag, .btn-new, .add-btn) { min-height: 42px; }
+
+.admin-main :is(.ag-stat-card, .stat-pill, .stat-card, .ag-card, .master-card, .subsidy-card, .data-card-new, .report-card, .feedback-stat, .cm-card, .cm-stat, .cm-toolbar, .cm-state) {
+  border: 1px solid var(--ops-line);
+  border-radius: var(--ops-radius);
+  background-color: var(--ops-surface);
+  box-shadow: none;
+}
+
+.admin-main :is(.ag-stat-card, .stat-card) { gap: 12px; padding: 14px; }
+.admin-main :is(.ag-stat-icon, .cm-stat > span) { flex: none; width: 36px; height: 36px; border-radius: 8px; }
+.admin-main :is(.ag-stat-icon svg, .cm-stat > span svg) { width: 18px; height: 18px; }
+.admin-main :is(.ag-stat-info, .card-title, .card-title-new, .profile-name) { overflow-wrap: anywhere; }
+.admin-main .admin-module-stat { gap: 12px; padding: 16px; border: 1px solid var(--ops-line); border-radius: var(--ops-radius); box-shadow: none; }
+.admin-main .admin-module-table { max-width: 100%; border-radius: var(--ops-radius); box-shadow: none; }
+.admin-main .admin-farm-search { max-width: 100%; }
+
+.admin-main :is(.ag-user-grid, .master-grid, .subsidy-card-grid, .card-grid-new, .report-grid) {
+  grid-template-columns: repeat(auto-fill, minmax(min(285px, 100%), 1fr));
+  gap: 16px;
+}
+.admin-main .ag-stats-grid { grid-template-columns: repeat(auto-fit, minmax(min(148px, 100%), 1fr)); gap: 12px; margin-bottom: 22px; }
+.admin-main .ag-stats-bar { gap: 12px; margin-bottom: 22px; }
+.admin-main .ag-stats-row { grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 12px; margin-bottom: 22px; }
+.admin-main .stat-card .stat-icon { flex: none; width: 36px; height: 36px; border-radius: 8px; background: var(--ops-tint); }
+.admin-main .stat-card > div { min-width: 0; overflow-wrap: anywhere; }
+.admin-main .ag-select { max-width: 100%; }
+.admin-profile,
+.admin-profile-state { border: 1px solid var(--ops-line); border-radius: var(--ops-radius); background: var(--ops-surface); }
+.admin-profile-state { padding: 22px; }
+.admin-profile-state p { margin-top: 0; }
+.admin-profile-state button { min-height: 40px; padding: 6px 12px; border: 1px solid var(--ops-line); border-radius: 8px; background: var(--ops-tint); color: var(--ops-primary); cursor: pointer; }
+.admin-profile-header { display: flex; align-items: center; gap: 16px; padding: clamp(16px, 3vw, 30px); border-bottom: 1px solid var(--ops-line); }
+.admin-profile-header :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
+.admin-profile-header p { margin-top: 5px; font-weight: 650; color: var(--ops-primary); }
+.admin-profile-header small { display: block; margin-top: 4px; color: var(--ops-muted); overflow-wrap: anywhere; }
+.admin-profile-avatar { display: grid; place-items: center; width: 52px; height: 52px; flex: none; border-radius: 10px; background: var(--ops-tint); color: var(--ops-primary); }
+.admin-profile-panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: clamp(14px, 4vw, 50px); padding: clamp(16px, 3vw, 30px); }
+.admin-profile-panels :is(h3, dl, dd) { margin: 0; }
+.admin-profile-panels dl { margin-top: 10px; }
+.admin-profile-detail { display: flex; align-items: flex-start; gap: 9px; padding-block: 12px; border-top: 1px solid var(--ops-line); min-width: 0; }
+.admin-profile-detail svg { width: 17px; height: 17px; margin-top: 2px; color: var(--ops-primary); flex: none; }
+.admin-profile-detail dt { color: var(--ops-muted); font-size: .8rem; }
+.admin-profile-detail dd { overflow-wrap: anywhere; }
+.admin-main .cm-page {
+  --cm-green: var(--ops-primary);
+  --cm-green2: var(--ops-forest);
+  --cm-ink: var(--ops-ink);
+  --cm-muted: var(--ops-muted);
+  --cm-line: var(--ops-line);
+  --cm-surface: var(--ops-surface);
+  max-width: none;
+}
+.admin-main .cm-heading h2 { margin-bottom: 5px; }
+.admin-main .cm-actions[aria-label] { justify-content: flex-start; margin-bottom: 16px; }
+
+.admin-main .feedback-page {
+  --feedback-green: var(--ops-primary);
+  --feedback-green-dark: var(--ops-forest);
+  --feedback-ink: var(--ops-ink);
+  --feedback-muted: var(--ops-muted);
+  --feedback-line: var(--ops-line);
+  --feedback-surface: var(--ops-surface);
+}
+.admin-main .feedback-header { padding: clamp(18px, 3vw, 34px); border: 1px solid var(--ops-line); border-radius: var(--ops-radius); background: var(--ops-tint); }
+.admin-main .feedback-header h1 { font: 400 clamp(2rem, 4vw, 3.4rem)/1.06 Georgia, serif; letter-spacing: -.045em; overflow-wrap: anywhere; }
+
+.admin-main :is(input, select, textarea, button, a):focus-visible {
+  scroll-margin-top: calc(var(--ops-toolbar) + 16px);
+}
+@media (max-width: 600px) {
+  .admin-main :is(.ag-controls, .controls-group, .controls-group-new, .admin-farm-controls) { width: 100%; }
+  .admin-main :is(.ag-search-bar, .ag-search-bar:focus-within, .search-box, .search-box input, .search-box-new, .search-bar, .admin-farm-search) { width: 100%; min-width: 0; }
+  .admin-main :is(.ag-search-bar, .search-box-new) input { min-width: 0; }
+  .admin-main :is(.admin-farm-controls, .ag-form-grid) { grid-template-columns: minmax(0, 1fr); }
+  .admin-main .cm-review-queues { flex-wrap: wrap; overflow: visible; }
+  .admin-main :is(.cm-review-queues button, .cm-actions .cm-button) { min-height: 42px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-workspace *, .admin-login * { transition-duration: 0ms !important; animation-duration: 0ms !important; }
+}

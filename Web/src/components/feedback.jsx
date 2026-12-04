@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertCircle,
@@ -47,6 +48,7 @@ function formatDate(value) {
 }
 
 function Feedback() {
+  const [view, setView] = useRecordView("feedback", "list");
   const [feedbacks, setFeedbacks] = useState([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -155,14 +157,14 @@ function Feedback() {
   };
 
   return (
-    <main className="feedback-page">
+    <section className="feedback-page">
       <header className="feedback-header">
         <div>
           <p className="feedback-eyebrow">ADMIN SUPPORT INBOX</p>
           <h1>Feedback & requests</h1>
           <p className="feedback-description">Review user messages, reply to support requests, and track resolution.</p>
         </div>
-        <button className="feedback-refresh" type="button" onClick={fetchFeedbacks} disabled={loading}>
+        <button className="feedback-refresh" type="button" aria-label="Refresh feedback" onClick={fetchFeedbacks} disabled={loading}>
           <RefreshCw size={17} className={loading ? "feedback-spin" : ""} />
           Refresh
         </button>
@@ -203,9 +205,9 @@ function Feedback() {
             <button key={value} type="button" className={filter === value ? "is-active" : ""} onClick={() => setFilter(value)}>{label}</button>
           ))}
         </nav>
-        <span className="feedback-result-count">{filteredFeedbacks.length} shown</span>
       </section>
 
+      <RecordViewBar title="Inbox messages" count={loading ? undefined : filteredFeedbacks.length} view={view} onChange={setView} />
       {loading ? (
         <div className="feedback-state"><RefreshCw className="feedback-spin" size={26} /><span>Loading feedback…</span></div>
       ) : loadError ? (
@@ -221,13 +223,13 @@ function Feedback() {
           {filter !== "all" && <button className="feedback-button secondary" onClick={() => setFilter("all")}>Show all messages</button>}
         </div>
       ) : (
-        <section className="feedback-list" aria-label="Feedback messages">
+        <section className="feedback-list admin-records" data-view={view} aria-label="Feedback messages">
           {filteredFeedbacks.map((item) => {
             const moderation = moderationReference(item.message);
             const displayMessage = moderation?.ownerMessage || item.message;
             const statusKey = item.status === "not_viewed" ? "not viewed" : item.status;
             return (
-              <article key={item.id} className="feedback-row" onClick={() => openFeedback(item)} tabIndex={0} onKeyDown={(event) => event.key === "Enter" && openFeedback(item)}>
+              <article key={item.id} className="feedback-row" onClick={() => openFeedback(item)}>
                 <div className="feedback-row-icon">{moderation ? <ShieldAlert size={19} /> : <MessageSquareText size={19} />}</div>
                 <div className="feedback-row-main">
                   <div className="feedback-row-topline">
@@ -310,7 +312,7 @@ function Feedback() {
       )}
 
       {toast && <div className={`feedback-toast ${toast.type === "error" ? "error" : ""}`} role="status">{toast.type === "error" ? <AlertCircle size={17} /> : <CheckCircle2 size={17} />}{toast.text}</div>}
-    </main>
+    </section>
   );
 }
 

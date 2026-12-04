@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, {
   useEffect,
   useState,
@@ -62,7 +63,8 @@ const unitOptions = [
   { value: "bag", label: "Bag" },
 ];
 
-const RetailManager = ({ isSidebarOpen }) => {
+const RetailManager = () => {
+  const [view, setView] = useRecordView("retailers");
   const { publish, termsDialog } = usePublishingTerms();
   // ---------------- RETAILERS ----------------
   const [retailers, setRetailers] = useState([]);
@@ -810,34 +812,28 @@ const RetailManager = ({ isSidebarOpen }) => {
   // ========== STYLES ==========
 
   const styles = `
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Outfit:wght@300;400;600;700&display=swap');
 
-:root {
-  --ag-forest: rgba(5, 82, 25, 1);
-  --ag-sage: #8BA888;
-  --ag-leaf: #4A7C44;
-  --ag-sand: #F4F1EA;
+
+.ag-wrapper {
+  --ag-forest: var(--ops-primary);
+  --ag-sage: var(--ops-muted);
+  --ag-leaf: var(--ops-forest);
+  --ag-sand: var(--ops-tint);
   --ag-clay: #D9C5B2;
-  --ag-white: #FFFFFF;
+  --ag-white: var(--ops-surface);
   --ag-slate: #34495E;
   --ag-shadow: rgba(27, 60, 53, 0.08);
-  --radius-organic: 24px;
+  --radius-organic: var(--ops-radius);
   --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .ag-wrapper {
   min-height: 100vh;
   background: transparent;
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--ops-font);
   padding: 50px;
   transition: margin-left 0.4s ease;
   color: var(--ag-forest);
-}
-
-@media (min-width: 1024px) {
-  .ag-wrapper.sidebar-open {
-    margin-left: 260px;
-  }
 }
 
 .ag-header {
@@ -1472,15 +1468,15 @@ const RetailManager = ({ isSidebarOpen }) => {
     <>
       {termsDialog}
       <style dangerouslySetInnerHTML={{ __html: styles }} />
-      <div className={`ag-wrapper ${isSidebarOpen ? "sidebar-open" : ""}`}>
+      <div className="ag-wrapper">
         {/* ========== HEADER ========== */}
         <header className="ag-header">
-          <div className="ag-title" />
           <div className="ag-controls">
             <div className="ag-search-bar">
               <Search size={18} />
               <input
                 type="text"
+                aria-label="Search retailers"
                 placeholder="Search by shop, owner, GST..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
@@ -1923,6 +1919,7 @@ const RetailManager = ({ isSidebarOpen }) => {
         {/* ========== MAIN LAYOUT ========== */}
         <section className="ag-main-layout">
           <div>
+            <RecordViewBar title="Retailer directory" count={loadingRetailers ? undefined : filteredRetailers.length} view={view} onChange={setView} />
             {loadingRetailers ? (
               <div className="ag-loading">
                 <CloudSun size={22} />
@@ -1937,7 +1934,7 @@ const RetailManager = ({ isSidebarOpen }) => {
                 </p>
               </div>
             ) : (
-              <div className="ag-user-grid">
+              <div className="ag-user-grid admin-retailer-records admin-records" data-view={view}>
                 {filteredRetailers.map((r) => (
                   <article
                     key={r.retailer_id}
@@ -1953,7 +1950,12 @@ const RetailManager = ({ isSidebarOpen }) => {
                         {firstLetter(r.shop_name)}
                       </div>
                       <div>
-                        <h3 style={{ margin: 0 }}>{r.shop_name}</h3>
+                        <h3 style={{ margin: 0 }}>
+                          <button className="admin-record-title" type="button" onClick={(event) => {
+                            event.stopPropagation();
+                            handleRetailerCardClick(r);
+                          }}>{r.shop_name}</button>
+                        </h3>
                         <div
                           style={{
                             display: "flex",

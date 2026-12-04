@@ -25,6 +25,8 @@ class CommunityPostCard extends StatefulWidget {
   final VoidCallback onLike;
   final VoidCallback onComment;
   final VoidCallback onReport;
+  final VoidCallback? onAuthor;
+  final Map<String, String> mediaHeaders;
 
   const CommunityPostCard({
     super.key,
@@ -35,6 +37,8 @@ class CommunityPostCard extends StatefulWidget {
     required this.onLike,
     required this.onComment,
     required this.onReport,
+    this.onAuthor,
+    this.mediaHeaders = const {},
   });
 
   @override
@@ -77,7 +81,10 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
   Future<void> _initVideo(String url) async {
     if (_initStarted) return;
     _initStarted = true;
-    final ctrl = VideoPlayerController.networkUrl(Uri.parse(url));
+    final ctrl = VideoPlayerController.networkUrl(
+      Uri.parse(url),
+      httpHeaders: widget.mediaHeaders,
+    );
     try {
       await ctrl.initialize();
       await ctrl.setLooping(true);
@@ -97,7 +104,14 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
       await ctrl.play();
     } catch (_) {
       ctrl.dispose();
-      if (mounted) setState(() => _initStarted = false);
+      if (mounted) {
+        setState(() {
+          _initStarted = false;
+          _showThumbnail = true;
+          _videoController = null;
+          _isVideoInitialized = false;
+        });
+      }
     }
   }
 
@@ -135,314 +149,212 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
     final isLiked = post['is_liked_by_me'] as bool? ?? false;
     final mediaUrl = post['media_url'] as String?;
     final mediaType = post['media_type'] as String? ?? 'none';
-    final hasMedia = mediaUrl != null && mediaType != 'none';
-    final createdAt = DateTime.tryParse(post['created_at'] ?? '');
+    final createdAt = DateTime.tryParse(post['created_at']?.toString() ?? '');
     final authorPic = post['author_pic'] as String?;
-    final authorName = post['author_name'] as String? ?? 'Farmer';
-    final authorInitial = authorName.trim().isEmpty
-        ? 'F'
-        : authorName.trim()[0].toUpperCase();
+    final authorName = (post['author_name'] as String? ?? '').trim();
+    final name = authorName.isEmpty ? 'Farmer' : authorName;
     final hasAvatar =
         authorPic != null && authorPic != 'no-image' && authorPic.isNotEmpty;
     final content = post['author_user_id'] == null && post['content'] == ''
         ? 'This post was deleted.'
         : post['content'] as String? ?? '';
-    final likesCount = widget.toInt(post['likes_count']);
-    final commentsCount = widget.toInt(post['comments_count']);
-    // ✅ ADD this
-    final rawCategory = post['category'] as String? ?? '';
-    final catLabel =
-        _kCategoryLabels[rawCategory] ??
+    final likes = widget.toInt(post['likes_count']);
+    final comments = widget.toInt(post['comments_count']);
+    final category =
+        _kCategoryLabels[post['category']] ??
         (post['category_label'] as String? ?? '');
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.05),
-            blurRadius: 10,
-            offset: const Offset(0, 2),
-          ),
-        ],
+    final text = Theme.of(context).textTheme;
+    const ink = Color(0xFF183B2B);
+    const muted = Color(0xFF465649);
+    const border = Color(0xFFDCE4D8);
+    const tint = Color(0xFFE9F0E5);
+    final avatarText = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Text(
+        name.characters.first.toUpperCase(),
+        style: text.titleSmall?.copyWith(
+          color: ink,
+          fontWeight: FontWeight.w800,
+        ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // ── Header ─────────────────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                // Avatar
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: AppColors.primaryGreen.withOpacity(0.3),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: CircleAvatar(
-                    radius: 20,
-                    backgroundColor: AppColors.primaryGreen.withOpacity(0.1),
-                    child: hasAvatar
-                        ? Image.network(
-                            widget.fullUrl(authorPic),
-                            width: 40,
-                            height: 40,
-                            cacheWidth:
-                                (40 * MediaQuery.devicePixelRatioOf(context))
-                                    .ceil(),
-                            fit: BoxFit.cover,
-                            errorBuilder: (_, __, ___) => Text(
-                              authorInitial,
-                              style: const TextStyle(
-                                color: AppColors.primaryGreen,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                              ),
-                            ),
-                          )
-                        : Text(
-                            authorInitial,
-                            style: const TextStyle(
-                              color: AppColors.primaryGreen,
-                              fontWeight: FontWeight.bold,
-                              fontSize: 16,
-                            ),
-                          ),
-                  ),
-                ),
-                const SizedBox(width: 10),
+    );
+    final hasLongText = content.length > 120;
 
-                // Name + Category on the same row
-                Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      // Author name
-                      Expanded(
-                        child: SmartReTranslator(
-                          text: authorName,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.textPrimary,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 9),
+      child: Material(
+        color: Colors.white,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(16),
+          side: const BorderSide(color: border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(13, 10, 5, 8),
+              child: Row(
+                children: [
+                  ExcludeSemantics(
+                    child: ClipOval(
+                      child: SizedBox.square(
+                        dimension: 38,
+                        child: ColoredBox(
+                          color: tint,
+                          child: hasAvatar
+                              ? Image.network(
+                                  widget.fullUrl(authorPic),
+                                  cacheWidth:
+                                      (38 *
+                                              MediaQuery.devicePixelRatioOf(
+                                                context,
+                                              ))
+                                          .ceil(),
+                                  fit: BoxFit.cover,
+                                  errorBuilder: (_, _, _) =>
+                                      Center(child: avatarText),
+                                )
+                              : Center(child: avatarText),
                         ),
                       ),
-
-                      // ✅ Category badge on the right (replaces timestamp)
-                      if (catLabel.isNotEmpty) ...[
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: AppColors.primaryGreen.withOpacity(0.08),
-                            borderRadius: BorderRadius.circular(20),
-                            border: Border.all(
-                              color: AppColors.primaryGreen.withOpacity(0.2),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 3,
+                      children: [
+                        InkWell(
+                          onTap: widget.onAuthor,
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: SmartReTranslator(
+                              text: name,
+                              style: text.titleMedium?.copyWith(
+                                color: widget.onAuthor == null
+                                    ? ink
+                                    : AppColors.primaryGreen,
+                                fontWeight: FontWeight.w800,
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                             ),
                           ),
-                          child: SmartReTranslator(
-                            text: catLabel,
-                            style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: AppColors.primaryGreen,
-                            ),
-                          ),
+                        ),
+                        Wrap(
+                          spacing: 9,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (category.isNotEmpty)
+                              SmartReTranslator(
+                                text: category,
+                                style: text.bodySmall?.copyWith(
+                                  color: AppColors.primaryGreen,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            if (createdAt != null)
+                              Text(
+                                timeago.format(createdAt),
+                                style: text.bodySmall?.copyWith(color: muted),
+                              ),
+                          ],
                         ),
                       ],
-                    ],
-                  ),
-                ),
-                if (post['is_my_post'] != true &&
-                    post['author_user_id'] is String)
-                  UserSafetyActions(
-                    userId: post['author_user_id'] as String,
-                    sourceType: 'community_post',
-                    sourceId: post['id'].toString(),
-                  ),
-              ],
-            ),
-          ),
-          // ── Content text ABOVE media ────────────────────────────────────────────
-          if (content.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SmartReTranslator(
-                    text: content,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      height: 1.5,
-                      color: AppColors.textPrimary,
                     ),
-                    maxLines: _isExpanded ? null : 3,
-                    overflow: _isExpanded ? null : TextOverflow.ellipsis,
                   ),
-                  if (content.length > 120 && !_isExpanded)
-                    GestureDetector(
-                      onTap: () => setState(() => _isExpanded = true),
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          'See more',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: AppColors.primaryGreen,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                  if (post['is_my_post'] != true &&
+                      post['author_user_id'] is String)
+                    PopupMenuTheme(
+                      data: const PopupMenuThemeData(
+                        color: Colors.white,
+                        surfaceTintColor: Colors.transparent,
+                      ),
+                      child: UserSafetyActions(
+                        userId: post['author_user_id'] as String,
+                        sourceType: 'community_post',
+                        sourceId: post['id'].toString(),
                       ),
                     ),
                 ],
               ),
             ),
-
-          // ── Media ───────────────────────────────────────────────────────────────
-          if (hasMedia)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(0),
-              child: _buildMedia(mediaUrl, mediaType),
-            ),
-
-          // ── Action Row ──────────────────────────────────────────────────────────
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-            child: Row(
-              children: [
-                // Like
-                GestureDetector(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    widget.onLike();
-                  },
-                  behavior: HitTestBehavior.opaque,
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 200),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isLiked
-                          ? AppColors.primaryGreen.withOpacity(0.1)
-                          : Colors.grey.shade100,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          isLiked
-                              ? Icons.favorite_rounded
-                              : Icons.favorite_border_rounded,
-                          size: 18,
-                          color: isLiked
-                              ? AppColors.primaryGreen
-                              : Colors.grey.shade500,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '$likesCount',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: isLiked
-                                ? AppColors.primaryGreen
-                                : Colors.grey.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                // Comment
-                GestureDetector(
-                  onTap: widget.onComment,
-                  behavior: HitTestBehavior.opaque,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.grey.shade100,
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          Icons.mode_comment_outlined,
-                          size: 18,
-                          color: Colors.grey.shade500,
-                        ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '$commentsCount',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.grey.shade600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(width: 4),
-                TextButton.icon(
-                  onPressed: widget.onReport,
-                  icon: const Icon(Icons.flag_outlined, size: 17),
-                  label: const Text('Report'),
-                  style: TextButton.styleFrom(
-                    foregroundColor: Colors.grey.shade700,
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                  ),
-                ),
-
-                const Spacer(),
-
-                // ✅ Upload time — bottom-right of action row
-                if (createdAt != null)
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.access_time_rounded,
-                        size: 12,
-                        color: Colors.grey.shade400,
+            if (content.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(13, 0, 13, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SmartReTranslator(
+                      text: content,
+                      style: text.bodyMedium?.copyWith(
+                        color: AppColors.textPrimary,
+                        height: 1.45,
                       ),
-                      const SizedBox(width: 3),
-                      Text(
-                        timeago.format(createdAt),
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: Colors.grey.shade400,
+                      maxLines: hasLongText && !_isExpanded ? 3 : null,
+                      overflow: hasLongText && !_isExpanded
+                          ? TextOverflow.ellipsis
+                          : null,
+                    ),
+                    if (hasLongText)
+                      TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          minimumSize: const Size(48, 42),
+                          foregroundColor: AppColors.primaryGreen,
+                        ),
+                        onPressed: () =>
+                            setState(() => _isExpanded = !_isExpanded),
+                        child: SmartReTranslator(
+                          text: _isExpanded ? 'See less' : 'See more',
                         ),
                       ),
-                    ],
+                  ],
+                ),
+              ),
+            if (mediaUrl != null && mediaType != 'none')
+              _buildMedia(mediaUrl, mediaType),
+            const Divider(height: 1, color: border),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2),
+              child: Wrap(
+                spacing: 5,
+                runSpacing: 0,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  _PostAction(
+                    label: '$likes',
+                    tooltip: isLiked ? 'Unlike post' : 'Like post',
+                    icon: isLiked
+                        ? Icons.favorite_rounded
+                        : Icons.favorite_border_rounded,
+                    selected: isLiked,
+                    onTap: () {
+                      HapticFeedback.lightImpact();
+                      widget.onLike();
+                    },
                   ),
-              ],
+                  _PostAction(
+                    label: '$comments',
+                    tooltip: 'View comments',
+                    icon: Icons.chat_bubble_outline_rounded,
+                    onTap: widget.onComment,
+                  ),
+                  _PostAction(
+                    label: 'Report',
+                    tooltip: 'Report post',
+                    icon: Icons.flag_outlined,
+                    onTap: widget.onReport,
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -469,6 +381,7 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
                   child: thumbUrl != null && thumbUrl.isNotEmpty
                       ? Image.network(
                           thumbUrl,
+                          headers: widget.mediaHeaders,
                           fit: BoxFit.cover,
                           errorBuilder: (_, __, ___) =>
                               Container(color: Colors.black87),
@@ -561,6 +474,7 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
                 child: thumbUrl != null && thumbUrl.isNotEmpty
                     ? Image.network(
                         thumbUrl,
+                        headers: widget.mediaHeaders,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) =>
                             Container(color: Colors.black87),
@@ -659,6 +573,7 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
       aspectRatio: 4 / 3,
       child: Image.network(
         url,
+        headers: widget.mediaHeaders,
         fit: BoxFit.cover,
         errorBuilder: (_, __, ___) => Container(
           color: Colors.grey.shade100,
@@ -675,15 +590,60 @@ class _CommunityPostCardState extends State<CommunityPostCard> {
 
 // ─── Inline Video Player ──────────────────────────────────────────────────────
 
+class _PostAction extends StatelessWidget {
+  const _PostAction({
+    required this.label,
+    required this.tooltip,
+    required this.icon,
+    required this.onTap,
+    this.selected = false,
+  });
+
+  final String label;
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: tooltip,
+      child: TextButton(
+        onPressed: onTap,
+        style: TextButton.styleFrom(
+          foregroundColor: selected
+              ? AppColors.primaryGreen
+              : const Color(0xFF465649),
+          backgroundColor: selected ? const Color(0xFFE9F0E5) : null,
+          padding: const EdgeInsets.symmetric(horizontal: 10),
+          minimumSize: const Size(48, 44),
+          iconSize: 18,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon),
+            const SizedBox(width: 5),
+            Flexible(child: SmartReTranslator(text: label)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class CommunityInlineVideo extends StatefulWidget {
   final String videoUrl;
   final String? thumbnailUrl;
   final int duration;
+  final Map<String, String> mediaHeaders;
   const CommunityInlineVideo({
     super.key,
     required this.videoUrl,
     this.thumbnailUrl,
     this.duration = 0,
+    this.mediaHeaders = const {},
   });
 
   @override
@@ -711,6 +671,7 @@ class _CommunityInlineVideoState extends State<CommunityInlineVideo> {
     try {
       final c = initializing = VideoPlayerController.networkUrl(
         Uri.parse(widget.videoUrl),
+        httpHeaders: widget.mediaHeaders,
       );
       await c.initialize();
       if (!mounted) {
@@ -787,6 +748,7 @@ class _CommunityInlineVideoState extends State<CommunityInlineVideo> {
             else if (hasThumbnail)
               Image.network(
                 widget.thumbnailUrl!,
+                headers: widget.mediaHeaders,
                 width: double.infinity,
                 height: double.infinity,
                 fit: BoxFit.cover,

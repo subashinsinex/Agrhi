@@ -804,6 +804,7 @@ class DatabaseHelper {
     String userId, {
     int limit = 10,
     int offset = 0,
+    String search = '',
   }) async {
     final db = await database;
 
@@ -831,11 +832,15 @@ class DatabaseHelper {
     LEFT JOIN diseaseremedies dr ON d.diseaseid = dr.diseaseid
     LEFT JOIN remedies r ON dr.remedyid = r.remedyid
     WHERE dar.user_id = ?
+      AND (? = ''
+        OR instr(lower(COALESCE(p.plantname, 'Unknown Plant')), ?) > 0
+        OR instr(lower(replace(COALESCE(d.name, 'Unknown Disease'), '_', ' ')), ?) > 0
+        OR instr(lower(COALESCE(d.severity, 'Unknown')), ?) > 0)
     GROUP BY dar.id
-    ORDER BY dar.created_at DESC
+    ORDER BY dar.created_at DESC, dar.id DESC
     LIMIT ? OFFSET ?
     ''',
-      [userId, limit, offset],
+      [userId, search, search, search, search, limit, offset],
     );
   }
 

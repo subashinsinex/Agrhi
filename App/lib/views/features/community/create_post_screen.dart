@@ -76,7 +76,6 @@ class _CreatePostScreenState extends State<CreatePostScreen>
   bool _showTrimmer = false;
   bool _isTrimming = false;
 
-  late final AnimationController _shareGlowAnim;
   late final AnimationController _mediaEnterAnim;
 
   static const int _maxVideoSeconds = 30;
@@ -86,10 +85,6 @@ class _CreatePostScreenState extends State<CreatePostScreen>
   @override
   void initState() {
     super.initState();
-    _shareGlowAnim = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat(reverse: true);
     _mediaEnterAnim = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 400),
@@ -106,7 +101,6 @@ class _CreatePostScreenState extends State<CreatePostScreen>
     _contentFocus.dispose();
     _videoController?.removeListener(_onVideoPositionChanged);
     _videoController?.dispose();
-    _shareGlowAnim.dispose();
     _mediaEnterAnim.dispose();
     super.dispose();
   }
@@ -542,7 +536,7 @@ class _CreatePostScreenState extends State<CreatePostScreen>
   Widget build(BuildContext context) {
     final canPost = !_isTrimming && !_showTrimmer && !_submitted;
     return Scaffold(
-      backgroundColor: _showTrimmer ? Colors.black : Colors.transparent,
+      backgroundColor: _showTrimmer ? Colors.black : const Color(0xFFF3F5EF),
       appBar: _showTrimmer ? null : _buildAppBar(canPost),
       body: AnimatedSwitcher(
         duration: const Duration(milliseconds: 350),
@@ -560,112 +554,37 @@ class _CreatePostScreenState extends State<CreatePostScreen>
   // ── AppBar ───────────────────────────────────────────────────────────────────
 
   PreferredSizeWidget _buildAppBar(bool canPost) {
-    final charCount = _contentController.text.trim().length;
+    final hasText = _contentController.text.trim().isNotEmpty;
     return AppBar(
-      backgroundColor: AppColors.appBarBackground,
-      elevation: 0,
+      backgroundColor: const Color(0xFFF3F5EF),
+      foregroundColor: const Color(0xFF183B2B),
+      scrolledUnderElevation: 0,
       surfaceTintColor: Colors.transparent,
       leading: IconButton(
-        icon: Container(
-          padding: const EdgeInsets.all(6),
-          decoration: BoxDecoration(
-            color: Colors.white.withAlpha(20),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: const Icon(
-            Icons.close_rounded,
-            color: AppColors.textWhite,
-            size: 18,
-          ),
-        ),
-        onPressed: () {
-          HapticFeedback.lightImpact();
-          Navigator.pop(context);
-        },
+        tooltip: 'Close composer',
+        icon: const Icon(Icons.close_rounded),
+        onPressed: () => Navigator.pop(context),
       ),
-      title: Column(
-        children: [
-          const SmartReTranslator(
-            text: 'New Post',
-            style: TextStyle(
-              color: AppColors.textWhite,
-              fontWeight: FontWeight.w800,
-              fontSize: 16,
-              letterSpacing: 0.2,
-            ),
-          ),
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 200),
-            child: charCount > 0
-                ? Text(
-                    '$charCount / 1000',
-                    key: const ValueKey('count'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: AppColors.textWhite.withAlpha(
-                        charCount > 900 ? 255 : 160,
-                      ),
-                      fontWeight: charCount > 900
-                          ? FontWeight.w700
-                          : FontWeight.w400,
-                    ),
-                  )
-                : const SizedBox.shrink(key: ValueKey('empty')),
-          ),
-        ],
+      title: const SmartReTranslator(
+        text: 'New post',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
-      centerTitle: true,
       actions: [
         Padding(
-          padding: const EdgeInsets.only(right: 14),
-          child: AnimatedBuilder(
-            animation: _shareGlowAnim,
-            builder: (_, __) {
-              final hasText =
-                  _contentController.text.trim().isNotEmpty && canPost;
-              final glow = hasText ? _shareGlowAnim.value * 14.0 : 0.0;
-              return GestureDetector(
-                onTap: canPost ? _submitPost : null,
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 9,
-                  ),
-                  decoration: BoxDecoration(
-                    color: hasText ? null : Colors.white.withAlpha(30),
-                    borderRadius: BorderRadius.circular(22),
-                    boxShadow: hasText
-                        ? [
-                            BoxShadow(
-                              color: AppColors.primaryGreen.withAlpha(120),
-                              blurRadius: glow,
-                              spreadRadius: glow * 0.2,
-                            ),
-                          ]
-                        : [],
-                  ),
-                  child: SmartReTranslator(
-                    text: 'Share',
-                    style: TextStyle(
-                      color: hasText
-                          ? Colors.white
-                          : Colors.white.withAlpha(80),
-                      fontWeight: FontWeight.w800,
-                      fontSize: 14,
-                      letterSpacing: 0.3,
-                    ),
-                  ),
-                ),
-              );
-            },
+          padding: const EdgeInsetsDirectional.only(end: 12),
+          child: FilledButton(
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(48, 48),
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              backgroundColor: AppColors.primaryGreen,
+              foregroundColor: AppColors.primaryWhite,
+            ),
+            onPressed: canPost && hasText ? _submitPost : null,
+            child: const SmartReTranslator(text: 'Share'),
           ),
         ),
       ],
-      bottom: PreferredSize(
-        preferredSize: const Size.fromHeight(1),
-        child: Container(height: 1, color: Colors.white.withAlpha(20)),
-      ),
     );
   }
 

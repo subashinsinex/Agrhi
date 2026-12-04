@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:timeago/timeago.dart' as timeago;
 import 'package:agrhi/views/features/community/community_post_card.dart';
+import 'package:agrhi/views/features/community/community_member_screen.dart';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/core/utils/constants.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
@@ -23,21 +24,19 @@ import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
 
 // ─── Category Config ──────────────────────────────────────────────────────────
-const _kCatIcons = <String, IconData>{
-  'all': Icons.apps_rounded,
-  'general': Icons.forum_rounded,
-  'crop_disease': Icons.bug_report_rounded,
-  'tips': Icons.lightbulb_rounded,
-  'weather': Icons.cloud_rounded,
-  'market': Icons.trending_up_rounded,
-  'equipment': Icons.agriculture_rounded,
-};
+const _communityCanvas = Color(0xFFF3F5EF);
+const _communityInk = Color(0xFF183B2B);
+const _communityMuted = Color(0xFF465649);
+const _communityBorder = Color(0xFFDCE4D8);
+const _communityTint = Color(0xFFE9F0E5);
 
-// ─── Main Screen ──────────────────────────────────────────────────────────────
 class CommunityScreen extends StatefulWidget {
   const CommunityScreen({
     super.key,
     this.loadPosts = CommunityService.getPosts,
+    this.loadMyPosts = CommunityService.getMyPosts,
+    this.loadComments = CommunityService.getComments,
+    this.loadMember = CommunityService.getMember,
   });
 
   final Future<List<Map<String, dynamic>>> Function({
@@ -46,6 +45,9 @@ class CommunityScreen extends StatefulWidget {
     String? category,
   })
   loadPosts;
+  final Future<List<Map<String, dynamic>>> Function() loadMyPosts;
+  final Future<List<Map<String, dynamic>>> Function(int) loadComments;
+  final Future<CommunityMemberPage> Function(int, int) loadMember;
 
   @override
   State<CommunityScreen> createState() => _CommunityScreenState();
@@ -58,6 +60,8 @@ class _CommunityScreenState extends State<CommunityScreen>
   final _safety = UserSafetyService.instance;
 
   List<Map<String, dynamic>> _posts = [];
+  Map<String, String> _feedMediaHeaders = const {};
+  Map<String, String> _myMediaHeaders = const {};
   bool _isLoading = false;
   bool _isLoadingMore = false;
   String _selectedCategory = 'all';
@@ -144,14 +148,15 @@ class _CommunityScreenState extends State<CommunityScreen>
 
   String _fullUrl(String? p) => (p == null || p.isEmpty)
       ? ''
-      : '${AppConstants.baseUrl.replaceAll('/api', '')}$p';
+      : '${AppConstants.baseUrl.replaceFirst(RegExp(r'/api$'), '')}${p.startsWith('/') ? p : '/$p'}';
   String _videoStreamUrl(String? m) {
     if (m == null || m.isEmpty) return '';
     return '${AppConstants.baseUrl}/community/stream/${m.split('/').last}';
   }
 
   void _onFeedScroll() {
-    if (_feedScrollController.position.pixels >=
+    if (_feedScrollController.hasClients &&
+        _feedScrollController.position.pixels >=
             _feedScrollController.position.maxScrollExtent - 300 &&
         !_isLoadingMore &&
         !_isLoading &&
@@ -191,6 +196,7 @@ class _CommunityScreenState extends State<CommunityScreen>
 
   Future<void> _loadMore() async {
     if (!mounted ||
+        !_safety.isCurrent(_generation) ||
         _isLoading ||
         _isLoadingMore ||
         !_hasMore ||
@@ -211,6 +217,7 @@ class _CommunityScreenState extends State<CommunityScreen>
         limit: _pageSize,
         category: _selectedCategory == 'all' ? null : _selectedCategory,
       );
+      final headers = await CommunityService.mediaHeaders(posts);
       if (!mounted ||
           !_safety.isCurrent(_generation) ||
           request != _feedRequest) {
@@ -223,6 +230,7 @@ class _CommunityScreenState extends State<CommunityScreen>
       }
       setState(() {
         _posts = merged;
+        if (page == 1 || headers.isNotEmpty) _feedMediaHeaders = headers;
         _currentPage = page;
         _hasMore = posts.length == _pageSize;
       });
@@ -254,10 +262,12 @@ class _CommunityScreenState extends State<CommunityScreen>
       _myPostsError = null;
     });
     try {
-      final posts = await CommunityService.getMyPosts();
+      final posts = await widget.loadMyPosts();
+      final headers = await CommunityService.mediaHeaders(posts);
       if (!mounted || !_safety.isCurrent(_generation)) return;
       setState(() {
         _myPosts = posts;
+        _myMediaHeaders = headers;
         _myPostsLoaded = true;
       });
     } catch (error) {
@@ -269,6 +279,7 @@ class _CommunityScreenState extends State<CommunityScreen>
   }
 
   Future<void> _toggleLike(int postId) async {
+    if (!_safety.isCurrent(_generation)) return;
     final index = _posts.indexWhere((post) => _toInt(post['id']) == postId);
     if (index < 0) return;
     final post = _posts[index];
@@ -315,10 +326,12 @@ class _CommunityScreenState extends State<CommunityScreen>
   }
 
   Future<void> _deleteMyPost(int postId) async {
-    if (!_deletingPostIds.add(postId)) return;
+    if (!_safety.isCurrent(_generation) || !_deletingPostIds.add(postId)) {
+      return;
+    }
     try {
       final ok = await _showDeleteDialog();
-      if (!mounted || ok != true) return;
+      if (!mounted || ok != true || !_safety.isCurrent(_generation)) return;
       await CommunityService.deletePost(postId);
       if (!mounted) return;
       setState(() {
@@ -370,13 +383,17 @@ class _CommunityScreenState extends State<CommunityScreen>
     ),
   );
 
-  void _openComments(Map<String, dynamic> post) {
+  void _openComments(Map<String, dynamic> post, {VoidCallback? onAdded}) {
+    if (!_safety.isCurrent(_generation)) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: _communityCanvas,
       builder: (_) => _CommentsSheet(
         post: post,
+        loadComments: widget.loadComments,
         onCommentAdded: () {
           if (!mounted) return;
           final id = _toInt(post['id']);
@@ -389,6 +406,7 @@ class _CommunityScreenState extends State<CommunityScreen>
               record['comments_count'] = _toInt(record['comments_count']) + 1;
             }
           });
+          onAdded?.call();
         },
       ),
     );
@@ -430,30 +448,20 @@ class _CommunityScreenState extends State<CommunityScreen>
 
   @override
   Widget build(BuildContext context) {
+    final sameAccount = _safety.isCurrent(_generation);
     return Scaffold(
-      backgroundColor: Colors.transparent,
+      backgroundColor: _communityCanvas,
+      resizeToAvoidBottomInset: false,
       appBar: CustomAppBar(
-        showOnlineStatus: true,
         title: 'Community',
-        actions: [
-          AppBarActionButton(
-            tooltip: 'Create post',
-            icon: Icons.add_comment_outlined,
-            color: AppColors.primaryGreen,
-            onPressed: () {
-              HapticFeedback.lightImpact();
-              Navigator.push(
-                context,
-                smoothPageRoute(const CreatePostScreen()),
-              );
-            },
-          ),
-        ],
+        foregroundColor: _communityInk,
         bottom: TabBar(
           controller: _tabController,
           labelColor: AppColors.primaryGreen,
-          unselectedLabelColor: AppColors.textPrimary,
+          unselectedLabelColor: _communityMuted,
           indicatorColor: AppColors.primaryGreen,
+          indicatorWeight: 3,
+          dividerColor: _communityBorder,
           tabs: [
             for (final label in ['Feed', 'My posts'])
               Tab(
@@ -468,138 +476,172 @@ class _CommunityScreenState extends State<CommunityScreen>
           ],
         ),
       ),
-      body: Column(
-        children: [
-          const UploadingPostBanner(),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [_buildFeedTab(), _buildMyPostsTab()],
-            ),
-          ),
-        ],
+      body: SafeArea(
+        top: false,
+        child: sameAccount
+            ? Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  child: TabBarView(
+                    controller: _tabController,
+                    children: [_buildFeedTab(), _buildMyPostsTab()],
+                  ),
+                ),
+              )
+            : const Center(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: SmartReTranslator(
+                    text: 'Sign in again to see Community.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+              ),
       ),
     );
   }
 
-  // ── Feed Tab ────────────────────────────────────────────────────────────────
+  void _createPost() {
+    if (!_safety.isCurrent(_generation)) return;
+    HapticFeedback.lightImpact();
+    Navigator.push(context, smoothPageRoute(const CreatePostScreen()));
+  }
 
-  Widget _buildFeedTab() {
-    return Column(
-      children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-          child: Row(
-            children: [
-              for (final category in _categories)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    selected: _selectedCategory == category['value'],
-                    label: SmartReTranslator(text: category['label']!),
-                    onSelected: (selected) {
-                      if (!selected) return;
-                      HapticFeedback.selectionClick();
-                      _refreshFeed(category: category['value']);
-                    },
-                    avatar: Icon(
-                      _kCatIcons[category['value']] ?? Icons.circle,
-                      size: 16,
-                    ),
-                    materialTapTargetSize: MaterialTapTargetSize.padded,
-                  ),
-                ),
-            ],
-          ),
+  void _openMember(int postId) {
+    if (!_safety.isCurrent(_generation)) return;
+    Navigator.push(
+      context,
+      smoothPageRoute(
+        CommunityMemberScreen(
+          sourcePostId: postId,
+          loadMember: widget.loadMember,
+          fullUrl: _fullUrl,
+          videoStreamUrl: _videoStreamUrl,
+          onComments: (post, onAdded) => _openComments(post, onAdded: onAdded),
         ),
-        const SizedBox(height: 1),
-        Expanded(
-          child: _isLoading && _posts.isEmpty
-              ? Center(
-                  child: CircularProgressIndicator(
-                    color: AppColors.primaryGreen,
-                  ),
-                )
-              : _posts.isEmpty && _feedError != null
-              ? Center(child: _feedNotice(_feedError!, _refreshFeed))
-              : _posts.isEmpty
-              ? RefreshIndicator(
-                  onRefresh: _refreshFeed,
-                  child: ListView(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    children: [
-                      _buildEmptyState(
-                        icon: Icons.people_outline,
-                        title: 'No posts yet',
-                        subtitle:
-                            'Be the first to share something with the farming community!',
-                      ),
-                    ],
-                  ),
-                )
-              : RefreshIndicator(
-                  onRefresh: () => _refreshFeed(),
-                  color: AppColors.primaryGreen,
-                  child: ListView.builder(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    key: const PageStorageKey<String>('community-feed'),
-                    controller: _feedScrollController,
-                    padding: const EdgeInsets.only(top: 8, bottom: 24),
-                    itemCount:
-                        _posts.length +
-                        (_isLoadingMore || _pageError != null ? 1 : 0) +
-                        (_feedError != null || _isLoading ? 1 : 0),
-                    itemBuilder: (_, index) {
-                      final showStatus = _feedError != null || _isLoading;
-                      if (showStatus && index == 0) {
-                        final error = _feedError;
-                        return error == null
-                            ? const LinearProgressIndicator()
-                            : _feedNotice(
-                                error,
-                                _refreshFeed,
-                                previouslyLoaded: true,
-                              );
-                      }
-                      final i = showStatus ? index - 1 : index;
-                      if (i == _posts.length) {
-                        final error = _pageError;
-                        if (error != null) return _feedNotice(error, _loadMore);
-                        return Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Center(
-                            child: CircularProgressIndicator(
-                              color: AppColors.primaryGreen,
-                            ),
-                          ),
-                        );
-                      }
-                      final post = _posts[i];
-                      final postId = post['id'];
-                      return CommunityPostCard(
-                        key: ValueKey(postId),
-                        post: post,
-                        fullUrl: _fullUrl,
-                        videoStreamUrl: _videoStreamUrl,
-                        toInt: _toInt,
-                        onLike: () => _toggleLike(_toInt(postId)),
-                        onComment: () => _openComments(post),
-                        onReport: () => showReportContentDialog(
-                          context,
-                          contentType: 'community_post',
-                          contentId: postId.toString(),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-        ),
-      ],
+      ),
     );
   }
 
-  // ── My Posts Tab ─────────────────────────────────────────────────────────────
+  Widget _buildFeedTab() => RefreshIndicator(
+    onRefresh: _refreshFeed,
+    color: AppColors.primaryGreen,
+    child: CustomScrollView(
+      key: const PageStorageKey<String>('community-feed'),
+      controller: _feedScrollController,
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        const SliverToBoxAdapter(child: UploadingPostBanner()),
+        SliverToBoxAdapter(child: _topicFilters()),
+        if (_isLoading)
+          const SliverToBoxAdapter(
+            child: LinearProgressIndicator(
+              minHeight: 3,
+              semanticsLabel: 'Loading community posts',
+            ),
+          ),
+        if (_feedError case final error?)
+          SliverToBoxAdapter(
+            child: _feedNotice(
+              error,
+              _refreshFeed,
+              previouslyLoaded: _posts.isNotEmpty,
+            ),
+          ),
+        if (!_isLoading && _feedError == null && _posts.isEmpty)
+          SliverToBoxAdapter(
+            child: _buildEmptyState(
+              icon: Icons.forum_outlined,
+              title: _selectedCategory == 'all'
+                  ? 'No posts yet'
+                  : 'No posts in this topic',
+              subtitle: 'Share a question or an update with the community.',
+            ),
+          ),
+        SliverList.builder(
+          itemCount: _posts.length,
+          itemBuilder: (context, index) {
+            final post = _posts[index];
+            final postId = post['id'];
+            return CommunityPostCard(
+              key: ValueKey(postId),
+              post: post,
+              fullUrl: _fullUrl,
+              videoStreamUrl: _videoStreamUrl,
+              toInt: _toInt,
+              onLike: () => _toggleLike(_toInt(postId)),
+              mediaHeaders: _feedMediaHeaders,
+              onAuthor: post['author_user_id'] is String
+                  ? () => _openMember(_toInt(postId))
+                  : null,
+              onComment: () => _openComments(post),
+              onReport: () => showReportContentDialog(
+                context,
+                contentType: 'community_post',
+                contentId: postId.toString(),
+              ),
+            );
+          },
+        ),
+        if (_pageError case final error?)
+          SliverToBoxAdapter(child: _feedNotice(error, _loadMore))
+        else if (_isLoadingMore)
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.all(12),
+              child: LinearProgressIndicator(
+                minHeight: 3,
+                semanticsLabel: 'Loading more posts',
+              ),
+            ),
+          )
+        else if (_hasMore && !_isLoading && _feedError == null)
+          SliverToBoxAdapter(
+            child: Center(
+              child: TextButton(
+                onPressed: _loadMore,
+                child: const SmartReTranslator(text: 'Load more posts'),
+              ),
+            ),
+          ),
+        const SliverToBoxAdapter(child: SizedBox(height: 16)),
+      ],
+    ),
+  );
+
+  Widget _topicFilters() => SingleChildScrollView(
+    scrollDirection: Axis.horizontal,
+    padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+    child: Row(
+      spacing: 6,
+      children: [
+        for (final category in _categories)
+          ChoiceChip(
+            selected: _selectedCategory == category['value'],
+            label: SmartReTranslator(text: category['label']!),
+            backgroundColor: Colors.white,
+            selectedColor: AppColors.primaryGreen,
+            labelStyle: TextStyle(
+              color: _selectedCategory == category['value']
+                  ? Colors.white
+                  : _communityInk,
+            ),
+            checkmarkColor: Colors.white,
+            side: BorderSide(
+              color: _selectedCategory == category['value']
+                  ? AppColors.primaryGreen
+                  : _communityBorder,
+            ),
+            materialTapTargetSize: MaterialTapTargetSize.padded,
+            onSelected: (selected) {
+              if (!selected) return;
+              HapticFeedback.selectionClick();
+              _refreshFeed(category: category['value']);
+            },
+          ),
+      ],
+    ),
+  );
 
   Widget _feedNotice(
     AppFailure error,
@@ -617,220 +659,241 @@ class _CommunityScreenState extends State<CommunityScreen>
     );
   }
 
-  Widget _buildMyPostsTab() {
-    if (_isLoadingMyPosts && !_myPostsLoaded) {
-      return Center(
-        child: CircularProgressIndicator(color: AppColors.primaryGreen),
-      );
-    }
-    if (_myPosts.isEmpty && _myPostsError != null) {
-      return Center(child: _feedNotice(_myPostsError!, _loadMyPosts));
-    }
-    if (_myPostsLoaded && _myPosts.isEmpty) {
-      return _buildEmptyState(
-        icon: Icons.post_add_rounded,
-        title: 'No posts yet',
-        subtitle: 'Share something with the farming community!',
-      );
-    }
-    return RefreshIndicator(
-      onRefresh: _loadMyPosts,
-      color: AppColors.primaryGreen,
-      child: CustomScrollView(
-        physics: const AlwaysScrollableScrollPhysics(),
-        slivers: [
-          if (_isLoadingMyPosts)
-            const SliverToBoxAdapter(child: LinearProgressIndicator()),
-          if (_myPostsError case final error?)
-            SliverToBoxAdapter(
-              child: _feedNotice(error, _loadMyPosts, previouslyLoaded: true),
-            ),
-          SliverPadding(
-            padding: const EdgeInsets.all(2),
-            sliver: SliverGrid(
-              delegate: SliverChildBuilderDelegate(
-                (_, i) => _buildMyPostTile(_myPosts[i], i),
-                childCount: _myPosts.length,
-              ),
-              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: 3,
-                crossAxisSpacing: 2,
-                mainAxisSpacing: 2,
-              ),
+  Widget _buildMyPostsTab() => RefreshIndicator(
+    onRefresh: _loadMyPosts,
+    color: AppColors.primaryGreen,
+    child: CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
+      slivers: [
+        const SliverToBoxAdapter(child: UploadingPostBanner()),
+        SliverToBoxAdapter(child: _PostComposerLink(onTap: _createPost)),
+        if (_isLoadingMyPosts)
+          const SliverToBoxAdapter(
+            child: LinearProgressIndicator(
+              minHeight: 3,
+              semanticsLabel: 'Loading your posts',
             ),
           ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMyPostTile(Map<String, dynamic> post, int index) {
-    final mediaUrl = post['media_url'] as String?;
-    final mediaType = post['media_type'] as String? ?? 'none';
-    final hasImage = mediaUrl != null && mediaType == 'image';
-    final isVideo = mediaType == 'video';
-    final thumbUrl = isVideo && post['video_thumbnail'] != null
-        ? _fullUrl(post['video_thumbnail'] as String)
-        : null;
-
-    return GestureDetector(
-      onTap: () => _openMyPostDetail(post, index),
-      onLongPress: () => _showMyPostOptions(post, _toInt(post['id']), index),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          hasImage
-              ? Image.network(
-                  _fullUrl(mediaUrl),
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => _postTilePlaceholder(post),
-                )
-              : isVideo && thumbUrl != null
-              ? Image.network(
-                  thumbUrl,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => _postTilePlaceholder(post),
-                )
-              : _postTilePlaceholder(post),
-          if (isVideo)
-            Positioned(
-              top: 6,
-              right: 6,
-              child: Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: Colors.black.withOpacity(0.6),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  Icons.play_arrow_rounded,
-                  size: 14,
-                  color: Colors.white,
-                ),
-              ),
+        if (_myPostsError case final error?)
+          SliverToBoxAdapter(
+            child: _feedNotice(
+              error,
+              _loadMyPosts,
+              previouslyLoaded: _myPosts.isNotEmpty,
             ),
-        ],
-      ),
-    );
-  }
+          ),
+        if (_myPostsLoaded && _myPosts.isEmpty && _myPostsError == null)
+          SliverToBoxAdapter(
+            child: _buildEmptyState(
+              icon: Icons.post_add_rounded,
+              title: 'You haven’t posted yet',
+              subtitle: 'Your posts will appear here.',
+            ),
+          ),
+        SliverList.builder(
+          itemCount: _myPosts.length,
+          itemBuilder: (context, index) => _buildMyPostTile(_myPosts[index]),
+        ),
+        const SliverToBoxAdapter(child: SizedBox(height: 16)),
+      ],
+    ),
+  );
 
-  Widget _postTilePlaceholder(Map<String, dynamic> post) {
+  Widget _buildMyPostTile(Map<String, dynamic> post) {
+    final mediaType = post['media_type'] as String?;
+    final thumbnail = switch (mediaType) {
+      'image' => post['media_url'] as String?,
+      'video' => post['video_thumbnail'] as String?,
+      _ => null,
+    };
+    final icon = switch (mediaType) {
+      'image' => Icons.image_outlined,
+      'video' => Icons.play_arrow_rounded,
+      _ => Icons.article_outlined,
+    };
     final content = post['content'] as String? ?? '';
-    return Container(
-      color: AppColors.primaryGreen.withOpacity(0.08),
-      padding: const EdgeInsets.all(6),
-      child: Center(
-        child: SmartReTranslator(
-          text: content.substring(0, content.length.clamp(0, 60)),
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 11, color: AppColors.textPrimary),
+    final category = _categories
+        .where((item) => item['value'] == post['category'])
+        .firstOrNull?['label'];
+    final created = DateTime.tryParse(post['created_at']?.toString() ?? '');
+    final theme = Theme.of(context).textTheme;
+    final postId = _toInt(post['id']);
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 8),
+      child: Material(
+        color: Colors.white,
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: _communityBorder),
+        ),
+        child: InkWell(
+          onTap: () => _openMyPostDetail(post),
+          onLongPress: () => _showMyPostOptions(post, postId),
+          child: Padding(
+            padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 4, 8),
+            child: Row(
+              children: [
+                SizedBox.square(
+                  dimension: 52,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: ColoredBox(
+                      color: _communityTint,
+                      child: thumbnail == null || thumbnail.isEmpty
+                          ? Icon(icon, color: AppColors.primaryGreen)
+                          : Image.network(
+                              _fullUrl(thumbnail),
+                              headers: _myMediaHeaders,
+                              fit: BoxFit.cover,
+                              cacheWidth:
+                                  (52 * MediaQuery.devicePixelRatioOf(context))
+                                      .ceil(),
+                              errorBuilder: (_, _, _) =>
+                                  Icon(icon, color: AppColors.primaryGreen),
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 4,
+                    children: [
+                      SmartReTranslator(
+                        text: content.trim().isNotEmpty
+                            ? content
+                            : (mediaType == 'video'
+                                  ? 'Video post'
+                                  : 'Photo post'),
+                        style: theme.titleSmall?.copyWith(
+                          color: _communityInk,
+                          fontWeight: FontWeight.w700,
+                        ),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 3,
+                        children: [
+                          if (category != null)
+                            SmartReTranslator(
+                              text: category,
+                              style: theme.bodySmall,
+                            ),
+                          if (created != null)
+                            Text(
+                              timeago.format(created),
+                              style: theme.bodySmall,
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Post options',
+                  onPressed: () => _showMyPostOptions(post, postId),
+                  icon: const Icon(
+                    Icons.more_vert_rounded,
+                    color: _communityInk,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
   }
 
-  void _openMyPostDetail(Map<String, dynamic> post, int index) {
+  void _openMyPostDetail(Map<String, dynamic> post) {
+    if (!_safety.isCurrent(_generation)) return;
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _MyPostDetailSheet(
-        post: post,
-        fullUrl: _fullUrl,
-        videoStreamUrl: _videoStreamUrl,
-        toInt: _toInt,
-        onEdit: () async {
-          Navigator.pop(context);
-          final result = await Navigator.push(
-            context,
-            smoothPageRoute(EditPostScreen(post: post)),
-          );
-          if (result == true) await _refreshAllPosts();
-        },
-        onDelete: () async {
-          Navigator.pop(context);
-          await _deleteMyPost(_toInt(post['id']));
-        },
-        onComment: () => _openComments(post),
+      useSafeArea: true,
+      backgroundColor: _communityCanvas,
+      builder: (_) => ValueListenableBuilder<int>(
+        valueListenable: SessionCoordinator.instance.accountChanges,
+        builder: (_, generation, child) =>
+            generation == _generation ? child! : const SizedBox.shrink(),
+        child: _MyPostDetailSheet(
+          post: post,
+          fullUrl: _fullUrl,
+          videoStreamUrl: _videoStreamUrl,
+          mediaHeaders: _myMediaHeaders,
+          toInt: _toInt,
+          onEdit: () async {
+            Navigator.pop(context);
+            await _editPost(post);
+          },
+          onDelete: () async {
+            Navigator.pop(context);
+            await _deleteMyPost(_toInt(post['id']));
+          },
+          onComment: () => _openComments(post),
+        ),
       ),
     );
   }
 
-  void _showMyPostOptions(Map<String, dynamic> post, int postId, int index) {
-    showModalBottomSheet(
+  Future<void> _showMyPostOptions(Map<String, dynamic> post, int postId) async {
+    if (!_safety.isCurrent(_generation)) return;
+    final action = await showModalBottomSheet<_MyPostAction>(
       context: context,
-      backgroundColor: Colors.transparent,
-      builder: (_) => Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 36,
-              height: 4,
-              margin: const EdgeInsets.only(bottom: 16),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            ListTile(
-              leading: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryGreen.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
+      useSafeArea: true,
+      showDragHandle: true,
+      backgroundColor: _communityCanvas,
+      builder: (context) => SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(
                   Icons.edit_outlined,
                   color: AppColors.primaryGreen,
                 ),
+                title: const SmartReTranslator(text: 'Edit post'),
+                onTap: () => Navigator.pop(context, _MyPostAction.edit),
               ),
-              title: const SmartReTranslator(
-                text: 'Edit Post',
-                style: TextStyle(fontWeight: FontWeight.w600),
-              ),
-              onTap: () async {
-                Navigator.pop(context);
-                final result = await Navigator.push(
-                  context,
-                  smoothPageRoute(EditPostScreen(post: post)),
-                );
-                if (result == true) await _refreshAllPosts();
-              },
-            ),
-            const Divider(height: 1),
-            ListTile(
-              leading: Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: AppColors.errorColor.withOpacity(0.1),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(Icons.delete_outline, color: AppColors.errorColor),
-              ),
-              title: SmartReTranslator(
-                text: 'Delete Post',
-                style: TextStyle(
-                  fontWeight: FontWeight.w600,
+              ListTile(
+                leading: const Icon(
+                  Icons.delete_outline,
                   color: AppColors.errorColor,
                 ),
+                title: const SmartReTranslator(text: 'Delete post'),
+                onTap: () => Navigator.pop(context, _MyPostAction.delete),
               ),
-              onTap: () async {
-                Navigator.pop(context);
-                await _deleteMyPost(postId);
-              },
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
+    if (!mounted || !_safety.isCurrent(_generation)) return;
+    switch (action) {
+      case _MyPostAction.edit:
+        await _editPost(post);
+      case _MyPostAction.delete:
+        await _deleteMyPost(postId);
+      case null:
+        break;
+    }
+  }
+
+  Future<void> _editPost(Map<String, dynamic> post) async {
+    if (!mounted || !_safety.isCurrent(_generation)) return;
+    final result = await Navigator.push(
+      context,
+      smoothPageRoute(EditPostScreen(post: post)),
+    );
+    if (result == true && mounted) await _refreshAllPosts();
   }
 
   Widget _buildEmptyState({
@@ -842,10 +905,77 @@ class _CommunityScreenState extends State<CommunityScreen>
 
 // ─── Post Card ────────────────────────────────────────────────────────────────
 
+class _PostComposerLink extends StatelessWidget {
+  const _PostComposerLink({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
+      child: Material(
+        color: _communityInk,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.all(13),
+            child: Row(
+              children: [
+                const ExcludeSemantics(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFF375B44),
+                      borderRadius: BorderRadius.all(Radius.circular(11)),
+                    ),
+                    child: SizedBox.square(
+                      dimension: 42,
+                      child: Icon(Icons.edit_note_rounded, color: Colors.white),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 2,
+                    children: [
+                      SmartReTranslator(
+                        text: 'Create a post',
+                        style: theme.titleMedium?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      SmartReTranslator(
+                        text: 'Share a question or a farm update.',
+                        style: theme.bodySmall?.copyWith(
+                          color: const Color(0xFFDCE8D8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right_rounded, color: Colors.white),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+enum _MyPostAction { edit, delete }
+
 class _MyPostDetailSheet extends StatelessWidget {
   final Map<String, dynamic> post;
   final String Function(String?) fullUrl;
   final String Function(String?) videoStreamUrl;
+  final Map<String, String> mediaHeaders;
   final int Function(dynamic) toInt;
   final VoidCallback onEdit;
   final VoidCallback onDelete;
@@ -855,6 +985,7 @@ class _MyPostDetailSheet extends StatelessWidget {
     required this.post,
     required this.fullUrl,
     required this.videoStreamUrl,
+    required this.mediaHeaders,
     required this.toInt,
     required this.onEdit,
     required this.onDelete,
@@ -869,6 +1000,7 @@ class _MyPostDetailSheet extends StatelessWidget {
     final isVideo = mediaType == 'video';
 
     return DraggableScrollableSheet(
+      expand: false,
       initialChildSize: 0.85,
       maxChildSize: 0.95,
       minChildSize: 0.5,
@@ -915,6 +1047,7 @@ class _MyPostDetailSheet extends StatelessWidget {
                     ),
                   ),
                   IconButton(
+                    tooltip: 'Edit post',
                     icon: const Icon(
                       Icons.edit_outlined,
                       color: AppColors.primaryGreen,
@@ -923,6 +1056,7 @@ class _MyPostDetailSheet extends StatelessWidget {
                     onPressed: onEdit,
                   ),
                   IconButton(
+                    tooltip: 'Delete post',
                     icon: Icon(
                       Icons.delete_outline,
                       color: AppColors.errorColor,
@@ -944,6 +1078,7 @@ class _MyPostDetailSheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(14),
                       child: Image.network(
                         fullUrl(mediaUrl),
+                        headers: mediaHeaders,
                         height: 260,
                         fit: BoxFit.cover,
                         errorBuilder: (_, __, ___) => const SizedBox(),
@@ -954,6 +1089,7 @@ class _MyPostDetailSheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(14),
                       child: CommunityInlineVideo(
                         videoUrl: fullUrl(mediaUrl),
+                        mediaHeaders: mediaHeaders,
                         thumbnailUrl: post['video_thumbnail'] != null
                             ? fullUrl(post['video_thumbnail'] as String)
                             : null,
@@ -980,9 +1116,13 @@ class _MyPostDetailSheet extends StatelessWidget {
                       borderRadius: BorderRadius.circular(12),
                       border: Border.all(color: Colors.grey.shade200),
                     ),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
                         Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
                             const Icon(
                               Icons.favorite_rounded,
@@ -999,10 +1139,10 @@ class _MyPostDetailSheet extends StatelessWidget {
                             ),
                           ],
                         ),
-                        const SizedBox(width: 20),
                         GestureDetector(
                           onTap: onComment,
                           child: Row(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
                                 Icons.chat_bubble_outline_rounded,
@@ -1040,7 +1180,13 @@ class _MyPostDetailSheet extends StatelessWidget {
 class _CommentsSheet extends StatefulWidget {
   final Map<String, dynamic> post;
   final VoidCallback onCommentAdded;
-  const _CommentsSheet({required this.post, required this.onCommentAdded});
+  final Future<List<Map<String, dynamic>>> Function(int) loadComments;
+
+  const _CommentsSheet({
+    required this.post,
+    required this.loadComments,
+    required this.onCommentAdded,
+  });
 
   @override
   State<_CommentsSheet> createState() => _CommentsSheetState();
@@ -1106,9 +1252,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
       _loadError = null;
     });
     try {
-      final comments = await CommunityService.getComments(
-        _toInt(widget.post['id']),
-      );
+      final comments = await widget.loadComments(_toInt(widget.post['id']));
       if (!mounted ||
           !_safety.isCurrent(_generation) ||
           request != _visibilityRequest) {
@@ -1216,200 +1360,169 @@ class _CommentsSheetState extends State<_CommentsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final sameAccount = _safety.isCurrent(_generation);
+    final text = Theme.of(context).textTheme;
     return Padding(
-      padding: EdgeInsets.only(
-        bottom: MediaQuery.of(context).viewInsets.bottom,
-      ),
-      child: Container(
-        height: MediaQuery.of(context).size.height * 0.78,
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        child: Column(
-          children: [
-            // Handle
-            Container(
-              margin: const EdgeInsets.only(top: 12, bottom: 4),
-              width: 40,
-              height: 4,
-              decoration: BoxDecoration(
-                color: Colors.grey.shade300,
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            // Title bar
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.chat_bubble_outline_rounded,
-                    color: AppColors.primaryGreen,
-                    size: 20,
-                  ),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: SmartReTranslator(
-                      text: 'Comments',
-                      style: const TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryGreen.withOpacity(0.1),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Text(
-                      '${_comments.length}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.primaryGreen,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            // List
-            Expanded(
-              child: _isLoading
-                  ? Center(
-                      child: CircularProgressIndicator(
-                        color: AppColors.primaryGreen,
-                      ),
-                    )
-                  : _loadError != null
-                  ? Center(
-                      child: LoadErrorNotice(
-                        message: identical(_loadError, AppFailure.offline)
-                            ? 'You are offline. Check your connection and try again.'
-                            : 'Could not load comments. Please try again.',
-                        onRetry: _loadComments,
-                      ),
-                    )
-                  : _comments.isEmpty
-                  ? Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.chat_bubble_outline_rounded,
-                            size: 52,
-                            color: Colors.grey.shade200,
-                          ),
-                          const SizedBox(height: 12),
-                          SmartReTranslator(
-                            text: 'No comments yet. Be the first!',
-                            style: TextStyle(
-                              color: Colors.grey.shade400,
-                              fontSize: 14,
-                            ),
-                          ),
-                        ],
-                      ),
-                    )
-                  : ListView.builder(
-                      controller: _scrollController,
-                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                      itemCount: _comments.length,
-                      itemBuilder: (_, i) => _buildCommentTile(_comments[i], i),
-                    ),
-            ),
-            // Input bar
-            Container(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.05),
-                    blurRadius: 10,
-                    offset: const Offset(0, -3),
-                  ),
-                ],
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade100,
-                        borderRadius: BorderRadius.circular(24),
-                      ),
-                      child: TextField(
-                        controller: _commentController,
-                        maxLines: 1,
-                        textInputAction: TextInputAction.send,
-                        onSubmitted: (_) => _sendComment(),
-                        decoration: InputDecoration(
-                          hintText: _replyToId == null
-                              ? 'Write a comment...'
-                              : 'Write a reply...',
-                          hintStyle: TextStyle(
-                            color: Colors.grey.shade400,
-                            fontSize: 14,
-                          ),
-                          border: InputBorder.none,
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 12,
+      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+      child: FractionallySizedBox(
+        heightFactor: 0.9,
+        child: SafeArea(
+          top: false,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsetsDirectional.fromSTEB(16, 0, 8, 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Semantics(
+                        header: true,
+                        child: SmartReTranslator(
+                          text: 'Comments',
+                          style: text.titleLarge?.copyWith(
+                            color: _communityInk,
+                            fontWeight: FontWeight.w800,
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  GestureDetector(
-                    onTap: _isSending ? null : _sendComment,
-                    child: Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: _isSending
-                            ? Colors.grey.shade300
-                            : AppColors.primaryGreen,
-                        shape: BoxShape.circle,
+                    IconButton(
+                      tooltip: 'Close comments',
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(
+                        Icons.close_rounded,
+                        color: _communityInk,
                       ),
-                      child: _isSending
-                          ? const SizedBox(
-                              width: 18,
-                              height: 18,
-                              child: CircularProgressIndicator(
-                                color: Colors.white,
-                                strokeWidth: 2,
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: _communityBorder),
+              Expanded(
+                child: !sameAccount
+                    ? const ScreenStateNotice(
+                        icon: Icons.lock_outline_rounded,
+                        title: 'Sign in again',
+                        message: 'Sign in to see comments.',
+                      )
+                    : _isLoading
+                    ? const Center(child: CircularProgressIndicator())
+                    : _loadError != null
+                    ? Center(
+                        child: LoadErrorNotice(
+                          message: identical(_loadError, AppFailure.offline)
+                              ? 'You are offline. Check your connection and try again.'
+                              : 'Could not load comments. Please try again.',
+                          onRetry: _loadComments,
+                        ),
+                      )
+                    : _comments.isEmpty
+                    ? const ScreenStateNotice(
+                        icon: Icons.chat_bubble_outline_rounded,
+                        title: 'No comments yet',
+                        message: 'Start the conversation below.',
+                      )
+                    : ListView.builder(
+                        controller: _scrollController,
+                        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+                        itemCount: _comments.length,
+                        itemBuilder: (_, i) => _buildCommentTile(_comments[i]),
+                      ),
+              ),
+              if (sameAccount)
+                Material(
+                  color: Colors.white,
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 10),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_replyToId != null)
+                          Row(
+                            children: [
+                              const Expanded(
+                                child: SmartReTranslator(
+                                  text: 'Replying to a comment',
+                                  style: TextStyle(color: _communityMuted),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                            )
-                          : const Icon(
-                              Icons.send_rounded,
-                              color: Colors.white,
-                              size: 18,
+                              IconButton(
+                                tooltip: 'Cancel reply',
+                                onPressed: () =>
+                                    setState(() => _replyToId = null),
+                                icon: const Icon(Icons.close_rounded, size: 18),
+                              ),
+                            ],
+                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: TextField(
+                                controller: _commentController,
+                                textInputAction: TextInputAction.send,
+                                onSubmitted: (_) => _sendComment(),
+                                decoration: InputDecoration(
+                                  hint: SmartReTranslator(
+                                    text: _replyToId == null
+                                        ? 'Write a comment…'
+                                        : 'Write a reply…',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  filled: true,
+                                  fillColor: _communityCanvas,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 12,
+                                  ),
+                                  border: OutlineInputBorder(
+                                    borderRadius: BorderRadius.circular(14),
+                                    borderSide: BorderSide.none,
+                                  ),
+                                ),
+                              ),
                             ),
+                            const SizedBox(width: 8),
+                            IconButton.filled(
+                              tooltip: 'Send comment',
+                              onPressed: _isSending || _isLoading
+                                  ? null
+                                  : _sendComment,
+                              style: IconButton.styleFrom(
+                                backgroundColor: AppColors.primaryGreen,
+                                foregroundColor: Colors.white,
+                                minimumSize: const Size.square(48),
+                              ),
+                              icon: _isSending
+                                  ? const SizedBox.square(
+                                      dimension: 16,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.send_rounded, size: 20),
+                            ),
+                          ],
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          ],
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildCommentTile(Map<String, dynamic> c, int index) {
+  Widget _buildCommentTile(Map<String, dynamic> c) {
     final isMine = c['is_my_comment'] as bool? ?? false;
     final isReply = c['parent_comment_id'] != null;
     final createdAt = DateTime.tryParse(c['created_at'] ?? '');
-    final name = c['author_name'] as String? ?? 'Farmer';
+    final author = (c['author_name'] as String? ?? '').trim();
+    final name = author.isEmpty ? 'Farmer' : author;
 
     return Container(
       margin: EdgeInsets.only(left: isReply ? 32 : 0, bottom: 10),
@@ -1423,7 +1536,7 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                 ? AppColors.primaryGreen.withOpacity(0.15)
                 : Colors.grey.shade200,
             child: Text(
-              name[0].toUpperCase(),
+              name.characters.first.toUpperCase(),
               style: TextStyle(
                 color: isMine ? AppColors.primaryGreen : Colors.grey.shade600,
                 fontWeight: FontWeight.bold,
@@ -1451,7 +1564,9 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
+                      Wrap(
+                        spacing: 6,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           SmartReTranslator(
                             text: isMine ? 'You' : name,
@@ -1463,16 +1578,14 @@ class _CommentsSheetState extends State<_CommentsSheet> {
                                   : AppColors.textPrimary,
                             ),
                           ),
-                          if (createdAt != null) ...[
-                            const SizedBox(width: 6),
+                          if (createdAt != null)
                             Text(
                               timeago.format(createdAt),
                               style: TextStyle(
                                 fontSize: 10,
-                                color: Colors.grey.shade400,
+                                color: _communityMuted,
                               ),
                             ),
-                          ],
                         ],
                       ),
                       const SizedBox(height: 3),

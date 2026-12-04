@@ -11,11 +11,20 @@ router.use((req, res, next) => {
 // Create new chat session
 router.post("/createSession", jwtChecker, async (req, res) => {
   try {
-    const { title } = req.body;
-    const session = await aiChatServices.createSession(req.user_id, title);
+    const title = req.body?.title;
+    if (title != null && typeof title !== "string") {
+      return res.status(400).json({ message: "Chat title must be text" });
+    }
+    const session = await aiChatServices.createSession(req.user_id, title?.trim() || undefined);
     res.status(201).json(session);
   } catch (error) {
-    console.warn("Chat createSession failed");
+    if (error?.code === "P4410") {
+      return res.status(410).json({ success: false, code: "ACCOUNT_REMOVAL", message: "Account access has ended" });
+    }
+    const code = typeof error?.code === "string" && /^[A-Z0-9]{5}$/.test(error.code)
+      ? error.code
+      : "unknown";
+    console.warn("Chat createSession failed", { code });
     res.status(500).json({ message: "Error creating session" });
   }
 });
@@ -73,10 +82,14 @@ router.post("/chat/:sessionId", jwtChecker, async (req, res) => {
     );
     res.json(result);
   } catch (error) {
-    console.warn("Chat chat failed");
-    if (error.status === 403) {
-      return res.status(403).json({ message: error.message });
+    if (error?.code === "CHAT_SESSION_UNAVAILABLE") {
+      return res.status(403).json({ message: "Session not found or unauthorized" });
     }
+    const providerStatus = Number.isInteger(error?.status) ? error.status : undefined;
+    const sqlState = typeof error?.code === "string" && /^[A-Z0-9]{5}$/.test(error.code)
+      ? error.code
+      : undefined;
+    console.warn("Chat chat failed", { providerStatus, sqlState });
     res.status(500).json({ message: "Error processing chat" });
   }
 });

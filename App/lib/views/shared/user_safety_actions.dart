@@ -11,17 +11,26 @@ class UserSafetyActions extends StatelessWidget {
     required this.userId,
     required this.sourceType,
     required this.sourceId,
+    this.tooltip,
+    this.onBlock,
   });
 
   final String userId;
   final String sourceType;
   final String sourceId;
+  final String? tooltip;
+  final VoidCallback? onBlock;
 
   @override
   Widget build(BuildContext context) {
+    final generation = SessionCoordinator.instance.generation;
     return PopupMenuButton<String>(
-      tooltip: MaterialLocalizations.of(context).showMenuTooltip,
+      tooltip: tooltip ?? MaterialLocalizations.of(context).showMenuTooltip,
       onSelected: (value) {
+        if (!context.mounted ||
+            !UserSafetyService.instance.isCurrent(generation)) {
+          return;
+        }
         if (value == 'report') {
           showReportContentDialog(
             context,
@@ -30,6 +39,8 @@ class UserSafetyActions extends StatelessWidget {
             sourceType: sourceType,
             sourceId: sourceId,
           );
+        } else if (onBlock case final callback?) {
+          callback();
         } else {
           updateBlock(
             context,

@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
+import { ChevronRight, X } from "lucide-react";
 import { axiosInstance } from "../api/login";
+import "./accountReportQueue.css";
 
 const actions = {
   review: "Mark reviewed",
@@ -36,6 +38,10 @@ export default function AccountReportQueue({ api, authConfig }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [selection, setSelection] = useState(null);
+  const [moderating, setModerating] = useState(false);
+  const [reportLimit, setReportLimit] = useState(null);
+  const [customLimit, setCustomLimit] = useState(null);
+  const [limitDraft, setLimitDraft] = useState("");
   const request = useRef(null);
 
   useEffect(() => {
@@ -44,21 +50,25 @@ export default function AccountReportQueue({ api, authConfig }) {
     request.current = controller;
     setItems([]);
     setCursor(null);
-    fetchPage(api, authConfig, controller, filter, null, setLoading, setError, setItems, setCursor);
+    fetchPage(api, authConfig, controller, filter, null, customLimit, setLoading, setError, setItems, setCursor, setReportLimit);
     return () => request.current?.abort();
-  }, [api, authConfig, filter]);
+  }, [api, authConfig, filter, customLimit]);
 
   function refresh(next = null) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    return fetchPage(api, authConfig, controller, filter, next, setLoading, setError, setItems, setCursor);
+    return fetchPage(api, authConfig, controller, filter, next, next ? reportLimit : customLimit,
+      setLoading, setError, setItems, setCursor, setReportLimit);
   }
 
   return (
     <section className="cm-page">
       <div className="cm-heading">
-        <div><h1>Account reports</h1><p>Review reported accounts and manage private warnings and restrictions.</p></div>
+        <div>
+          <h2>Account reports</h2>
+          {reportLimit != null && <p>Accounts with more than {reportLimit} unique reports.</p>}
+        </div>
         <button type="button" className="cm-button cm-button--light" onClick={() => refresh()} disabled={loading}>Refresh</button>
       </div>
       <div className="cm-toolbar">
@@ -68,62 +78,169 @@ export default function AccountReportQueue({ api, authConfig }) {
             <option value="pending">Needs review</option>
             <option value="reviewed">Reviewed</option>
             <option value="dismissed">Dismissed</option>
-            <option value="">All reports</option>
+            <option value="">All review states</option>
           </select>
         </label>
+        <form className="cm-account-cutoff" onSubmit={(event) => {
+          event.preventDefault();
+          const cutoff = Number(limitDraft);
+          if (limitDraft !== "" && Number.isInteger(cutoff) && cutoff >= 0 && cutoff <= 2147483647) {
+            setCustomLimit(cutoff);
+          }
+        }}>
+          <label>
+            Report cutoff
+            <input type="number" min="0" max="2147483647" step="1" required
+              placeholder={reportLimit == null ? undefined : String(reportLimit)}
+              value={limitDraft} onChange={(event) => setLimitDraft(event.target.value)} />
+          </label>
+          <button type="submit" className="cm-button cm-button--green" disabled={loading || limitDraft === ""}>Apply</button>
+          {customLimit != null && (
+            <button type="button" className="cm-button cm-button--light" onClick={() => {
+              setLimitDraft("");
+              setCustomLimit(null);
+            }}>Use default</button>
+          )}
+        </form>
       </div>
       {error && <p role="alert">{error}</p>}
       {loading && <p role="status">Loading account reports…</p>}
       {!error && !loading && !items.length && <p>No reports in this queue.</p>}
-      <div className="cm-list">
+      <ul className="cm-account-queue" aria-label="Reported accounts">
         {items.map((item) => (
-          <article className="cm-card" key={item.id}>
-            <div className="cm-card-top">
-              <div className="cm-content-preview">
-                <h2>{item.display_name || "AGRHI member"}</h2>
-                <small>{item.subject_id}</small>
-                <p>{item.report_count} unique {item.report_count === 1 ? "reporter" : "reporters"}</p>
-              </div>
-              <span className="cm-badge">{item.review_state}</span>
-            </div>
-            <p>{restrictionLabel(item)}</p>
-            <div className="cm-report-list">
-              {item.reports.map((report) => (
-                <div key={report.id} className="cm-report-row">
-                  <div><strong>{reasons[report.reason] || report.reason}</strong><p>{report.description}</p></div>
-                  <time dateTime={report.created_at}>{date(report.created_at)}</time>
-                </div>
-              ))}
-            </div>
-            <div className="cm-card-footer">
-              <AccountHistory key={`${item.id}-${item.updated_at}`} api={api} authConfig={authConfig} id={item.id} />
-              <button type="button" className="cm-button cm-button--green" onClick={() => setSelection(item)}>Moderate account</button>
-            </div>
-          </article>
+          <li key={item.id}>
+            <button type="button" className="cm-account-queue-row" onClick={() => setSelection(item)}>
+              <span className="cm-account-queue-identity">
+                <strong>{item.display_name || "AGRHI member"}</strong>
+                {item.category && <small>{item.category}</small>}
+              </span>
+              <span className="cm-account-queue-count">{item.report_count} {item.report_count === 1 ? "report" : "reports"}</span>
+              <span className="cm-badge">{item.review_state === "pending" ? "Needs review" : item.review_state}</span>
+              <ChevronRight size={17} aria-hidden="true" />
+            </button>
+          </li>
         ))}
-      </div>
+      </ul>
       {cursor && <button type="button" className="cm-button cm-button--light" disabled={loading} onClick={() => refresh(cursor)}>Load more</button>}
-      {selection && <ModerateAccount item={selection} api={api} authConfig={authConfig}
-        onClose={() => setSelection(null)} onSaved={() => { setSelection(null); refresh(); }} />}
+      {selection && (moderating
+        ? <ModerateAccount item={selection} api={api} authConfig={authConfig}
+            onClose={() => setModerating(false)}
+            onSaved={() => { setModerating(false); setSelection(null); refresh(); }} />
+        : <AccountReportDetails item={selection} api={api} authConfig={authConfig}
+            onClose={() => setSelection(null)} onModerate={() => setModerating(true)} />)}
     </section>
   );
 }
 
-async function fetchPage(api, authConfig, controller, filter, cursor, setLoading, setError, setItems, setCursor) {
+async function fetchPage(api, authConfig, controller, filter, cursor, cutoff, setLoading, setError, setItems, setCursor, setReportLimit) {
   setLoading(true);
   setError("");
   try {
     const { data } = await axiosInstance.get(`${api}/reports`, {
-      ...authConfig(), params: { content_type: "user", status: filter || undefined, cursor }, signal: controller.signal,
+      ...authConfig(), params: { content_type: "user", summary: true, status: filter || undefined, cursor, report_limit: cutoff }, signal: controller.signal,
     });
     if (controller.signal.aborted) return;
     setItems((previous) => cursor ? [...previous, ...data.items.filter((item) => !previous.some((row) => row.id === item.id))] : data.items);
     setCursor(data.next_cursor);
+    setReportLimit(data.report_limit);
   } catch (error) {
     if (!controller.signal.aborted) setError(error.response?.data?.message || "Could not load account reports. Try refreshing.");
   } finally {
     if (!controller.signal.aborted) setLoading(false);
   }
+}
+
+function AccountReportDetails({ item, api, authConfig, onClose, onModerate }) {
+  const dialog = useRef(null);
+  const request = useRef(null);
+  const [reports, setReports] = useState([]);
+  const [cursor, setCursor] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [failedCursor, setFailedCursor] = useState(null);
+
+  const load = React.useCallback(async (next = null) => {
+    request.current?.abort();
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError("");
+    try {
+      const { data } = await axiosInstance.get(`${api}/user-cases/${item.id}/reports`, {
+        ...authConfig(), params: { cursor: next }, signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      setReports((previous) => next ? [...previous, ...data.items] : data.items);
+      setCursor(data.next_cursor);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setFailedCursor(next);
+      setError(failure.response?.data?.message || "Could not load the individual reports.");
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }, [api, authConfig, item.id]);
+
+  useEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  useEffect(() => {
+    load();
+    return () => request.current?.abort();
+  }, [load]);
+
+  return (
+    <dialog className="cm-modal cm-account-details" ref={dialog} aria-labelledby="account-reports-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}>
+      <button type="button" className="cm-modal-close" aria-label="Close account reports" onClick={onClose}><X size={20} /></button>
+      <h2 id="account-reports-title">{item.display_name || "AGRHI member"}</h2>
+      {item.category && <p className="cm-account-category">{item.category}</p>}
+      <p>{item.report_count} unique reports · {restrictionLabel(item)}</p>
+      {item.subject_id && (
+        <p className="cm-account-id">Account ID <code>{item.subject_id}</code></p>
+      )}
+      {item.moderation_block_reason && (
+        <p className="cm-account-moderation-note">
+          {item.moderation_block_reason === "self"
+            ? "You cannot moderate your own account."
+            : "Moderation actions are unavailable for administrator accounts."}
+        </p>
+      )}
+      {loading && <p role="status">Loading reports…</p>}
+      {error && <p role="alert">{error} <button type="button" onClick={() => load(failedCursor)}>Retry</button></p>}
+      {!loading && !error && reports.length === 0 && <p>No individual reports are available.</p>}
+      {reports.length > 0 && (
+        <ul className="cm-report-list cm-account-report-list" aria-label="Individual reports">
+          {reports.map((report) => (
+            <li key={report.id} className="cm-report-row">
+              <div>
+                <strong>{reasons[report.reason] || report.reason}</strong>
+                {report.description && <p>{report.description}</p>}
+              </div>
+              <time dateTime={report.created_at}>{date(report.created_at)}</time>
+            </li>
+          ))}
+        </ul>
+      )}
+      {cursor && !error && <button type="button" className="cm-button cm-button--light" disabled={loading} onClick={() => load(cursor)}>Earlier reports</button>}
+      <div className="cm-card-footer">
+        <AccountHistory api={api} authConfig={authConfig} id={item.id} />
+        <div className="cm-actions">
+          {item.subject_id && (
+            <a className="cm-button cm-button--light" href={`/userManage?userId=${encodeURIComponent(item.subject_id)}`}>
+              Open in User Management
+            </a>
+          )}
+          {!item.moderation_block_reason && (
+            <button type="button" className="cm-button cm-button--green" onClick={onModerate}>Moderate account</button>
+          )}
+        </div>
+      </div>
+    </dialog>
+  );
 }
 
 function AccountHistory({ api, authConfig, id }) {
@@ -201,6 +318,7 @@ function ModerateAccount({ item, api, authConfig, onClose, onSaved }) {
       if (!saving) onClose();
     }}>
       <h2 id="account-action-title">Moderate {item.display_name || "account"}</h2>
+      {item.category && <p className="cm-account-category">{item.category}</p>}
       <form onSubmit={submit}>
         <fieldset disabled={saving}>
           <label>Action<select value={action} onChange={(event) => setAction(event.target.value)}>

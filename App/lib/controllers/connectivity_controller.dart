@@ -45,6 +45,7 @@ class ConnectivityController extends ChangeNotifier {
   StreamSubscription<bool>? _connectivitySubscription;
 
   void _initialize() {
+    SessionCoordinator.instance.accountChanges.addListener(_resetLastSyncTime);
     unawaited(
       ErrorReporter.background('connectivity_initial_check', () async {
         final online = await _connectivityService.hasInternetConnection();
@@ -67,14 +68,21 @@ class ConnectivityController extends ChangeNotifier {
 
   Future<void> _loadLastSyncTime() async {
     try {
+      final account = SessionCoordinator.instance.generation;
       final lastSyncStr = await _storage.read(key: _keySyncTime);
-      if (lastSyncStr != null) {
+      if (lastSyncStr != null &&
+          account == SessionCoordinator.instance.generation) {
         _lastSyncTime = DateTime.parse(lastSyncStr);
         notifyListeners();
       }
     } catch (e) {
       debugPrint('⚠️ Error loading last sync time: $e');
     }
+  }
+
+  void _resetLastSyncTime() {
+    _lastSyncTime = null;
+    notifyListeners();
   }
 
   void _updateStatus(bool online, {bool isInitial = false}) {
@@ -422,6 +430,9 @@ class ConnectivityController extends ChangeNotifier {
 
   @override
   void dispose() {
+    SessionCoordinator.instance.accountChanges.removeListener(
+      _resetLastSyncTime,
+    );
     debugPrint('🗑️ Disposing ConnectivityController...');
     _periodicSyncTimer?.cancel();
     _connectivitySubscription?.cancel();

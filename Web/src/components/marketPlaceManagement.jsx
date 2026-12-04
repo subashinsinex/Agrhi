@@ -1,6 +1,6 @@
 // src/pages/marketPlaceManagement.jsx
 
-import React, { useEffect, useState, useMemo, useCallback } from "react";
+import React, { useEffect, useState, useMemo, useCallback, useRef } from "react";
 import {
   FaShoppingBasket,
   FaSearch,
@@ -21,6 +21,7 @@ import {
 } from "react-icons/fa";
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 
 /**
  * ------------------------------------------------------------------
@@ -28,6 +29,15 @@ import { SERVER_ADDR } from "../constant";
  * ------------------------------------------------------------------
  */
 const API_BASE = `${SERVER_ADDR}/api/marketplace`;
+const productColumns = [
+  ["product_name", "Product"],
+  ["product_type", "Type"],
+  ["seller_name", "Seller"],
+  ["price_per_unit", "Price"],
+  ["distance_km", "Distance"],
+  ["quantity_available", "Availability"],
+];
+const numericProductColumns = new Set(["price_per_unit", "distance_km", "quantity_available"]);
 
 // Default coordinates (e.g., Chennai) to use if geolocation fails or is denied
 const DEFAULT_LOCATION = {
@@ -36,25 +46,25 @@ const DEFAULT_LOCATION = {
 };
 
 const THEME = {
-  primary: "#055219", // Deep Forest Green
+  primary: "var(--ops-primary)", // Deep Forest Green
   primaryLight: "#0a7d2a",
   primaryFaint: "rgba(5, 82, 25, 0.08)",
-  secondary: "#130f40", // Dark Navy
+  secondary: "var(--ops-ink)", // Dark Navy
   accent: "#2ecc71", // Bright Green
   danger: "#e74c3c",
   warning: "#f1c40f",
   success: "#27ae60",
   textMain: "#2c3e50",
-  textMuted: "#7f8c8d",
-  bgLight: "#f8fdf9",
-  bgWhite: "#ffffff",
-  border: "#e0e0e0",
+  textMuted: "var(--ops-muted)",
+  bgLight: "var(--ops-tint)",
+  bgWhite: "var(--ops-surface)",
+  border: "var(--ops-line)",
   shadowSmall: "0 2px 8px rgba(0,0,0,0.06)",
   shadowMedium: "0 8px 24px rgba(0,0,0,0.08)",
   shadowLarge: "0 16px 48px rgba(0,0,0,0.12)",
-  radiusMedium: "16px",
+  radiusMedium: "var(--ops-radius)",
   radiusPill: "999px",
-  fontFamily: "'Outfit', 'Inter', system-ui, sans-serif",
+  fontFamily: "var(--ops-font)",
   transition: "all 0.25s cubic-bezier(0.4, 0, 0.2, 1)",
 };
 
@@ -65,9 +75,8 @@ const THEME = {
  */
 const styles = {
   pageWrapper: {
-    minHeight: "100vh",
     background: "transparent",
-    padding: "40px",
+    padding: 0,
     fontFamily: THEME.fontFamily,
     color: THEME.textMain,
     boxSizing: "border-box",
@@ -76,53 +85,23 @@ const styles = {
     maxWidth: "1600px",
     margin: "0 auto",
   },
-  headerRow: {
-    display: "flex",
-    justifyContent: "space-between",
-    alignItems: "flex-start",
-    flexWrap: "wrap",
-    gap: "24px",
-    marginBottom: "32px",
-  },
-  titleGroup: {
-    display: "flex",
-    flexDirection: "column",
-    gap: "8px",
-  },
-  mainTitle: {
-    fontSize: "2.5rem",
-    fontWeight: 800,
-    color: THEME.secondary,
-    display: "flex",
-    alignItems: "center",
-    gap: "16px",
-    margin: 0,
-  },
-  subTitle: {
-    fontSize: "1rem",
-    color: THEME.bgWhite, // Assumes dark background on parent
-    opacity: 0.9,
-    fontWeight: 400,
-    maxWidth: "600px",
-  },
   locationBadge: {
     display: "flex",
     alignItems: "center",
     gap: "8px",
-    backgroundColor: "rgba(255,255,255,0.2)",
+    backgroundColor: THEME.bgLight,
     padding: "8px 16px",
     borderRadius: THEME.radiusPill,
-    color: "#fff",
+    color: THEME.primary,
     fontSize: "0.9rem",
-    backdropFilter: "blur(4px)",
-    marginTop: "12px",
+    marginBottom: "14px",
     width: "fit-content",
   },
 
   // Stats
   statsGrid: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))",
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(240px, 100%), 1fr))",
     gap: "24px",
     marginBottom: "32px",
   },
@@ -276,11 +255,6 @@ const styles = {
     cursor: "pointer",
     userSelect: "none",
   },
-  thContent: {
-    display: "flex",
-    alignItems: "center",
-    gap: "6px",
-  },
   tr: {
     borderBottom: `1px solid ${THEME.border}`,
     transition: "background-color 0.15s ease",
@@ -341,30 +315,6 @@ const styles = {
   },
 
   // Modal
-  modalOverlay: {
-    position: "fixed",
-    top: 0,
-    left: 0,
-    right: 0,
-    bottom: 0,
-    backgroundColor: "rgba(19, 15, 64, 0.6)",
-    backdropFilter: "blur(4px)",
-    zIndex: 1000,
-    display: "flex",
-    alignItems: "center",
-    justifyContent: "center",
-    padding: "20px",
-  },
-  modalContent: {
-    backgroundColor: "#fff",
-    borderRadius: THEME.radiusMedium,
-    width: "100%",
-    maxWidth: "700px",
-    maxHeight: "90vh",
-    overflowY: "auto",
-    boxShadow: THEME.shadowLarge,
-    animation: "slideUp 0.3s ease",
-  },
   modalHeader: {
     padding: "24px 32px",
     borderBottom: `1px solid ${THEME.border}`,
@@ -526,23 +476,27 @@ const getImageUrl = (imagePath) => {
 
 // Product Details Modal
 const ProductDetailsModal = ({ isOpen, onClose, product, loading }) => {
-  if (!isOpen) return null;
+  const dialog = useRef(null);
+  useEffect(() => {
+    if (isOpen && dialog.current && !dialog.current.open) dialog.current.showModal();
+  }, [isOpen]);
 
+  if (!isOpen) return null;
   return (
-    <div style={styles.modalOverlay} onClick={onClose}>
-      <div style={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+    <dialog
+      ref={dialog}
+      className="admin-product-dialog"
+      aria-labelledby="marketplace-product-title"
+      onClose={onClose}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) dialog.current.close();
+      }}
+    >
+      <div>
         <div style={styles.modalHeader}>
-          <h3 style={styles.modalTitle}>Product Details</h3>
-          <button
-            style={{
-              border: "none",
-              background: "none",
-              cursor: "pointer",
-              fontSize: "1.2rem",
-            }}
-            onClick={onClose}
-          >
-            <FaTimes />
+          <h2 id="marketplace-product-title" style={styles.modalTitle}>Product details</h2>
+          <button className="admin-product-close" type="button" aria-label="Close product details" onClick={() => dialog.current.close()}>
+            <FaTimes aria-hidden="true" />
           </button>
         </div>
 
@@ -663,7 +617,7 @@ const ProductDetailsModal = ({ isOpen, onClose, product, loading }) => {
           </div>
         )}
       </div>
-    </div>
+    </dialog>
   );
 };
 
@@ -673,6 +627,7 @@ const ProductDetailsModal = ({ isOpen, onClose, product, loading }) => {
  * ------------------------------------------------------------------
  */
 const MarketPlaceManagement = () => {
+  const [view, setView] = useRecordView("marketplace", "list");
   // --- STATE ---
   const [products, setProducts] = useState([]);
   const [stats, setStats] = useState({
@@ -819,28 +774,20 @@ const MarketPlaceManagement = () => {
   // --- SORTING & PAGINATION (Frontend Side) ---
 
   const sortedProducts = useMemo(() => {
-    let sortableItems = [...products];
-    if (sortConfig.key) {
-      sortableItems.sort((a, b) => {
-        let aVal = a[sortConfig.key];
-        let bVal = b[sortConfig.key];
-
-        // Handle nulls
-        if (aVal === null) aVal = "";
-        if (bVal === null) bVal = "";
-
-        // String comparison
-        if (typeof aVal === "string") {
-          aVal = aVal.toLowerCase();
-          bVal = bVal.toLowerCase();
-        }
-
-        if (aVal < bVal) return sortConfig.direction === "asc" ? -1 : 1;
-        if (aVal > bVal) return sortConfig.direction === "asc" ? 1 : -1;
-        return 0;
-      });
-    }
-    return sortableItems;
+    const { key, direction } = sortConfig;
+    const order = direction === "asc" ? 1 : -1;
+    return [...products].sort((a, b) => {
+      const first = a[key];
+      const second = b[key];
+      if (numericProductColumns.has(key)) {
+        const left = Number.parseFloat(first);
+        const right = Number.parseFloat(second);
+        if (!Number.isFinite(left)) return Number.isFinite(right) ? 1 : 0;
+        if (!Number.isFinite(right)) return -1;
+        return (left - right) * order;
+      }
+      return String(first ?? "").localeCompare(String(second ?? ""), undefined, { sensitivity: "base" }) * order;
+    });
   }, [products, sortConfig]);
 
   const totalPages = Math.ceil(sortedProducts.length / itemsPerPage);
@@ -866,117 +813,85 @@ const MarketPlaceManagement = () => {
     );
   };
 
-  // --- RENDER HELPERS ---
+  function productType(product) {
+    const fromFarm = product.product_type === "farm";
+    return <span style={fromFarm ? styles.badgeFarm : styles.badgeRetail}>{fromFarm ? "Farm" : "Retail"}</span>;
+  }
+
+  function availability(product) {
+    return product.quantity_available > 0 ? (
+      <span className="admin-product-in-stock">In stock ({product.quantity_available})</span>
+    ) : <span className="admin-product-out-of-stock">Out of stock</span>;
+  }
+
+  function productImage(product) {
+    return (
+      <div className="admin-product-image">
+        {product.image_url ? <img src={product.image_url} alt="" loading="lazy" /> : <FaShoppingBasket aria-hidden="true" />}
+      </div>
+    );
+  }
+
+  function productDistance(product) {
+    const distance = Number.parseFloat(product.distance_km);
+    return Number.isFinite(distance) ? distance.toFixed(1) + " km" : "—";
+  }
+
+  function productPrice(product) {
+    return formatCurrency(product.price_per_unit) + " / " + product.unit;
+  }
+
   const renderRow = (product) => (
-    <tr key={`${product.product_type}_${product.product_id}`} style={styles.tr}>
+    <tr key={product.product_type + "_" + product.product_id} style={styles.tr}>
       <td style={styles.td}>
-        <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-          <div
-            style={{
-              width: "40px",
-              height: "40px",
-              borderRadius: "8px",
-              background: "#f0f0f0",
-              overflow: "hidden",
-            }}
-          >
-            {product.image_url ? (
-              <img
-                src={product.image_url}
-                alt=""
-                style={{ width: "100%", height: "100%", objectFit: "cover" }}
-              />
-            ) : (
-              <div
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <FaShoppingBasket color="#ccc" />
-              </div>
-            )}
-          </div>
-          <div>
-            <div style={{ fontWeight: 600 }}>{product.product_name}</div>
-            <div style={{ fontSize: "0.8rem", color: THEME.textMuted }}>
-              {product.variety || product.product_type_label}
-            </div>
-          </div>
+        <div className="admin-product-table-name">
+          {productImage(product)}
+          <div><strong>{product.product_name}</strong><small>{product.variety || product.product_type_label}</small></div>
         </div>
       </td>
-      <td style={styles.td}>
-        <span
-          style={
-            product.product_type === "farm"
-              ? styles.badgeFarm
-              : styles.badgeRetail
-          }
-        >
-          {product.product_type === "farm" ? "Farm" : "Retail"}
-        </span>
-      </td>
+      <td style={styles.td}>{productType(product)}</td>
       <td style={styles.td}>{product.seller_name}</td>
+      <td style={styles.td}>{productPrice(product)}</td>
+      <td style={styles.td}>{productDistance(product)}</td>
+      <td style={styles.td}>{availability(product)}</td>
       <td style={styles.td}>
-        {formatCurrency(product.price_per_unit)} / {product.unit}
-      </td>
-      <td style={styles.td}>{parseFloat(product.distance_km).toFixed(1)} km</td>
-      <td style={styles.td}>
-        {product.quantity_available > 0 ? (
-          <span style={{ color: THEME.success, fontWeight: 600 }}>
-            In Stock ({product.quantity_available})
-          </span>
-        ) : (
-          <span style={{ color: THEME.danger, fontWeight: 600 }}>
-            Out of Stock
-          </span>
-        )}
-      </td>
-      <td style={styles.td}>
-        <Button
-          variant="ghost"
-          icon={FaEye}
-          onClick={() => handleOpenDetails(product)}
-        >
-          View
-        </Button>
+        <Button variant="ghost" icon={FaEye} onClick={() => handleOpenDetails(product)}>View</Button>
       </td>
     </tr>
+  );
+
+  const renderCard = (product) => (
+    <article className="admin-product-card" key={product.product_type + "_" + product.product_id}>
+      {productImage(product)}
+      <div className="admin-product-body">
+        <div className="admin-product-meta">{productType(product)}{availability(product)}</div>
+        <h3>{product.product_name}</h3>
+        {product.variety && <p>{product.variety}</p>}
+        <dl>
+          <div><dt>Seller</dt><dd>{product.seller_name || "?"}</dd></div>
+          <div><dt>Price</dt><dd>{productPrice(product)}</dd></div>
+          <div><dt>Distance</dt><dd>{productDistance(product)}</dd></div>
+        </dl>
+        <Button variant="ghost" icon={FaEye} onClick={() => handleOpenDetails(product)}>View details</Button>
+      </div>
+    </article>
   );
 
   return (
     <>
       <GlobalStyles />
-      <div style={styles.pageWrapper}>
+      <div className="admin-market-module" style={styles.pageWrapper}>
         <div style={styles.container}>
-          {/* HEADER */}
-          <div style={styles.headerRow}>
-            <div style={styles.titleGroup}>
-              <h1 style={styles.mainTitle}>
-                <FaShoppingBasket color={THEME.primary} />
-                Marketplace Explorer
-              </h1>
-              <p style={styles.subTitle}>
-                Monitor nearby products, check availability, and analyze
-                marketplace activity in real-time.
-              </p>
-
-              {userLocation && (
-                <div style={styles.locationBadge}>
-                  <FaMapMarkerAlt />
-                  Loc: {userLocation.lat.toFixed(4)},{" "}
-                  {userLocation.lng.toFixed(4)}
-                </div>
-              )}
+          {userLocation && (
+            <div style={styles.locationBadge}>
+              <FaMapMarkerAlt />
+              Search location {userLocation.lat.toFixed(4)}, {userLocation.lng.toFixed(4)}
             </div>
-          </div>
+          )}
 
           {/* STATS */}
           <div style={styles.statsGrid}>
-            <div style={styles.statCard}>
+            <div className="admin-module-stat" style={styles.statCard}>
               <div style={styles.statIconBox}>
                 <FaShoppingBasket />
               </div>
@@ -1028,6 +943,7 @@ const MarketPlaceManagement = () => {
                 <FaSearch style={styles.searchIcon} />
                 <input
                   type="text"
+                  aria-label="Search marketplace products"
                   placeholder="Search products or descriptions..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
@@ -1108,92 +1024,53 @@ const MarketPlaceManagement = () => {
             )}
           </div>
 
-          {/* DATA TABLE */}
-          <div style={styles.tableCard}>
-            <div style={styles.tableWrapper}>
-              <table style={styles.table}>
-                <thead style={styles.thead}>
-                  <tr>
-                    <th
-                      style={styles.th}
-                      onClick={() => handleSort("product_name")}
-                    >
-                      <div style={styles.thContent}>
-                        Product {getSortIcon("product_name")}
-                      </div>
-                    </th>
-                    <th
-                      style={styles.th}
-                      onClick={() => handleSort("product_type")}
-                    >
-                      <div style={styles.thContent}>
-                        Type {getSortIcon("product_type")}
-                      </div>
-                    </th>
-                    <th
-                      style={styles.th}
-                      onClick={() => handleSort("seller_name")}
-                    >
-                      <div style={styles.thContent}>
-                        Seller {getSortIcon("seller_name")}
-                      </div>
-                    </th>
-                    <th
-                      style={styles.th}
-                      onClick={() => handleSort("price_per_unit")}
-                    >
-                      <div style={styles.thContent}>
-                        Price {getSortIcon("price_per_unit")}
-                      </div>
-                    </th>
-                    <th
-                      style={styles.th}
-                      onClick={() => handleSort("distance_km")}
-                    >
-                      <div style={styles.thContent}>
-                        Distance {getSortIcon("distance_km")}
-                      </div>
-                    </th>
-                    <th
-                      style={styles.th}
-                      onClick={() => handleSort("quantity_available")}
-                    >
-                      <div style={styles.thContent}>
-                        Status {getSortIcon("quantity_available")}
-                      </div>
-                    </th>
-                    <th style={styles.th}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {loading ? (
+          <RecordViewBar title="Product listings" count={loading ? undefined : paginatedProducts.length} view={view} onChange={setView}>
+            <label className="admin-product-sort">
+              Sort by
+              <select value={sortConfig.key + ":" + sortConfig.direction} onChange={(event) => {
+                const [key, direction] = event.target.value.split(":");
+                setSortConfig({ key, direction });
+              }}>
+                {productColumns.map(([key, label]) => (
+                  <optgroup key={key} label={label}>
+                    <option value={key + ":asc"}>{label} ascending</option>
+                    <option value={key + ":desc"}>{label} descending</option>
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+          </RecordViewBar>
+          <div className="admin-module-table" style={styles.tableCard}>
+            {loading ? (
+              <div className="admin-product-state" role="status"><div style={styles.spinner} />Loading products…</div>
+            ) : sortedProducts.length === 0 ? (
+              <div style={styles.emptyState}>
+                <FaShoppingBasket size={36} aria-hidden="true" />
+                <h3>No products found</h3>
+                <p>Try adjusting your distance or search filters.</p>
+              </div>
+            ) : view === "grid" ? (
+              <div className="admin-product-grid admin-records" data-view={view}>{paginatedProducts.map(renderCard)}</div>
+            ) : (
+              <div style={styles.tableWrapper}>
+                <table className="admin-records" data-view={view} style={styles.table}>
+                  <thead style={styles.thead}>
                     <tr>
-                      <td
-                        colSpan="7"
-                        style={{ padding: "60px", textAlign: "center" }}
-                      >
-                        <div style={styles.spinner}></div>
-                      </td>
+                      {productColumns.map(([key, label]) => (
+                        <th key={key} scope="col" style={styles.th}
+                          aria-sort={sortConfig.key === key ? (sortConfig.direction === "asc" ? "ascending" : "descending") : undefined}>
+                          <button className="admin-product-column" type="button" onClick={() => handleSort(key)}>
+                            {label}{getSortIcon(key)}
+                          </button>
+                        </th>
+                      ))}
+                      <th scope="col" style={styles.th}>Actions</th>
                     </tr>
-                  ) : sortedProducts.length === 0 ? (
-                    <tr>
-                      <td colSpan="7">
-                        <div style={styles.emptyState}>
-                          <FaShoppingBasket
-                            size={48}
-                            style={{ marginBottom: "16px", opacity: 0.5 }}
-                          />
-                          <h3>No Products Found</h3>
-                          <p>Try adjusting your distance or search filters.</p>
-                        </div>
-                      </td>
-                    </tr>
-                  ) : (
-                    paginatedProducts.map(renderRow)
-                  )}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>{paginatedProducts.map(renderRow)}</tbody>
+                </table>
+              </div>
+            )}
 
             {/* Pagination */}
             {!loading && sortedProducts.length > 0 && (
@@ -1214,6 +1091,8 @@ const MarketPlaceManagement = () => {
                       ...styles.pageBtn,
                       opacity: currentPage === 1 ? 0.5 : 1,
                     }}
+                    type="button"
+                    aria-label="Previous products page"
                     onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
                     disabled={currentPage === 1}
                   >
@@ -1227,6 +1106,8 @@ const MarketPlaceManagement = () => {
                       ...styles.pageBtn,
                       opacity: currentPage === totalPages ? 0.5 : 1,
                     }}
+                    type="button"
+                    aria-label="Next products page"
                     onClick={() =>
                       setCurrentPage((p) => Math.min(totalPages, p + 1))
                     }

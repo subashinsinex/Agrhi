@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, {
   useState,
   useEffect,
@@ -32,22 +33,37 @@ import { SERVER_ADDR } from "../constant";
 // --- Constants & Helper Configs ---
 const apiBase = `${SERVER_ADDR}/api/diseaseRemedies`;
 
+function ReportImage({ path, eager }) {
+  const [failed, setFailed] = useState(false);
+  let src;
+  if (SERVER_ADDR && typeof path === "string" && path.trim()) {
+    try {
+      const image = new URL(path, SERVER_ADDR);
+      if (image.origin === SERVER_ADDR) src = image.href;
+    } catch {
+      // Use the same placeholder for missing, invalid, and unavailable images.
+    }
+  }
+  if (!src || failed) return <div className="admin-report-image-empty">Photo unavailable</div>;
+  return <img src={src} alt="Crop under analysis" loading={eager ? "eager" : "lazy"} onError={() => setFailed(true)} />;
+}
+
 /**
  * AGRHI THEME CONFIGURATION
  * Precise color palette based on corporate branding
  */
 const THEME = {
-  primary: "#1B3C35", // Deep Forest Green
+  primary: "var(--ops-primary)", // Deep Forest Green
   primaryLight: "#2D5A50",
-  secondary: "#8BA888", // Sage Green
+  secondary: "var(--ops-muted)", // Sage Green
   accent: "#D9C5B2", // Sand Accent
   background: "transparent", // Off-white/Cream
-  surface: "#FFFFFF",
+  surface: "var(--ops-surface)",
   error: "#E74C3C",
   success: "#4A7C44",
   warning: "#F39C12",
-  textMain: "#1A202C",
-  textMuted: "#718096",
+  textMain: "var(--ops-ink)",
+  textMuted: "var(--ops-muted)",
   border: "rgba(27, 60, 53, 0.1)",
 };
 
@@ -56,6 +72,7 @@ const THEME = {
  * Optimized for high-density data and precise UI alignment.
  */
 const Report = () => {
+  const [view, setView] = useRecordView("detections");
   // --- State Management ---
   const [reports, setReports] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -218,9 +235,9 @@ const Report = () => {
 
   // --- Enhanced CSS-in-JS ---
   const styles = `
-    @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
 
-    :root {
+
+    .ag-main-wrapper {
       --primary: ${THEME.primary};
       --secondary: ${THEME.secondary};
       --bg: ${THEME.background};
@@ -230,7 +247,7 @@ const Report = () => {
       min-height: 100vh;
       background: ${THEME.background};
       padding: 40px;
-      font-family: 'Outfit', sans-serif;
+      font-family: var(--ops-font);
       color: ${THEME.textMain};
     }
 
@@ -565,21 +582,6 @@ const Report = () => {
 
       {/* --- Top Dashboard Header --- */}
       <header className="ag-top-nav">
-        <div className="ag-header-left">
-          <p
-            style={{
-              fontSize: "0.75rem",
-              fontWeight: 800,
-              color: THEME.secondary,
-              textTransform: "uppercase",
-              marginBottom: 4,
-            }}
-          >
-            System Intelligence
-          </p>
-          <h1>Detection Reports</h1>
-        </div>
-
         <div className="ag-controls">
           <div className="search-bar">
             <Search
@@ -593,6 +595,7 @@ const Report = () => {
               size={18}
             />
             <input
+              aria-label="Search detection reports"
               placeholder="Search by ID, User or Crop..."
               value={q}
               onChange={(e) => {
@@ -604,6 +607,7 @@ const Report = () => {
 
           <select
             className="ag-select"
+            aria-label="Filter reports by crop"
             onChange={(e) => setFilterType(e.target.value)}
           >
             {uniquePlants.map((p) => (
@@ -615,6 +619,7 @@ const Report = () => {
 
           <select
             className="ag-select"
+            aria-label="Sort reports"
             onChange={(e) => setSortBy(e.target.value)}
           >
             <option value="newest">Newest First</option>
@@ -626,6 +631,7 @@ const Report = () => {
             className="page-node"
             onClick={fetchReports}
             disabled={isRefreshing}
+            aria-label="Refresh reports"
             title="Refresh Data"
           >
             <RefreshCw size={18} className={isRefreshing ? "spin" : ""} />
@@ -686,6 +692,7 @@ const Report = () => {
       </div>
 
       {/* --- Main Content Area --- */}
+      <RecordViewBar title="Detection results" count={loading ? undefined : currentItems.length} view={view} onChange={setView} />
       {loading ? (
         <div style={{ textAlign: "center", padding: "120px 0" }}>
           <RefreshCw
@@ -699,19 +706,12 @@ const Report = () => {
         </div>
       ) : (
         <>
-          <div className="report-grid">
+          <div className="report-grid admin-records" data-view={view}>
             {currentItems.map((report, index) => (
               /* FIXED: Key is now unique even if IDs repeat */
               <div className="report-card" key={`${report.id}-${index}`}>
                 <div className="image-fixed-container">
-                  <img
-                    src={`${SERVER_ADDR}${report.image_url.replace(/^\/+/, "")}`}
-                    alt="Plant View"
-                    onError={(e) => {
-                      e.target.src =
-                        "https://via.placeholder.com/400x300?text=No+Image+Available";
-                    }}
-                  />
+                  <ReportImage key={report.image_url} path={report.image_url} />
                   <div
                     className="confidence-badge"
                     style={{ color: getConfidenceColor(report.confidence) }}
@@ -861,10 +861,7 @@ const Report = () => {
             </button>
 
             <div className="modal-side-image">
-              <img
-                src={`${SERVER_ADDR}${selectedReport.image_url.replace(/^\/+/, "")}`}
-                alt="Large Analysis"
-              />
+              <ReportImage key={selectedReport.image_url} path={selectedReport.image_url} eager />
               <div
                 style={{
                   position: "absolute",

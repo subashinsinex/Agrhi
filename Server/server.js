@@ -10,6 +10,8 @@ const logger = require("./utils/logger");
 const httpLogger = require("./middleware/httpLogger");
 const emailService = require("./utils/emailSender");
 const moderationServices = require("./services/moderationServices");
+const jwtChecker = require("./middleware/jwtChecker");
+const communityServices = require("./services/communityServices");
 
 const app = express();
 
@@ -74,16 +76,17 @@ app.use("/api/account-deletion", require("./routes/accountDeletionRoutes").route
 app.use("/api/terms", require("./routes/termsRoutes"));
 
 // Static files
-app.use("/uploads/community", async (req, res, next) => {
+app.use("/uploads/community", jwtChecker, async (req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
   try {
     const mediaUrl = `/uploads/community${req.path}`;
-    if (!await moderationServices.isCommunityMediaVisible(mediaUrl)) return res.sendStatus(404);
+    if (!await communityServices.isMediaVisible(req.user_id, mediaUrl)) return res.sendStatus(404);
     next();
   } catch (error) {
     logger.error("Community media visibility check failed", error);
     res.sendStatus(404);
   }
-}, express.static(path.join(__dirname, "uploads/community")));
+}, express.static(path.join(__dirname, "uploads/community"), { cacheControl: false }));
 app.use("/uploads/product_image", async (req, res, next) => {
   try {
     const imageUrl = `/uploads/product_image${req.path}`;

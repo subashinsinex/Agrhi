@@ -1,96 +1,53 @@
-import 'dart:math' as math;
-
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/system_ui.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 class DashboardHeroHeader extends StatelessWidget {
-  final ValueChanged<String> onMenuSelected;
+  const DashboardHeroHeader({
+    super.key,
+    required this.onMenuSelected,
+    required this.profile,
+  });
 
-  const DashboardHeroHeader({super.key, required this.onMenuSelected});
+  final ValueChanged<String>? onMenuSelected;
+  final Widget profile;
 
   @override
   Widget build(BuildContext context) {
-    final topInset = MediaQuery.paddingOf(context).top;
-    final titleHeight = MediaQuery.textScalerOf(context).scale(27);
-    final height = topInset + 114 + titleHeight;
-    // For BoxFit.cover the scaled source must fill both axes.
-    const sourceWidth = 2041;
-    const sourceAspectRatio = sourceWidth / 771;
-    final decodeWidth =
-        (math.max(
-                  MediaQuery.sizeOf(context).width,
-                  height * sourceAspectRatio,
-                ) *
-                MediaQuery.devicePixelRatioOf(context))
-            .ceil();
-    final background = ResizeImage.resizeIfNeeded(
-      decodeWidth < sourceWidth ? decodeWidth : null,
-      null,
-      const AssetImage('assets/images/dashboard_bg.jpg'),
-    );
-
-    return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: AppSystemUi.overlayStyle.copyWith(
-        statusBarIconBrightness: Brightness.light,
-        statusBarBrightness: Brightness.dark,
-      ),
-      child: Container(
-        width: double.infinity,
-        constraints: BoxConstraints(minHeight: height),
-        decoration: BoxDecoration(
-          color: const Color(0xFF173B29),
-          borderRadius: const BorderRadius.vertical(
-            bottom: Radius.circular(22),
+    return Row(
+      children: [
+        ClipRRect(
+          borderRadius: BorderRadius.circular(9),
+          child: Image.asset(
+            'assets/images/logo.png',
+            width: 36,
+            height: 36,
+            cacheWidth: 108,
+            excludeFromSemantics: true,
           ),
-          image: DecorationImage(
-            image: background,
-            fit: BoxFit.cover,
-            colorFilter: const ColorFilter.mode(
-              Color(0x66092413),
-              BlendMode.darken,
+        ),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Text(
+            'AGRHI',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: const Color(0xFF183B2B),
+              letterSpacing: 2.4,
+              fontWeight: FontWeight.w900,
             ),
           ),
         ),
-        padding: EdgeInsets.fromLTRB(18, topInset + 8, 12, 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Align(
-              alignment: AlignmentDirectional.centerEnd,
-              child: _DashboardSettingsButton(onSelected: onMenuSelected),
-            ),
-            const SizedBox(height: 12),
-            Semantics(
-              header: true,
-              child: const Text(
-                'AGRHI',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 27,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            const SmartReTranslator(
-              text: 'Farm dashboard',
-              style: TextStyle(
-                color: Colors.white,
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-      ),
+        profile,
+        _DashboardSettingsButton(onSelected: onMenuSelected),
+      ],
     );
   }
 }
 
 class _DashboardSettingsButton extends StatelessWidget {
-  final ValueChanged<String> onSelected;
+  final ValueChanged<String>? onSelected;
 
   const _DashboardSettingsButton({required this.onSelected});
 
@@ -111,12 +68,9 @@ class _DashboardSettingsButton extends StatelessWidget {
       color: Theme.of(context).colorScheme.surface,
       constraints: const BoxConstraints(minWidth: 200, maxWidth: 280),
       position: PopupMenuPosition.under,
+      enabled: onSelected != null,
       onSelected: onSelected,
-      icon: const Icon(Icons.settings_outlined, color: Colors.white),
-      style: IconButton.styleFrom(
-        backgroundColor: AppColors.primaryGreen,
-        minimumSize: const Size.square(48),
-      ),
+      icon: const Icon(Icons.more_vert_rounded),
       itemBuilder: (context) => [
         for (final (value, title, icon) in _actions)
           PopupMenuItem(
@@ -130,6 +84,110 @@ class _DashboardSettingsButton extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class DashboardWelcome extends StatelessWidget {
+  const DashboardWelcome({super.key, this.name, this.category});
+
+  final String? name;
+  final String? category;
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final greeting = switch (now.hour) {
+      < 12 => 'Good morning',
+      < 18 => 'Good afternoon',
+      _ => 'Good evening',
+    };
+    final displayName = name?.trim() ?? '';
+    final role = category?.trim() ?? '';
+    final language = Theme.of(context).textTheme;
+    const dateStyle = TextStyle(
+      color: Color(0xFFE1EBD9),
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    );
+    final nameStyle = language.headlineMedium?.copyWith(
+      color: Colors.white,
+      fontWeight: FontWeight.w800,
+      height: 1.12,
+    );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(22),
+      child: ColoredBox(
+        color: const Color(0xFF173B29),
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: Image.asset(
+                'assets/images/dashboard_bg.jpg',
+                fit: BoxFit.cover,
+                alignment: Alignment.bottomCenter,
+                cacheWidth: 1600,
+                excludeFromSemantics: true,
+              ),
+            ),
+            const Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: AlignmentDirectional.centerStart,
+                    end: AlignmentDirectional.centerEnd,
+                    colors: [Color(0xFC142F23), Color(0x9E142F23)],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 19),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    MaterialLocalizations.of(context).formatMediumDate(now),
+                    style: dateStyle,
+                  ),
+                  const SizedBox(height: 12),
+                  SmartReTranslator(
+                    text: greeting,
+                    style: language.titleSmall?.copyWith(
+                      color: const Color(0xFFE0F1BD),
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Semantics(
+                    header: true,
+                    child: displayName.isEmpty || displayName == 'Guest User'
+                        ? SmartReTranslator(
+                            text: 'Your dashboard',
+                            style: nameStyle,
+                          )
+                        : Text(
+                            displayName,
+                            style: nameStyle,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                  ),
+                  if (role.isNotEmpty) ...[
+                    const SizedBox(height: 5),
+                    SmartReTranslator(
+                      text:
+                          '${role[0].toUpperCase()}${role.substring(1).toLowerCase()}',
+                      style: dateStyle,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

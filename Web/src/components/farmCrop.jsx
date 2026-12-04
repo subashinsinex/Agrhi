@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 // src/pages/farmCrop.jsx
 import React, { useEffect, useState } from "react";
 import {
@@ -26,22 +27,21 @@ const COLORS = {
   secondary: "#81C784", // Light Green
   accent: "#FFA000", // Harvest Gold (for alerts/highlights)
   bg: "#F4F7F4", // Minty Off-White
-  cardBg: "#FFFFFF",
-  text: "#263238",
-  textLight: "#546E7A",
-  border: "#E0E0E0",
+  cardBg: "var(--ops-surface)",
+  text: "var(--ops-ink)",
+  textLight: "var(--ops-muted)",
+  border: "var(--ops-line)",
   danger: "#D32F2F",
-  successBg: "#E8F5E9",
+  successBg: "var(--ops-tint)",
   successText: "#2E7D32",
 };
 
 // --- STYLES OBJECT ---
 const styles = {
   pageWrapper: {
-    minHeight: "100vh",
     background: "transparent",
-    padding: "40px",
-    fontFamily: "'Outfit', 'Segoe UI', sans-serif",
+    padding: 0,
+    fontFamily: "var(--ops-font)",
     color: COLORS.text,
   },
   // Header Section
@@ -52,22 +52,6 @@ const styles = {
     flexWrap: "wrap",
     gap: 20,
     marginBottom: 40,
-  },
-  titleBlock: {
-    display: "flex",
-    flexDirection: "column",
-  },
-  title: {
-    fontSize: "2rem",
-    fontWeight: 800,
-    color: COLORS.primaryDark,
-    margin: 0,
-    letterSpacing: "-0.5px",
-  },
-  subtitle: {
-    color: COLORS.textLight,
-    fontSize: "1rem",
-    marginTop: 5,
   },
   controlsBlock: {
     display: "flex",
@@ -208,12 +192,6 @@ const styles = {
   },
 
   // Farm Cards Grid
-  farmsGrid: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(360px, 1fr))",
-    gap: 30,
-    alignItems: "start",
-  },
   farmCard: {
     background: "#fff",
     borderRadius: 20,
@@ -390,6 +368,7 @@ const initialCropForm = {
 };
 
 const FarmCrop = () => {
+  const [view, setView] = useRecordView("farms");
   // DATA STATES
   const [farms, setFarms] = useState([]);
   const [crops, setCrops] = useState([]);
@@ -603,7 +582,7 @@ const FarmCrop = () => {
   const activeCropsCount = crops.filter((c) => c.status !== "Harvested").length;
 
   return (
-    <div style={styles.pageWrapper}>
+    <div className="admin-farm-module" style={styles.pageWrapper}>
       {/* Global Global CSS Reset/Utilities */}
       <style>{`
         @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap');
@@ -644,18 +623,12 @@ const FarmCrop = () => {
 
       {/* --- HEADER --- */}
       <div style={styles.headerRow}>
-        <div style={styles.titleBlock}>
-          <h1 style={styles.title}>Farm & Crop Manager</h1>
-          <span style={styles.subtitle}>
-            Monitor fields, track harvests, and manage agricultural assets.
-          </span>
-        </div>
-
-        <div style={styles.controlsBlock}>
-          <div style={styles.searchBar}>
+                <div className="admin-farm-controls" style={styles.controlsBlock}>
+          <div className="admin-farm-search" style={styles.searchBar}>
             <FaSearch color={COLORS.textLight} />
             <input
               style={styles.searchInput}
+              aria-label="Search farmers"
               placeholder="Find farmer..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
@@ -676,7 +649,7 @@ const FarmCrop = () => {
 
       {/* --- DASHBOARD STATS --- */}
       <div style={styles.statsRow}>
-        <div style={styles.statCard}>
+        <div className="admin-module-stat" style={styles.statCard}>
           <div style={styles.statIconBox}>
             <FaLandmark />
           </div>
@@ -955,6 +928,7 @@ const FarmCrop = () => {
       )}
 
       {/* --- FARM LIST GRID --- */}
+      <RecordViewBar title="Farm records" count={loading ? undefined : filteredFarms.length} view={view} onChange={setView} />
       {loading ? (
         <div style={{ textAlign: "center", padding: 60, color: COLORS.text }}>
           <FaSeedling
@@ -983,7 +957,7 @@ const FarmCrop = () => {
           </p>
         </div>
       ) : (
-        <div style={styles.farmsGrid}>
+        <div className="admin-farm-records admin-records" data-view={view}>
           {filteredFarms.map((farm) => {
             const farmCrops = cropsForFarm(farm.farm_id);
             const activeCount = farmCrops.filter(
@@ -996,7 +970,7 @@ const FarmCrop = () => {
                 style={styles.farmCard}
                 className="farm-card"
               >
-                <div style={styles.farmCardHeader}>
+                <div className="admin-farm-card-header" style={styles.farmCardHeader}>
                   <div style={styles.farmIdentity}>
                     <div style={styles.farmIcon}>
                       <FaHome />
@@ -1022,8 +996,8 @@ const FarmCrop = () => {
                   )}
                 </div>
 
-                <div style={styles.farmBody}>
-                  <div style={styles.tagGrid}>
+                <div className="admin-farm-card-main" style={styles.farmBody}>
+                  <div className="admin-farm-tags" style={styles.tagGrid}>
                     <div style={styles.infoPill}>
                       <FaMapMarkerAlt color={COLORS.secondary} />
                       <div
@@ -1076,7 +1050,7 @@ const FarmCrop = () => {
                   </div>
                 </div>
 
-                <div style={styles.farmFooter}>
+                <div className="admin-farm-card-actions" style={styles.farmFooter}>
                   <button
                     className="ghost-btn"
                     style={styles.ghostBtn}

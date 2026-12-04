@@ -1,3 +1,4 @@
+import { RecordViewBar, useRecordView } from "./admin/RecordView";
 import React, { useEffect, useState, useCallback, useMemo } from "react";
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
@@ -17,7 +18,8 @@ import {
 // API Base configuration
 const apiBase = `${SERVER_ADDR}/api/farmcrop`;
 
-const Master = ({ isSidebarOpen }) => {
+const Master = () => {
+  const [view, setView] = useRecordView("master");
   // --- STATE MANAGEMENT ---
   const [soilTypes, setSoilTypes] = useState([]);
   const [irrigations, setIrrigations] = useState([]);
@@ -191,30 +193,26 @@ const Master = ({ isSidebarOpen }) => {
 
   // --- STYLES (Matching Agri-Admin Theme) ---
   const styles = `
-    @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=Outfit:wght@300;400;600;700&display=swap');
 
-    :root {
-      --ag-forest: rgba(5, 82, 25, 1);
-      --ag-sage: #8BA888;
-      --ag-leaf: #4A7C44;
-      --ag-sand: #F4F1EA;
-      --ag-white: #FFFFFF;
+
+    .ag-master-wrapper {
+      --ag-forest: var(--ops-primary);
+      --ag-sage: var(--ops-muted);
+      --ag-leaf: var(--ops-forest);
+      --ag-sand: var(--ops-tint);
+      --ag-white: var(--ops-surface);
       --ag-clay: #D9C5B2;
       --ag-shadow: rgba(27, 60, 53, 0.08);
-      --radius-organic: 24px;
+      --radius-organic: var(--ops-radius);
     }
 
     .ag-master-wrapper {
       min-height: 80vh;
       background: transparent;
-      font-family: 'Outfit', sans-serif;
+      font-family: var(--ops-font);
       padding: 30px;
       transition: margin-left 0.4s ease;
       color: var(--ag-forest);
-    }
-
-    @media (min-width: 1024px) {
-      .ag-master-wrapper.sidebar-open { margin-left: 260px; }
     }
 
     .ag-header {
@@ -475,7 +473,7 @@ const Master = ({ isSidebarOpen }) => {
   `;
 
   return (
-    <div className={`ag-master-wrapper ${isSidebarOpen ? "sidebar-open" : ""}`}>
+    <div className="ag-master-wrapper">
       <style>{styles}</style>
 
       {/* Overview Stats Bar */}
@@ -514,7 +512,8 @@ const Master = ({ isSidebarOpen }) => {
         </div>
       )}
 
-      <div className="master-grid">
+      <RecordViewBar title="Reference catalogues" view={view} onChange={setView} />
+      <div className="master-grid admin-records" data-view={view}>
         {/* SOIL TYPES CARD */}
         <div className="master-card">
           <div className="card-title">

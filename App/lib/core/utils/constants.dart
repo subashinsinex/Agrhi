@@ -1,5 +1,8 @@
 import 'package:flutter/foundation.dart';
 
+// production url = 'https://farmlead.in/v1/api'
+// local url = 'http://10.21.79.141:5000/api'
+
 class AppConstants {
   static const _apiEnvironment = _ApiEnvironment(
     String.fromEnvironment(

@@ -1,23 +1,26 @@
 import 'package:flutter/material.dart';
+
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 
 class FeatureGrid extends StatelessWidget {
-  final List<FeatureItem> features;
-  final double spacing;
+  const FeatureGrid({super.key, required this.features, this.primary = false});
 
-  const FeatureGrid({super.key, required this.features, this.spacing = 10.0});
+  final List<FeatureItem> features;
+  final bool primary;
 
   @override
   Widget build(BuildContext context) {
+    const gap = 9.0;
     return LayoutBuilder(
       builder: (context, constraints) {
         final labelSize = MediaQuery.textScalerOf(context).scale(13);
-        final tileWidth = labelSize > 19 ? 170.0 : 104.0;
-        final crossAxisCount =
-            ((constraints.maxWidth + spacing) / (tileWidth + spacing))
-                .floor()
-                .clamp(1, 5);
+        final minTileWidth = primary ? 94.0 : 152.0;
+        final tileWidth = minTileWidth * (labelSize / 13).clamp(1.0, 1.8);
+        final columns = ((constraints.maxWidth + gap) / (tileWidth + gap))
+            .floor()
+            .clamp(1, primary ? 3 : 4);
+        final stacked = primary && columns > 1;
 
         return GridView.builder(
           padding: EdgeInsets.zero,
@@ -25,91 +28,103 @@ class FeatureGrid extends StatelessWidget {
           physics: const NeverScrollableScrollPhysics(),
           itemCount: features.length,
           gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            crossAxisSpacing: spacing,
-            mainAxisSpacing: spacing,
-            mainAxisExtent: (crossAxisCount == 1 ? 24 : 56) + labelSize * 2.4,
+            crossAxisCount: columns,
+            crossAxisSpacing: gap,
+            mainAxisSpacing: gap,
+            mainAxisExtent: stacked
+                ? 62 + labelSize * 2.55
+                : 18 + (labelSize * 2.65).clamp(36, double.infinity),
           ),
-          itemBuilder: (context, index) {
-            final feature = features[index];
-
-            return FeatureCard(
-              title: feature.title,
-              icon: feature.icon,
-              onTap: feature.onTap,
-              backgroundColor: feature.backgroundColor,
-              iconColor: feature.iconColor,
-              horizontal: crossAxisCount == 1,
-            );
-          },
+          itemBuilder: (context, index) => _FeatureTile(
+            feature: features[index],
+            stacked: stacked,
+            emphasized: primary && index == 0,
+          ),
         );
       },
     );
   }
 }
 
-class FeatureCard extends StatelessWidget {
-  final String title;
-  final IconData icon;
-  final VoidCallback onTap;
-  final Color? backgroundColor;
-  final Color? iconColor;
-  final bool horizontal;
-
-  const FeatureCard({
-    super.key,
-    required this.title,
-    required this.icon,
-    required this.onTap,
-    this.backgroundColor,
-    this.iconColor,
-    this.horizontal = false,
+class _FeatureTile extends StatelessWidget {
+  const _FeatureTile({
+    required this.feature,
+    required this.stacked,
+    required this.emphasized,
   });
+
+  final FeatureItem feature;
+  final bool stacked;
+  final bool emphasized;
 
   @override
   Widget build(BuildContext context) {
-    final Color tileColor = backgroundColor ?? Colors.white;
-    final Color tileIconColor = iconColor ?? AppColors.primaryGreen;
-
     final shape = RoundedRectangleBorder(
-      borderRadius: BorderRadius.circular(14),
-      side: const BorderSide(color: Color(0xFFD7DEC9)),
+      borderRadius: BorderRadius.circular(stacked ? 16 : 12),
+      side: BorderSide(
+        color: emphasized ? const Color(0xFF24543B) : const Color(0xFFDCE4D8),
+      ),
     );
-    final symbol = Icon(icon, size: 28, color: tileIconColor);
+    final icon = DecoratedBox(
+      decoration: BoxDecoration(
+        color: emphasized
+            ? const Color(0xFF315842)
+            : feature.backgroundColor ?? const Color(0xFFEDF3E6),
+        borderRadius: BorderRadius.circular(9),
+      ),
+      child: SizedBox.square(
+        dimension: stacked ? 35 : 30,
+        child: feature.busy
+            ? const Center(
+                child: SizedBox.square(
+                  dimension: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              )
+            : Icon(
+                feature.icon,
+                size: stacked ? 21 : 18,
+                color: emphasized
+                    ? const Color(0xFFDEF2B3)
+                    : feature.iconColor ?? AppColors.primaryGreen,
+              ),
+      ),
+    );
     final label = SmartReTranslator(
-      text: title,
-      style: const TextStyle(
+      text: feature.title,
+      style: TextStyle(
         fontSize: 13,
-        fontWeight: FontWeight.w600,
-        color: Color(0xFF1E2C1C),
+        fontWeight: FontWeight.w700,
         height: 1.2,
+        color: emphasized ? Colors.white : const Color(0xFF223328),
       ),
       maxLines: 2,
       overflow: TextOverflow.ellipsis,
-      textAlign: horizontal ? TextAlign.start : TextAlign.center,
     );
+
     return Material(
-      color: tileColor,
+      color: emphasized ? const Color(0xFF24543B) : Colors.white,
       shape: shape,
       child: InkWell(
         customBorder: shape,
-        onTap: onTap,
+        onTap: feature.onTap,
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: horizontal ? 14 : 8,
+            horizontal: stacked ? 11 : 9,
             vertical: 8,
           ),
-          child: horizontal
-              ? Row(
+          child: stacked
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [icon, const SizedBox(height: 7), label],
+                )
+              : Row(
                   children: [
-                    symbol,
-                    const SizedBox(width: 12),
+                    icon,
+                    const SizedBox(width: 8),
                     Expanded(child: label),
                   ],
-                )
-              : Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [symbol, const SizedBox(height: 8), label],
                 ),
         ),
       ),
@@ -120,7 +135,8 @@ class FeatureCard extends StatelessWidget {
 class FeatureItem {
   final String title;
   final IconData icon;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
+  final bool busy;
   final Color? backgroundColor;
   final Color? iconColor;
 
@@ -128,6 +144,7 @@ class FeatureItem {
     required this.title,
     required this.icon,
     required this.onTap,
+    this.busy = false,
     this.backgroundColor,
     this.iconColor,
   });

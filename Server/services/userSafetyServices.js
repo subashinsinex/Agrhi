@@ -144,10 +144,51 @@ function submitReport(actor, body) {
   });
 }
 
-function listCases({ cursor, limit, status }) {
+function moderationBlockReason(actor, record) {
+  if (record.subject_id === actor) return 'self';
+  if (record.category_id === ADMIN_CATEGORY) return 'administrator';
+  return null;
+}
+
+function listCases({ cursor, limit, status, summary, report_limit: override }, actor) {
   const params = page(cursor, limit);
   if (status && !['pending', 'reviewed', 'dismissed'].includes(status)) throw error(400, 'Invalid review state');
   return transaction(async client => {
+    if (summary === 'true') {
+      let reportLimit;
+      if (override === undefined) {
+        const { rows: [settings] } = await client.query(
+          "SELECT high_priority_threshold FROM moderation_settings WHERE setting_key='default'",
+        );
+        reportLimit = settings.high_priority_threshold;
+      } else {
+        if (typeof override !== 'string' || !/^\d{1,10}$/.test(override) || Number(override) > 2147483647) {
+          throw error(400, 'Report cutoff must be a whole number from 0 to 2147483647');
+        }
+        reportLimit = Number(override);
+      }
+      const { rows } = await client.query(
+        `SELECT c.id, c.subject_id, c.review_state, d.name AS display_name, d.category_id, uc.category,
+                c.community_restricted, c.marketplace_restricted,
+                c.updated_at, c.updated_at::text AS cursor_at, totals.report_count
+         FROM user_moderation_cases c
+         CROSS JOIN LATERAL (
+           SELECT count(*)::int AS report_count FROM user_reports r WHERE r.subject_id=c.subject_id
+         ) totals
+         LEFT JOIN user_details d ON d.user_id=c.subject_id
+         LEFT JOIN user_category uc ON uc.category_id=d.category_id
+         WHERE ($4::text IS NULL OR c.review_state=$4)
+           AND ($1::timestamptz IS NULL OR (c.updated_at,c.id)<($1,$2::uuid))
+           AND totals.report_count > $5
+         ORDER BY c.updated_at DESC,c.id DESC LIMIT $3`,
+        [...params, status || null, reportLimit],
+      );
+      const cases = rows.map(({ category_id, ...record }) => ({
+        ...record,
+        moderation_block_reason: moderationBlockReason(actor, { ...record, category_id }),
+      }));
+      return { ...pageResult(cases, params[2]), report_limit: reportLimit };
+    }
     const { rows } = await client.query(
       `WITH queue AS (
          SELECT c.*, d.name AS display_name FROM user_moderation_cases c
@@ -164,6 +205,21 @@ function listCases({ cursor, limit, status }) {
          FROM user_reports WHERE subject_id=q.subject_id
        ) details ORDER BY q.updated_at DESC,q.id DESC`,
       [...params, status || null],
+    );
+    return pageResult(rows, params[2]);
+  });
+}
+
+function caseReports(caseId, { cursor, limit }) {
+  const key = id(caseId);
+  const params = page(cursor, limit);
+  return transaction(async client => {
+    const { rows } = await client.query(
+      `SELECT r.id, r.reason, r.description, r.created_at, r.created_at::text AS cursor_at
+       FROM user_reports r JOIN user_moderation_cases c ON r.subject_id=c.subject_id
+       WHERE c.id=$1 AND ($2::timestamptz IS NULL OR (r.created_at,r.id)<($2,$3::uuid))
+       ORDER BY r.created_at DESC,r.id DESC LIMIT $4`,
+      [key, ...params],
     );
     return pageResult(rows, params[2]);
   });
@@ -192,7 +248,12 @@ function action(actor, caseId, body) {
        LEFT JOIN user_details d ON d.user_id=c.subject_id WHERE c.id=$1 FOR UPDATE OF c`, [key],
     )).rows[0];
     if (!record) throw error(404, 'Account case unavailable');
-    if (record.subject_id === actor || record.category_id === ADMIN_CATEGORY) throw error(403, 'This account cannot be moderated here');
+    const blocked = moderationBlockReason(actor, record);
+    if (blocked) {
+      throw error(403, blocked === 'self'
+        ? 'You cannot moderate your own account.'
+        : 'Moderation actions are unavailable for administrator accounts.');
+    }
     const prior = (await client.query('SELECT case_id, admin_id FROM user_moderation_actions WHERE id=$1', [actionId])).rows[0];
     if (prior) {
       if (prior.case_id === key && prior.admin_id === actor) return state(record);
@@ -265,6 +326,6 @@ function readNotice(actor, noticeId) {
 }
 
 module.exports = {
-  action, block, error, history, listBlocks, listCases, lockPairs, notices,
+  action, block, caseReports, error, history, listBlocks, listCases, lockPairs, notices,
   readNotice, requireCommunityParticipation, submitReport, transaction, unblock,
 };

@@ -1,0 +1,167 @@
+.admin-record-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  min-width: 0;
+  margin: 0 0 14px;
+  padding-block: 5px;
+  color: var(--ops-ink, #19291f);
+}
+
+.admin-record-toolbar-label { min-width: 0; }
+.admin-record-toolbar-label h2 { margin: 0; font-size: 1.03rem; line-height: 1.3; overflow-wrap: anywhere; }
+.admin-record-toolbar-label span { display: block; margin-top: 3px; color: var(--ops-muted, #526358); font-size: .78rem; }
+.admin-record-toolbar-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
+.admin-view-toggle {
+  display: inline-flex;
+  flex: none;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--ops-line, #d7dfd3);
+  border-radius: 9px;
+  background: var(--ops-surface, #fffef9);
+}
+.admin-view-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ops-muted, #526358);
+  font: inherit;
+  font-size: .8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.admin-view-toggle button:hover { background: var(--ops-tint, #eaf0e2); }
+.admin-view-toggle button[aria-pressed="true"] { border-color: var(--ops-primary, #23593f); background: var(--ops-primary, #23593f); color: #fff; }
+.admin-view-toggle button svg { width: 15px; height: 15px; flex: none; }
+
+.admin-dashboard-hero + .admin-record-toolbar { margin-top: 24px; }
+.admin-main .admin-dashboard-groups.admin-records { margin-top: 0; }
+.admin-records:not(table) { container-type: inline-size; min-width: 0; }
+.admin-records:not(table)[data-view="list"] { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.admin-records > :is(.ag-card, .report-card, .farm-card, .subsidy-card, .disease-card, .feedback-row, .cm-card, .master-card) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.admin-records[data-view="list"] > :is(.ag-card, .farm-card, .disease-card, .subsidy-card) {
+  min-height: 0;
+  border-radius: 9px;
+}
+.admin-records[data-view="list"] > :is(.ag-card, .disease-card, .subsidy-card) { padding: 14px; }
+.admin-records[data-view="list"] > .ag-card::before { display: none; }
+
+.admin-record-title {
+  display: inline;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.admin-record-title:hover { text-decoration: underline; text-underline-offset: 3px; }
+.admin-main .admin-records > .master-card { height: clamp(355px, 55vh, 540px); }
+.admin-main .admin-records[data-view="list"] > .master-card { height: auto; padding: 16px; }
+.admin-records[data-view="list"] .master-card .master-list { max-height: 300px; min-height: 40px; }
+.admin-report-image-empty { display: grid; place-items: center; min-height: 100%; padding: 14px; background: var(--ops-tint); color: var(--ops-muted); text-align: center; }
+
+.admin-farm-records { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 16px; align-items: start; }
+.admin-farm-records .farm-card { border-color: var(--ops-line) !important; border-radius: var(--ops-radius) !important; box-shadow: none !important; }
+.admin-records[data-view="list"] .admin-farm-card-header { background: none !important; }
+.cm-list[data-view="grid"],
+.feedback-list[data-view="grid"] { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(365px, 100%), 1fr)); gap: 16px; align-items: start; }
+.cm-list[data-view="grid"] .cm-card-top,
+.cm-list[data-view="grid"] .cm-card-footer { flex-wrap: wrap; }
+.cm-list[data-view="grid"] .cm-card-meta { flex-wrap: wrap; padding-inline-start: 0; }
+.cm-list[data-view="grid"] .cm-content-preview { padding-inline-start: 0; }
+.cm-list[data-view="grid"] .cm-actions { justify-content: flex-start; }
+.feedback-list[data-view="grid"] .feedback-row { display: grid; grid-template-columns: 38px minmax(0, 1fr); gap: 12px; align-items: start; }
+.feedback-list[data-view="grid"] .feedback-row-main { width: auto; min-width: 0; }
+.feedback-list[data-view="grid"] .feedback-row-topline { flex-wrap: wrap; }
+.feedback-list[data-view="grid"] .feedback-row-actions { grid-column: 1 / -1; padding-top: 9px; border-top: 1px solid var(--ops-line); }
+
+.admin-product-sort { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; color: var(--ops-muted); font-size: .82rem; }
+.admin-product-sort select { min-height: 42px; max-width: 100%; padding: 0 8px; border: 1px solid var(--ops-line); border-radius: 8px; background: var(--ops-surface); color: var(--ops-ink); }
+.admin-product-column { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.admin-product-column:hover { text-decoration: underline; text-underline-offset: 3px; }
+.admin-product-column:focus-visible { outline-offset: 1px; }
+.admin-product-table-name { display: flex; align-items: center; gap: 10px; }
+.admin-product-table-name small { display: block; margin-top: 3px; color: var(--ops-muted); }
+.admin-product-image { display: grid; place-items: center; overflow: hidden; background: var(--ops-tint); color: var(--ops-primary); }
+.admin-product-image img { width: 100%; height: 100%; object-fit: cover; }
+.admin-product-table-name .admin-product-image { flex: none; width: 42px; height: 42px; border-radius: 7px; }
+.admin-product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(235px, 100%), 1fr)); gap: 14px; padding: 14px; }
+.admin-product-card { min-width: 0; overflow: hidden; border: 1px solid var(--ops-line); border-radius: 10px; background: var(--ops-surface); overflow-wrap: anywhere; }
+.admin-product-card > .admin-product-image { height: 138px; }
+.admin-product-card > .admin-product-image svg { width: 31px; height: 31px; }
+.admin-product-body { display: grid; gap: 7px; padding: 14px; }
+.admin-product-body h3, .admin-product-body p, .admin-product-body dl, .admin-product-body dd { margin: 0; }
+.admin-product-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 9px; font-size: .78rem; }
+.admin-product-in-stock { color: var(--ops-primary); font-weight: 650; }
+.admin-product-out-of-stock { color: #96332c; font-weight: 650; }
+.admin-product-body p { color: var(--ops-muted); font-size: .82rem; }
+.admin-product-body dl { display: grid; gap: 5px; padding-block: 8px; border-block: 1px solid var(--ops-line); font-size: .83rem; }
+.admin-product-body dl > div { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 8px; }
+.admin-product-body dt { color: var(--ops-muted); }
+.admin-product-body button { justify-self: start; }
+.admin-product-state { display: grid; justify-items: center; gap: 12px; padding: 32px; color: var(--ops-muted); }
+.admin-product-dialog {
+  width: min(calc(100% - 28px), 680px);
+  max-height: min(calc(100dvh - 32px), 860px);
+  padding: 0;
+  border: 1px solid var(--ops-line);
+  border-radius: var(--ops-radius);
+  background: var(--ops-surface);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+.admin-product-dialog::backdrop { background: #10291eaa; }
+.admin-product-close { display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--ops-line); border-radius: 8px; background: var(--ops-surface); color: var(--ops-primary); cursor: pointer; }
+.admin-product-close:hover { background: var(--ops-tint); }
+
+@container (min-width: 620px) {
+  .admin-records[data-view="list"] > .ag-card {
+    display: grid;
+    grid-template-columns: minmax(130px, .82fr) minmax(0, 1.4fr) minmax(120px, .7fr);
+    align-items: center;
+    gap: 14px;
+  }
+  .admin-records[data-view="list"] > .ag-card > :is(.ag-card-header, .ag-card-body, .ag-card-actions, .ag-card-footer) { margin: 0; padding: 0; border: 0; }
+  .admin-records[data-view="list"] > .ag-card .ag-avatar { width: 40px; height: 40px; min-width: 40px; margin: 0; border-radius: 8px; font-size: 1rem; box-shadow: none; }
+  .admin-records[data-view="list"] > .ag-card .ag-card-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .admin-records[data-view="list"] > .ag-card .ag-card-actions { flex-wrap: wrap; gap: 5px; }
+  .admin-records[data-view="list"] .ag-card .btn-action { min-height: 34px; padding: 5px 8px; }
+  .admin-records[data-view="list"] > .farm-card {
+    display: grid !important;
+    grid-template-columns: minmax(0, .78fr) minmax(0, 1.52fr) minmax(0, .65fr);
+    align-items: center;
+  }
+  .admin-records[data-view="list"] .farm-card :is(.admin-farm-card-header, .admin-farm-card-main, .admin-farm-card-actions) { padding: 12px !important; border: 0 !important; }
+  .admin-records[data-view="list"] .admin-farm-card-actions { flex-wrap: wrap; }
+  .admin-records[data-view="list"] .admin-farm-card-main .admin-farm-tags { gap: 5px !important; margin-bottom: 5px !important; }
+  .admin-records[data-view="list"] > .subsidy-card { display: grid; grid-template-columns: minmax(115px, 1fr) minmax(0, 1.35fr) minmax(90px, .65fr); align-items: center; gap: 14px; }
+  .admin-records[data-view="list"] > .disease-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(75px, .55fr) minmax(100px, 1fr) auto; align-items: center; gap: 12px; }
+  .admin-records[data-view="list"] > :is(.subsidy-card, .disease-card) > * { margin: 0 !important; }
+  .admin-records[data-view="list"] > .subsidy-card .card-info-row { padding: 0 !important; border: 0 !important; }
+  .admin-records[data-view="list"] > .report-card { display: grid; grid-template-columns: minmax(135px, 26%) minmax(0, 1fr); }
+  .admin-records[data-view="list"] .report-card .image-fixed-container { height: auto; min-height: 165px; }
+  .admin-records[data-view="list"] .report-card .card-content { padding: 15px 18px; }
+  .admin-records[data-view="list"] .report-card .btn-view-detail { width: fit-content; min-width: 185px; }
+}
+
+@media (max-width: 600px) {
+  .admin-record-toolbar { gap: 8px 10px; }
+  .admin-view-toggle button { min-height: 42px; }
+  .admin-records[data-view="list"] .report-card .image-fixed-container { height: 112px; }
+}
