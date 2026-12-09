@@ -12,6 +12,7 @@ import 'package:agrhi/core/utils/system_ui.dart';
 import 'package:agrhi/models/auth_result.dart';
 import 'package:agrhi/services/auth_service.dart';
 import 'package:agrhi/services/farm_store_service.dart';
+import 'package:agrhi/services/notification_service.dart';
 import 'package:agrhi/services/profile_edits.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/services/session_data_service.dart';
@@ -23,9 +24,9 @@ import 'package:agrhi/views/components/profile_card.dart';
 import 'package:agrhi/views/components/upcoming_notification_card.dart';
 import 'package:agrhi/views/components/weather_card.dart';
 import 'package:agrhi/views/features/feedback_screen.dart';
+import 'package:agrhi/views/features/notification_settings_screen.dart';
 import 'package:agrhi/views/shared/language_switcher.dart';
 import 'package:agrhi/views/shared/load_error_notice.dart';
-import 'package:agrhi/views/features/moderation/account_safety_screen.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/features/about_screen.dart';
 import 'package:agrhi/views/features/ai_chat/ai_chat_screen.dart';
@@ -137,6 +138,11 @@ class _DashboardScreenState extends State<DashboardScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && !_loggingOut) {
       unawaited(_refreshDashboard());
+      if (_canInteract) {
+        unawaited(
+          NotificationService.ensureGeneralEngagementNotificationsScheduled(),
+        );
+      }
     }
   }
 
@@ -181,11 +187,17 @@ class _DashboardScreenState extends State<DashboardScreen>
         return;
       }
 
+      final firstSessionLoad = !_hasSession;
       setState(() {
         _hasSession = true;
         _profile = profile;
         _profileLoadFailed = false;
       });
+      if (firstSessionLoad) {
+        unawaited(
+          NotificationService.ensureGeneralEngagementNotificationsScheduled(),
+        );
+      }
     } catch (_) {
       if (isCurrent() && !_session.isClosing) {
         setState(() => _profileLoadFailed = true);
@@ -426,13 +438,6 @@ class _DashboardScreenState extends State<DashboardScreen>
           iconColor: const Color(0xFF356F31),
         ),
       FeatureItem(
-        title: 'My reported content',
-        icon: Icons.flag_outlined,
-        onTap: () => _openPage(const MyReportedContentScreen()),
-        backgroundColor: const Color(0xFFFFF8F2),
-        iconColor: const Color(0xFFB6641B),
-      ),
-      FeatureItem(
         title: 'Subsidy',
         icon: Icons.account_balance_wallet_rounded,
         onTap: () => _openPage(const SubsidyScreen()),
@@ -596,14 +601,14 @@ class _DashboardScreenState extends State<DashboardScreen>
         unawaited(_performManualSync());
       case 'language':
         LanguageSwitcher.showBottomSheet(context);
+      case 'notifications':
+        unawaited(_openPage(const NotificationSettingsScreen()));
       case 'feedback':
         unawaited(_openPage(const FeedbackScreen()));
       case 'about':
         unawaited(_openPage(const AboutScreen()));
-      case 'blocked_users':
-        unawaited(_openPage(const AccountSafetyScreen()));
-      case 'account_notices':
-        unawaited(_openPage(const AccountSafetyScreen(notices: true)));
+      case 'my_reported_content':
+        unawaited(_openPage(const MyReportedContentScreen()));
       case 'logout':
         unawaited(_confirmLogout());
     }

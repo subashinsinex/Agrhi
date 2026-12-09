@@ -12,7 +12,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'package:agrhi/services/market_place_services.dart';
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/constants.dart';
+import 'package:agrhi/views/features/market_place/marketplace_style.dart';
+import 'package:agrhi/views/shared/screen_state_notice.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/shared/report_content_dialog.dart';
@@ -23,11 +24,17 @@ import 'package:agrhi/core/utils/storage_helper.dart';
 class ProductDetailsScreen extends StatefulWidget {
   final String productId;
   final String productType;
+  final Future<Map<String, dynamic>?> Function({
+    required String productId,
+    required String productType,
+  })
+  loadDetails;
 
   const ProductDetailsScreen({
     super.key,
     required this.productId,
     required this.productType,
+    this.loadDetails = MarketplaceService.getProductDetails,
   });
 
   @override
@@ -69,6 +76,8 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     setState(() {
       _product = null;
       _formattedAddress = null;
+      _distanceToShop = null;
+      _isLoadingAddress = false;
       _isLoading = false;
     });
     _loadProductDetails();
@@ -163,17 +172,16 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     }
   }
 
-  Future<void> _getCurrentLocation() async {
-    await _updateLocationInBackground();
-  }
-
   void _calculateDistance() {
     if (!mounted || _currentPosition == null || _product == null) return;
 
     final shopLat = double.tryParse(_product!['shop_latitude'].toString());
     final shopLng = double.tryParse(_product!['shop_longitude'].toString());
 
-    if (shopLat != null && shopLng != null) {
+    if (shopLat != null &&
+        shopLng != null &&
+        shopLat.isFinite &&
+        shopLng.isFinite) {
       final distance = Geolocator.distanceBetween(
         _currentPosition!.latitude,
         _currentPosition!.longitude,
@@ -191,6 +199,11 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     double latitude,
     double longitude,
   ) async {
+    final revision = _safety.changes.value;
+    bool current() =>
+        mounted &&
+        _safety.isCurrent(_accountGeneration) &&
+        revision == _safety.changes.value;
     final cacheKey =
         '$_addressCachePrefix${latitude.toStringAsFixed(4)}_${longitude.toStringAsFixed(4)}';
 
@@ -203,7 +216,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         final cachedTime = DateTime.parse(data['timestamp']);
         final age = DateTime.now().difference(cachedTime);
 
-        if (age.inDays < 7 && mounted) {
+        if (age.inDays < 7 && current()) {
           setState(() {
             _formattedAddress = data['address'];
           });
@@ -214,7 +227,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       debugPrint('⚠️ Error loading cached address: $e');
     }
 
-    if (!mounted) return;
+    if (!current()) return;
     setState(() => _isLoadingAddress = true);
 
     try {
@@ -223,7 +236,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
         longitude,
       );
 
-      if (!mounted) return;
+      if (!current()) return;
       if (placemarks.isNotEmpty) {
         Placemark place = placemarks.first;
         List<String> addressParts = [];
@@ -269,9 +282,11 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       }
     } catch (e) {
       debugPrint('❌ Error getting address: $e');
-      if (mounted) setState(() => _formattedAddress = 'Address not available');
+      if (current()) {
+        setState(() => _formattedAddress = 'Address not available');
+      }
     } finally {
-      if (mounted) setState(() => _isLoadingAddress = false);
+      if (current()) setState(() => _isLoadingAddress = false);
     }
   }
 
@@ -285,7 +300,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       _loadError = null;
     });
     try {
-      final product = await MarketplaceService.getProductDetails(
+      final product = await widget.loadDetails(
         productId: widget.productId,
         productType: widget.productType,
       );
@@ -306,6 +321,8 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       final sellerAddress = product['seller_address']?.toString().trim() ?? '';
       if (lat != null &&
           lng != null &&
+          lat.isFinite &&
+          lng.isFinite &&
           (widget.productType == 'farm' || sellerAddress.isEmpty)) {
         await _getAddressFromCoordinates(lat, lng);
       }
@@ -343,9 +360,9 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
   Future<Map<String, dynamic>?> _currentContact() async {
     if (_checkingContact || !_safety.isCurrent(_accountGeneration)) return null;
     final revision = _safety.changes.value;
-    _checkingContact = true;
+    setState(() => _checkingContact = true);
     try {
-      final product = await MarketplaceService.getProductDetails(
+      final product = await widget.loadDetails(
         productId: widget.productId,
         productType: widget.productType,
       );
@@ -368,7 +385,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       }
       return null;
     } finally {
-      _checkingContact = false;
+      if (mounted) setState(() => _checkingContact = false);
     }
   }
 
@@ -376,7 +393,12 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     final revision = _safety.changes.value;
     final product = await _currentContact();
     final phoneNumber = _safeText(product?['seller_phone']);
-    if (phoneNumber.isEmpty) return;
+    if (phoneNumber.isEmpty) {
+      if (product != null && mounted) {
+        _showSnackBar('Seller contact unavailable', isError: true);
+      }
+      return;
+    }
     final Uri launchUri = Uri(scheme: 'tel', path: phoneNumber);
     if (await canLaunchUrl(launchUri)) {
       if (mounted &&
@@ -393,16 +415,13 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     final revision = _safety.changes.value;
     final product = await _currentContact();
     if (product == null) return;
-    final shopLat = product['shop_latitude'];
-    final shopLng = product['shop_longitude'];
+    final lat = double.tryParse(product['shop_latitude'].toString());
+    final lng = double.tryParse(product['shop_longitude'].toString());
 
-    if (shopLat == null || shopLng == null) {
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) {
       _showSnackBar('Location not available', isError: true);
       return;
     }
-
-    final lat = shopLat is String ? double.parse(shopLat) : shopLat.toDouble();
-    final lng = shopLng is String ? double.parse(shopLng) : shopLng.toDouble();
 
     final googleMapsUri = Uri.parse(
       'https://www.google.com/maps/search/?api=1&query=$lat,$lng',
@@ -420,7 +439,7 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
       }
     } catch (e) {
       debugPrint('❌ Error opening maps: $e');
-      _showSnackBar('Error opening maps', isError: true);
+      if (mounted) _showSnackBar('Error opening maps', isError: true);
     }
   }
 
@@ -430,1001 +449,338 @@ class _ProductDetailsScreenState extends State<ProductDetailsScreen> {
     return text.isEmpty ? fallback : text;
   }
 
-  String _shortCoordinate(dynamic value) {
-    final text = value?.toString() ?? '';
-    if (text.isEmpty) return '--';
-    return text.length > 10 ? '${text.substring(0, 10)}...' : text;
-  }
-
   @override
   Widget build(BuildContext context) {
-    final sellerId = _product?['seller_user_id'];
+    final product = _product;
+    final sellerId = product?['seller_user_id'];
+    final sameAccount = _safety.isCurrent(_accountGeneration);
+    final sourceType = widget.productType == 'farm'
+        ? 'farm_product'
+        : 'retail_product';
     return Scaffold(
+      backgroundColor: MarketplaceStyle.canvas,
       appBar: CustomAppBar(
-        showOnlineStatus: true,
-        title: 'Product Details',
-        actions: _product == null
+        title: 'Product details',
+        showOnlineStatus: false,
+        foregroundColor: MarketplaceStyle.ink,
+        actions: product == null || !sameAccount
             ? null
             : [
                 if (_viewerId != null &&
                     sellerId is String &&
                     sellerId != _viewerId)
-                  UserSafetyActions(
-                    userId: sellerId,
-                    sourceType: widget.productType == 'farm'
-                        ? 'farm_product'
-                        : 'retail_product',
-                    sourceId: widget.productId,
+                  PopupMenuTheme(
+                    data: const PopupMenuThemeData(
+                      color: Colors.white,
+                      surfaceTintColor: Colors.transparent,
+                    ),
+                    child: UserSafetyActions(
+                      userId: sellerId,
+                      sourceType: sourceType,
+                      sourceId: widget.productId,
+                    ),
                   ),
                 IconButton(
                   tooltip: 'Report product',
                   icon: const Icon(Icons.flag_outlined),
                   onPressed: () => showReportContentDialog(
                     context,
-                    contentType: widget.productType == 'farm'
-                        ? 'farm_product'
-                        : 'retail_product',
+                    contentType: sourceType,
                     contentId: widget.productId,
                   ),
                 ),
               ],
       ),
-      backgroundColor: Colors.transparent,
-      body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.primaryGreen),
-            )
-          : _loadError != null
-          ? Center(
-              child: LoadErrorNotice(
-                message: identical(_loadError, AppFailure.offline)
-                    ? 'You are offline. Check your connection and try again.'
-                    : _loadError!.message,
-                onRetry: _loadProductDetails,
-              ),
-            )
-          : _product == null
-          ? _buildErrorState()
-          : Column(
-              children: [
-                Expanded(
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.only(bottom: 20),
+      body: SafeArea(
+        top: false,
+        child: !sameAccount
+            ? const Center(
+                child: SmartReTranslator(
+                  text: 'Sign in again to see product details.',
+                ),
+              )
+            : product == null && _isLoading
+            ? const Center(
+                child: CircularProgressIndicator(
+                  color: AppColors.primaryGreen,
+                  semanticsLabel: 'Loading product',
+                ),
+              )
+            : _loadError != null
+            ? Center(
+                child: LoadErrorNotice(
+                  message: identical(_loadError, AppFailure.offline)
+                      ? 'You are offline. Check your connection and try again.'
+                      : _loadError!.message,
+                  onRetry: _loadProductDetails,
+                ),
+              )
+            : product == null
+            ? ScreenStateNotice(
+                icon: Icons.inventory_2_outlined,
+                title: 'Product unavailable',
+                message: 'This listing may have been removed.',
+                actionLabel: 'Go back',
+                onAction: () => Navigator.maybePop(context),
+              )
+            : _listing(context, product),
+      ),
+    );
+  }
+
+  Widget _listing(BuildContext context, Map<String, dynamic> product) {
+    final read = MarketplaceStyle.text;
+    final theme = Theme.of(context).textTheme;
+    final name = read(product['product_name'], fallback: 'Unknown product');
+    final price = read(product['price_per_unit']);
+    final unit = read(product['unit']);
+    final stock = read(product['quantity_available']);
+    final variety = read(product['variety']);
+    final description = read(product['description']);
+    final farm = widget.productType == 'farm';
+    final available = MarketplaceService.isProductAvailable(product);
+    final image = read(product['image_url']);
+    final hasPhoto = image.isNotEmpty && image != 'no-image';
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 680),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 22),
+          children: [
+            Material(
+              color: Colors.white,
+              shape: MarketplaceStyle.panelShape,
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (hasPhoto)
+                    SizedBox(
+                      height: 228,
+                      child: MarketplacePhoto(
+                        path: image,
+                        fit: BoxFit.contain,
+                        fallbackIcon: farm
+                            ? Icons.agriculture_outlined
+                            : Icons.storefront_outlined,
+                      ),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.all(14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 8,
                       children: [
-                        _buildProductImage(),
-                        _buildProductInfo(),
-                        const SizedBox(height: 12),
-                        _buildSellerInfo(),
-                        const SizedBox(height: 12),
-                        _buildLocationInfo(),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-    );
-  }
-
-  Widget _buildProductImage() {
-    final imageUrl = _product!['image_url'];
-
-    return Container(
-      width: double.infinity,
-      height: 320,
-      decoration: BoxDecoration(color: Colors.grey[100]),
-      child: Stack(
-        children: [
-          imageUrl != null
-              ? Image.network(
-                  '${AppConstants.baseUrl.replaceAll('/api', '')}$imageUrl',
-                  width: double.infinity,
-                  height: 320,
-                  fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) {
-                    return Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Icon(
-                            Icons.image_not_supported,
-                            size: 80,
-                            color: Colors.grey[400],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Image not available',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(color: Colors.grey[600]),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                )
-              : Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.agriculture,
-                        size: 80,
-                        color: Colors.grey[400],
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'No image',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: Colors.grey[600]),
-                      ),
-                    ],
-                  ),
-                ),
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: Container(
-              height: 100,
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [Color(0xB3000000), Colors.transparent],
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: 16,
-            left: 16,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              decoration: BoxDecoration(
-                color: widget.productType == 'farm'
-                    ? const Color(0xFF4CAF50)
-                    : const Color(0xFF2196F3),
-                borderRadius: BorderRadius.circular(30),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x4D000000),
-                    blurRadius: 8,
-                    offset: Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    widget.productType == 'farm'
-                        ? Icons.agriculture
-                        : Icons.store,
-                    color: Colors.white,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: SmartReTranslator(
-                      text: widget.productType == 'farm'
-                          ? 'Farm Product'
-                          : 'Retail Product',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 13,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Positioned(
-            top: 16,
-            right: 16,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 140),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: _product!['is_available'] == true
-                    ? Colors.green
-                    : Colors.red,
-                borderRadius: BorderRadius.circular(20),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x4D000000),
-                    blurRadius: 8,
-                    offset: Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    _product!['is_available'] == true
-                        ? Icons.check_circle
-                        : Icons.cancel,
-                    color: Colors.white,
-                    size: 14,
-                  ),
-                  const SizedBox(width: 4),
-                  Flexible(
-                    child: SmartReTranslator(
-                      text: _product!['is_available'] == true
-                          ? 'In Stock'
-                          : 'Out of Stock',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: Colors.white,
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildProductInfo() {
-    final pricePerUnit = _product!['price_per_unit'];
-    final unit = _safeText(_product!['unit']);
-    final quantityAvailable = _product!['quantity_available'];
-    final variety = _safeText(_product!['variety']);
-    final description = _safeText(_product!['description']);
-
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0F000000),
-            blurRadius: 10,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SmartReTranslator(
-            text: _safeText(
-              _product!['product_name'],
-              fallback: 'Unknown Product',
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 26,
-              fontWeight: FontWeight.bold,
-              color: AppColors.textPrimary,
-              height: 1.2,
-            ),
-          ),
-          if (variety.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Container(
-              constraints: const BoxConstraints(maxWidth: 220),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEAF7EE),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.local_florist,
-                    size: 14,
-                    color: AppColors.primaryGreen,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: SmartReTranslator(
-                      text: variety,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 13,
-                        color: AppColors.primaryGreen,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-          const SizedBox(height: 24),
-          Row(
-            children: [
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryGreen,
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x33000000),
-                        blurRadius: 8,
-                        offset: Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Price',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          const Icon(
-                            Icons.currency_rupee,
-                            color: Colors.white,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 2),
-                          Expanded(
-                            child: SmartReTranslator(
-                              text: '$pricePerUnit',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                                color: Colors.white,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        'per $unit',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Colors.white70,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF2F7FF),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: const Color(0x332196F3),
-                      width: 1.5,
-                    ),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text(
-                        'Available Stock',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: Color(0xFF123A73),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.inventory_2,
-                            color: Color(0xFF1976D2),
-                            size: 20,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              '$quantityAvailable',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF123A73),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        unit,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xFF1976D2),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (description.isNotEmpty) ...[
-            const SizedBox(height: 24),
-            const Divider(),
-            const SizedBox(height: 16),
-            Row(
-              children: [
-                Icon(
-                  Icons.description_outlined,
-                  size: 18,
-                  color: Colors.grey[700],
-                ),
-                const SizedBox(width: 8),
-                const Expanded(
-                  child: SmartReTranslator(
-                    text: 'Description',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.bold,
-                      color: AppColors.textPrimary,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            SmartReTranslator(
-              text: description,
-              maxLines: 5,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 14,
-                color: Colors.grey[700],
-                height: 1.6,
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSellerInfo() {
-    final sellerName = _safeText(
-      _product!['seller_name'],
-      fallback: 'Unknown Seller',
-    );
-    final sellerPic = _product!['seller_pic'];
-    final sellerPhone = _safeText(_product!['seller_phone']);
-    final category = _safeText(_product!['category']);
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0F000000),
-            blurRadius: 10,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEAF7EE),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.store,
-                  color: AppColors.primaryGreen,
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: SmartReTranslator(
-                  text: 'Seller Information',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-          Row(
-            children: [
-              Container(
-                width: 70,
-                height: 70,
-                decoration: BoxDecoration(
-                  color: Colors.grey[100],
-                  shape: BoxShape.circle,
-                  border: Border.all(color: AppColors.primaryGreen, width: 3),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x22000000),
-                      blurRadius: 8,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: sellerPic != null && sellerPic != 'no-image'
-                    ? ClipOval(
-                        child: Image.network(
-                          '${AppConstants.baseUrl.replaceAll('/api', '')}$sellerPic',
-                          fit: BoxFit.cover,
-                          errorBuilder: (context, error, stackTrace) {
-                            return Icon(
-                              Icons.person,
-                              size: 35,
-                              color: Colors.grey[400],
-                            );
-                          },
-                        ),
-                      )
-                    : Icon(Icons.person, size: 35, color: Colors.grey[400]),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      sellerName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
-                        color: AppColors.textPrimary,
-                      ),
-                    ),
-                    if (widget.productType == 'retail' &&
-                        category.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Container(
-                        constraints: const BoxConstraints(maxWidth: 160),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEFF6FF),
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 4,
                           children: [
-                            const Icon(
-                              Icons.category,
-                              size: 12,
-                              color: Color(0xFF1976D2),
+                            SmartReTranslator(
+                              text: farm ? 'Farm product' : 'Retail product',
+                              style: theme.labelLarge?.copyWith(
+                                color: AppColors.primaryGreen,
+                              ),
                             ),
-                            const SizedBox(width: 4),
-                            Flexible(
-                              child: SmartReTranslator(
-                                text: category.toUpperCase(),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                  color: Color(0xFF1976D2),
-                                ),
+                            SmartReTranslator(
+                              text: available ? 'In stock' : 'Out of stock',
+                              style: theme.labelLarge?.copyWith(
+                                color: available
+                                    ? MarketplaceStyle.muted
+                                    : const Color(0xFF984620),
                               ),
                             ),
                           ],
                         ),
-                      ),
-                    ],
-                    if (sellerPhone.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.phone_outlined,
-                            size: 15,
-                            color: Colors.grey[600],
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              sellerPhone,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: Colors.grey[700],
-                                fontWeight: FontWeight.w500,
-                              ),
+                        Semantics(
+                          header: true,
+                          child: SmartReTranslator(
+                            text: name,
+                            style: theme.headlineSmall?.copyWith(
+                              color: MarketplaceStyle.ink,
+                              fontWeight: FontWeight.w800,
                             ),
                           ),
-                        ],
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              if (sellerPhone.isNotEmpty)
-                Container(
-                  decoration: BoxDecoration(
-                    color: AppColors.primaryGreen,
-                    borderRadius: BorderRadius.circular(12),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x33000000),
-                        blurRadius: 8,
-                        offset: Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: IconButton(
-                    onPressed: _makePhoneCall,
-                    icon: const Icon(
-                      Icons.phone,
-                      color: Colors.white,
-                      size: 22,
-                    ),
-                    padding: const EdgeInsets.all(12),
-                  ),
-                ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLocationInfo() {
-    final shopLat = _product!['shop_latitude'];
-    final shopLng = _product!['shop_longitude'];
-    final sellerAddress = _product!['seller_address'];
-
-    String? displayAddress;
-    if (widget.productType == 'farm') {
-      displayAddress = _formattedAddress;
-    } else {
-      displayAddress =
-          (sellerAddress != null && sellerAddress.toString().trim().isNotEmpty)
-          ? sellerAddress.toString()
-          : _formattedAddress;
-    }
-
-    return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 16),
-      padding: const EdgeInsets.all(20),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x0F000000),
-            blurRadius: 10,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF3E8),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.location_on,
-                  color: Color(0xFFEF8A17),
-                  size: 20,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: SmartReTranslator(
-                  text: 'Location Details',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 16),
-          if (_distanceToShop != null)
-            Container(
-              constraints: const BoxConstraints(maxWidth: 180),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(
-                color: const Color(0xFFEF8A17),
-                borderRadius: BorderRadius.circular(12),
-                boxShadow: const [
-                  BoxShadow(
-                    color: Color(0x33000000),
-                    blurRadius: 8,
-                    offset: Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.near_me, size: 18, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Flexible(
-                    child: Text(
-                      MarketplaceService.formatDistance(_distanceToShop!),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.bold,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          if (displayAddress != null) ...[
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8F9FB),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE4E7EC), width: 1),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        Icons.place_outlined,
-                        size: 20,
-                        color: Colors.grey[700],
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _isLoadingAddress
-                            ? Row(
-                                children: const [
-                                  SizedBox(
-                                    width: 16,
-                                    height: 16,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: AppColors.primaryGreen,
-                                    ),
-                                  ),
-                                  SizedBox(width: 8),
-                                  Expanded(
-                                    child: Text(
-                                      'Loading address...',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: Colors.grey,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : Text(
-                                displayAddress,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  color: Colors.grey[800],
-                                  height: 1.5,
-                                ),
-                              ),
-                      ),
-                    ],
-                  ),
-                  if (shopLat != null && shopLng != null) ...[
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.my_location,
-                          size: 14,
-                          color: Colors.grey[500],
                         ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            'Lat: ${_shortCoordinate(shopLat)}, Long: ${_shortCoordinate(shopLng)}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey[600],
-                              fontStyle: FontStyle.italic,
+                        if (variety.isNotEmpty)
+                          Text(variety, style: theme.bodyMedium),
+                        const Divider(
+                          height: 1,
+                          color: MarketplaceStyle.border,
+                        ),
+                        Wrap(
+                          spacing: 24,
+                          runSpacing: 8,
+                          children: [
+                            _listingMetric(
+                              context,
+                              'Price',
+                              price.isEmpty
+                                  ? 'Unavailable'
+                                  : '₹$price${unit.isEmpty ? '' : ' / $unit'}',
                             ),
-                          ),
+                            if (stock.isNotEmpty)
+                              _listingMetric(
+                                context,
+                                'Available stock',
+                                unit.isEmpty ? stock : '$stock $unit',
+                              ),
+                          ],
                         ),
                       ],
                     ),
-                  ],
-                ],
-              ),
-            ),
-          ] else if (_isLoadingAddress) ...[
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: const Color(0xFFF8F9FB),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Row(
-                children: const [
-                  SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: AppColors.primaryGreen,
-                    ),
-                  ),
-                  SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      'Fetching address from location...',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: Colors.grey),
-                    ),
                   ),
                 ],
               ),
             ),
+            if (description.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              _section(context, 'Description', [
+                SmartReTranslator(text: description),
+              ]),
+            ],
+            const SizedBox(height: 10),
+            _sellerSection(context, product),
+            const SizedBox(height: 10),
+            _locationSection(context, product),
           ],
-          const SizedBox(height: 16),
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton.icon(
-              onPressed: shopLat != null && shopLng != null ? _openMaps : null,
-              icon: const Icon(Icons.map_outlined, size: 20),
-              label: const SmartReTranslator(
-                text: 'Open in Maps',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-              ),
-              style: ElevatedButton.styleFrom(
-                foregroundColor: Colors.white,
-                backgroundColor: AppColors.primaryGreen,
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                elevation: 2,
-              ),
-            ),
-          ),
-        ],
+        ),
       ),
     );
   }
 
-  Widget _buildErrorState() {
-    return Center(
+  Widget _listingMetric(BuildContext context, String label, String value) {
+    final theme = Theme.of(context).textTheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 3,
+      children: [
+        SmartReTranslator(
+          text: label,
+          style: theme.bodySmall?.copyWith(color: MarketplaceStyle.muted),
+        ),
+        Text(
+          value,
+          style: theme.titleMedium?.copyWith(
+            color: AppColors.primaryGreen,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _sellerSection(BuildContext context, Map<String, dynamic> product) {
+    final read = MarketplaceStyle.text;
+    final phone = read(product['seller_phone']);
+    final name = read(product['seller_name'], fallback: 'Unknown seller');
+    final category = read(product['category']);
+    return _section(context, 'Seller', [
+      Row(
+        spacing: 10,
+        children: [
+          ClipOval(
+            child: SizedBox.square(
+              dimension: 43,
+              child: MarketplacePhoto(
+                path: product['seller_pic'],
+                fallbackIcon: Icons.person_outline_rounded,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              spacing: 3,
+              children: [
+                Text(name, style: Theme.of(context).textTheme.titleSmall),
+                if (category.isNotEmpty && widget.productType == 'retail')
+                  SmartReTranslator(text: category),
+                if (phone.isNotEmpty) Text(phone),
+              ],
+            ),
+          ),
+        ],
+      ),
+      if (phone.isNotEmpty)
+        FilledButton(
+          onPressed: _checkingContact ? null : _makePhoneCall,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(0, 48),
+            backgroundColor: AppColors.primaryGreen,
+            foregroundColor: Colors.white,
+          ),
+          child: const SmartReTranslator(
+            text: 'Call seller',
+            textAlign: TextAlign.center,
+          ),
+        ),
+    ]);
+  }
+
+  Widget _locationSection(BuildContext context, Map<String, dynamic> product) {
+    final address = MarketplaceStyle.text(product['seller_address']);
+    final displayAddress = widget.productType == 'retail' && address.isNotEmpty
+        ? address
+        : _formattedAddress;
+    final lat = double.tryParse(product['shop_latitude'].toString());
+    final lng = double.tryParse(product['shop_longitude'].toString());
+    final hasCoordinates =
+        lat != null && lng != null && lat.isFinite && lng.isFinite;
+    return _section(context, 'Location', [
+      if (_distanceToShop case final distance?)
+        if (distance.isFinite)
+          Text(
+            MarketplaceService.formatDistance(distance),
+            style: const TextStyle(
+              color: AppColors.primaryGreen,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+      if (_isLoadingAddress)
+        const SmartReTranslator(
+          text: 'Finding the address…',
+          style: TextStyle(color: MarketplaceStyle.muted),
+        )
+      else if (displayAddress != null && displayAddress.trim().isNotEmpty)
+        Text(displayAddress)
+      else if (hasCoordinates)
+        Text('${lat.toStringAsFixed(5)}, ${lng.toStringAsFixed(5)}')
+      else
+        const SmartReTranslator(text: 'Location unavailable'),
+      if (hasCoordinates)
+        OutlinedButton(
+          onPressed: _checkingContact ? null : _openMaps,
+          style: OutlinedButton.styleFrom(minimumSize: const Size(0, 48)),
+          child: const SmartReTranslator(
+            text: 'Open in Maps',
+            textAlign: TextAlign.center,
+          ),
+        ),
+    ]);
+  }
+
+  Widget _section(BuildContext context, String title, List<Widget> children) {
+    return Material(
+      color: Colors.white,
+      shape: MarketplaceStyle.panelShape,
       child: Padding(
-        padding: const EdgeInsets.all(32.0),
+        padding: const EdgeInsets.all(14),
         child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 9,
           children: [
-            Icon(Icons.error_outline, size: 100, color: Colors.grey[300]),
-            const SizedBox(height: 24),
-            const SmartReTranslator(
-              text: 'Product not found',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.bold,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 12),
-            const SmartReTranslator(
-              text:
-                  'This product may have been removed or is no longer available',
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 15, color: AppColors.textPrimary),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 24),
-            ElevatedButton.icon(
-              onPressed: () => Navigator.pop(context),
-              icon: const Icon(Icons.arrow_back, color: Colors.white),
-              label: const SmartReTranslator(
-                text: 'Go Back',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
+            Semantics(
+              header: true,
+              child: SmartReTranslator(
+                text: title,
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  color: MarketplaceStyle.ink,
+                  fontWeight: FontWeight.w800,
                 ),
               ),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.primaryGreen,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                elevation: 2,
-              ),
             ),
+            ...children,
           ],
         ),
       ),

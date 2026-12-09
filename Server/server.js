@@ -4,6 +4,7 @@ const express = require("express");
 const cors = require("cors");
 const requestIp = require("request-ip");
 const path = require("path");
+const { STATUS_CODES } = require("node:http");
 
 const { asyncLocalStorage } = require("./db/database");
 const logger = require("./utils/logger");
@@ -103,14 +104,36 @@ const { diagnosisMediaRoutes } = require("./routes/diagnosisMediaRoutes");
 app.use("/uploads/images", diagnosisMediaRoutes(path.join(__dirname, "uploads/images")));
 app.use("/models", express.static(path.join(__dirname, "models")));
 
+app.use("/api", (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.status(404).json({ success: false, message: "API endpoint not found." });
+});
+
+app.use("/api", (error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+
+  const candidate = error.status ?? error.statusCode;
+  const status = Number.isInteger(candidate) && candidate >= 400 && candidate <= 599
+    ? candidate
+    : 500;
+  if (status >= 500) {
+    console.error("Unhandled API error", { status, name: error.name, code: error.code });
+  }
+  const message = status >= 500
+    ? "AGRHI could not complete this request. Please try again."
+    : STATUS_CODES[status] || "Invalid request.";
+  res.set("Cache-Control", "no-store");
+  return res.status(status).json({ success: false, message });
+});
+
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, async () => {
+app.listen(PORT, () => {
   logger.server(`Server started on port ${PORT}`);
-  await emailService.testConnection();
   require("./services/accountDeletionWorker").startWorker(
     to => emailService.sendAccountDeletionEmail(to),
     () => logger.error('Account deletion worker could not process a step'),
   );
   logger.server("All services initialized — ready to handle requests");
+  void emailService.testConnection();
 });

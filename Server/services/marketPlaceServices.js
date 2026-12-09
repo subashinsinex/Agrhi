@@ -1,4 +1,6 @@
 // Marketplace services (products, sellers, stats)
+const fs = require("node:fs/promises");
+const path = require("node:path");
 const pool = require("../db/database");
 const logger = require("../utils/logger");
 
@@ -225,13 +227,79 @@ exports.getMarketplaceProducts = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Error fetching marketplace products",
-      error: error.message,
     });
   }
 };
 
-// Get single product details (farm or retail)
-exports.getProductDetails = async (req, res) => {
+exports.getAdminProducts = async (req, res) => {
+  try {
+    const { rows } = await pool.query(`
+      SELECT
+        fp.product_id, fp.product_name, fp.variety, fp.description,
+        fp.price_per_unit, fp.unit, fp.quantity_available, fp.is_available,
+        'farm' AS product_type, 'Farm Product' AS product_type_label,
+        fp.farmer_id AS seller_id, ud.name AS seller_name, i.image_url
+      FROM farmer_products fp
+      LEFT JOIN user_details ud ON fp.farmer_id = ud.user_id
+      LEFT JOIN images i ON fp.image_id = i.image_id
+
+      UNION ALL
+
+      SELECT
+        rp.product_id, rp.product_name, rp.brand, rp.description,
+        rp.price, rp.unit, rp.stock_qty, rp.is_active,
+        'retail', 'Retail Product',
+        rp.retailer_id, r.shop_name, i.image_url
+      FROM retailer_products rp
+      LEFT JOIN retailers r ON rp.retailer_id = r.retailer_id
+      LEFT JOIN images i ON rp.image_id = i.image_id
+      ORDER BY product_name, product_type, product_id
+    `);
+
+    return res.json({ success: true, products: rows });
+  } catch (error) {
+    logger.error("getAdminProducts - Error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching marketplace products",
+    });
+  }
+};
+
+exports.getProductDetails = (req, res) => getProductDetails(req, res, true);
+exports.getAdminProductDetails = (req, res) => getProductDetails(req, res, false);
+
+exports.getAdminProductImage = async (req, res) => {
+  const { filename } = req.params;
+  if (!/^[a-z0-9_-]{1,128}\.(?:jpe?g|png)$/i.test(filename)) return res.sendStatus(404);
+
+  try {
+    const { rowCount } = await pool.query(`
+      SELECT 1 FROM images i
+      WHERE i.image_url = $1
+        AND (EXISTS (SELECT 1 FROM farmer_products WHERE image_id = i.image_id)
+          OR EXISTS (SELECT 1 FROM retailer_products WHERE image_id = i.image_id))
+      LIMIT 1
+    `, [`/uploads/product_image/${filename}`]);
+    if (rowCount === 0) return res.sendStatus(404);
+
+    const file = path.join(__dirname, "../uploads/product_image", filename);
+    const info = await fs.lstat(file).catch(() => null);
+    if (!info?.isFile()) return res.sendStatus(404);
+
+    res.set("X-Content-Type-Options", "nosniff");
+    return res.sendFile(file, { cacheControl: false }, (error) => {
+      if (!error) return;
+      if (res.headersSent) res.destroy();
+      else res.sendStatus(404);
+    });
+  } catch (error) {
+    logger.error("getAdminProductImage - Error:", error);
+    return res.sendStatus(500);
+  }
+};
+
+async function getProductDetails(req, res, publicOnly) {
   const { productId } = req.params;
   const { product_type } = req.query;
 
@@ -269,8 +337,8 @@ exports.getProductDetails = async (req, res) => {
         LEFT JOIN images i ON fp.image_id = i.image_id
         LEFT JOIN farmer_shop_place fsp ON fp.farmer_id = fsp.farmer_id
         WHERE fp.product_id = $1
-          AND marketplace_seller_visible(fp.farmer_id)
-          AND content_is_publicly_visible('farm_product', fp.product_id::text)
+        ${publicOnly ? `AND marketplace_seller_visible(fp.farmer_id)
+          AND content_is_publicly_visible('farm_product', fp.product_id::text)` : ""}
       `;
     } else {
       sql = `
@@ -301,8 +369,8 @@ exports.getProductDetails = async (req, res) => {
         LEFT JOIN images i ON rp.image_id = i.image_id
         LEFT JOIN images i_shop ON r.image_id = i_shop.image_id
         WHERE rp.product_id = $1
-          AND marketplace_seller_visible(r.user_id)
-          AND content_is_publicly_visible('retail_product', rp.product_id::text)
+        ${publicOnly ? `AND marketplace_seller_visible(r.user_id)
+          AND content_is_publicly_visible('retail_product', rp.product_id::text)` : ""}
       `;
     }
 
@@ -326,10 +394,9 @@ exports.getProductDetails = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Error fetching product details",
-      error: error.message,
     });
   }
-};
+}
 
 // Get marketplace stats (seller and product counts by location)
 exports.getMarketplaceStats = async (req, res) => {
@@ -448,7 +515,6 @@ exports.getMarketplaceStats = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Error fetching marketplace stats",
-      error: error.message,
     });
   }
 };
@@ -579,7 +645,6 @@ exports.searchSellers = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Error searching sellers",
-      error: error.message,
     });
   }
 };

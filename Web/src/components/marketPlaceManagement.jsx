@@ -1,6 +1,6 @@
 // src/pages/marketPlaceManagement.jsx
 
-import React, { useEffect, useState, useMemo, useCallback, useRef } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   FaShoppingBasket,
   FaSearch,
@@ -14,10 +14,9 @@ import {
   FaSortDown,
   FaLeaf,
   FaStore,
+  FaUsers,
   FaMapMarkerAlt,
   FaTimes,
-  FaRulerHorizontal,
-  FaCheck,
 } from "react-icons/fa";
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
@@ -28,22 +27,15 @@ import { RecordViewBar, useRecordView } from "./admin/RecordView";
  * CONSTANTS & CONFIGURATION
  * ------------------------------------------------------------------
  */
-const API_BASE = `${SERVER_ADDR}/api/marketplace`;
+const API_BASE = `${SERVER_ADDR}/api/marketplace/admin`;
 const productColumns = [
   ["product_name", "Product"],
   ["product_type", "Type"],
   ["seller_name", "Seller"],
   ["price_per_unit", "Price"],
-  ["distance_km", "Distance"],
   ["quantity_available", "Availability"],
 ];
-const numericProductColumns = new Set(["price_per_unit", "distance_km", "quantity_available"]);
-
-// Default coordinates (e.g., Chennai) to use if geolocation fails or is denied
-const DEFAULT_LOCATION = {
-  lat: 13.0827,
-  lng: 80.2707,
-};
+const numericProductColumns = new Set(["price_per_unit", "quantity_available"]);
 
 const THEME = {
   primary: "var(--ops-primary)", // Deep Forest Green
@@ -84,18 +76,6 @@ const styles = {
   container: {
     maxWidth: "1600px",
     margin: "0 auto",
-  },
-  locationBadge: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    backgroundColor: THEME.bgLight,
-    padding: "8px 16px",
-    borderRadius: THEME.radiusPill,
-    color: THEME.primary,
-    fontSize: "0.9rem",
-    marginBottom: "14px",
-    width: "fit-content",
   },
 
   // Stats
@@ -213,15 +193,6 @@ const styles = {
     fontSize: "0.9rem",
     outline: "none",
     cursor: "pointer",
-  },
-  rangeContainer: {
-    display: "flex",
-    alignItems: "center",
-    gap: "12px",
-  },
-  rangeInput: {
-    width: "150px",
-    accentColor: THEME.primary,
   },
 
   // Table
@@ -468,11 +439,58 @@ const Button = ({
   );
 };
 
-const getImageUrl = (imagePath) => {
-  if (!imagePath) return "https://via.placeholder.com/150"; // Fallback
-  if (imagePath.startsWith("http")) return imagePath; // Already a full URL
-  return `${SERVER_ADDR}${imagePath}`;
-};
+function getImageUrl(imagePath) {
+  const value = imagePath?.trim();
+  if (!value || value.toLowerCase() === "no-image") return null;
+  try {
+    const url = new URL(value, SERVER_ADDR || undefined);
+    return url.protocol === "http:" || url.protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function ProductImage({ imagePath, alt = "", loading, style }) {
+  const url = getImageUrl(imagePath);
+  const [publicImageFailed, setPublicImageFailed] = useState(false);
+  const [privateImage, setPrivateImage] = useState(null);
+  const filename = url?.origin === SERVER_ADDR
+    ? /^\/uploads\/product_image\/([a-z0-9_-]{1,128}\.(?:jpe?g|png))$/i.exec(url.pathname)?.[1]
+    : undefined;
+
+  useEffect(() => {
+    if (!publicImageFailed || !filename) return;
+
+    const controller = new AbortController();
+    let objectUrl;
+    axiosInstance.get(`${API_BASE}/product-images/${filename}`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem("access_token")}` },
+      responseType: "blob",
+      signal: controller.signal,
+    }).then(({ data }) => {
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(data);
+      setPrivateImage(objectUrl);
+    }).catch(() => {
+      // Keep the placeholder when the file is unavailable.
+    });
+
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [publicImageFailed, filename]);
+
+  const src = publicImageFailed ? privateImage : url?.href;
+  return src ? (
+    <img src={src} alt={alt} loading={loading} style={style} onError={() => {
+      if (publicImageFailed) setPrivateImage(null);
+      else setPublicImageFailed(true);
+    }} />
+  ) : (
+    <FaShoppingBasket size={style ? 48 : undefined} aria-hidden="true" />
+  );
+}
 
 // Product Details Modal
 const ProductDetailsModal = ({ isOpen, onClose, product, loading }) => {
@@ -510,18 +528,12 @@ const ProductDetailsModal = ({ isOpen, onClose, product, loading }) => {
         ) : product ? (
           <div style={styles.modalBody}>
             <div style={styles.imageBox}>
-              {product.image_url ? (
-                <img
-                  src={getImageUrl(product.image_url)}
-                  alt={product.product_name}
-                  onError={(e) => {
-                    e.target.src = "https://via.placeholder.com/150";
-                  }} // Auto-fallback if fails
-                  style={{ width: "100%", height: "150px", objectFit: "cover" }}
-                />
-              ) : (
-                <FaShoppingBasket size={48} color={THEME.textMuted} />
-              )}
+              <ProductImage
+                key={product.image_url}
+                imagePath={product.image_url}
+                alt={product.product_name}
+                style={{ width: "100%", height: "150px", objectFit: "cover" }}
+              />
             </div>
 
             <div style={{ ...styles.detailRow, gridColumn: "1 / -1" }}>
@@ -630,20 +642,12 @@ const MarketPlaceManagement = () => {
   const [view, setView] = useRecordView("marketplace", "list");
   // --- STATE ---
   const [products, setProducts] = useState([]);
-  const [stats, setStats] = useState({
-    total_products: 0,
-    total_farm_products: 0,
-    total_retail_products: 0,
-    nearby_sellers: 0,
-  });
-
   const [loading, setLoading] = useState(true);
-  const [userLocation, setUserLocation] = useState(null); // { lat, lng }
+  const [loadError, setLoadError] = useState(false);
+  const [refreshCount, setRefreshCount] = useState(0);
 
   // Filters
   const [searchTerm, setSearchTerm] = useState("");
-  const [debouncedSearch, setDebouncedSearch] = useState("");
-  const [maxDistance, setMaxDistance] = useState(50); // Default 50km
   const [filterType, setFilterType] = useState("all"); // 'all', 'farm', 'retail'
   const [isFilterOpen, setIsFilterOpen] = useState(false);
 
@@ -651,7 +655,7 @@ const MarketPlaceManagement = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage] = useState(10);
   const [sortConfig, setSortConfig] = useState({
-    key: "distance_km",
+    key: "product_name",
     direction: "asc",
   });
 
@@ -660,88 +664,37 @@ const MarketPlaceManagement = () => {
   const [selectedProductData, setSelectedProductData] = useState(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
 
-  // --- INITIALIZATION ---
-
-  // 1. Get User Location
   useEffect(() => {
-    if (navigator.geolocation) {
-      navigator.geolocation.getCurrentPosition(
-        (position) => {
-          setUserLocation({
-            lat: position.coords.latitude,
-            lng: position.coords.longitude,
-          });
-        },
-        (error) => {
-          console.error("Location denied, using default", error);
-          setUserLocation(DEFAULT_LOCATION);
-        },
-      );
-    } else {
-      setUserLocation(DEFAULT_LOCATION);
-    }
-  }, []);
-
-  // 2. Debounce Search
-  useEffect(() => {
-    const handler = setTimeout(() => {
-      setDebouncedSearch(searchTerm);
-    }, 500);
-    return () => clearTimeout(handler);
-  }, [searchTerm]);
-
-  // --- API CALLS ---
-
-  const fetchMarketplaceData = useCallback(async () => {
-    if (!userLocation) return;
-
+    let ignore = false;
     setLoading(true);
-    const accessToken = localStorage.getItem("access_token");
-    if (!accessToken) {
-      console.error("No access token found");
-      setLoading(false);
-      return;
+    setLoadError(false);
+
+    async function loadProducts() {
+      try {
+        const accessToken = localStorage.getItem("access_token");
+        const response = await axiosInstance.get(`${API_BASE}/products`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+
+        if (!ignore) {
+          setProducts(response.data.products);
+          setCurrentPage(1);
+        }
+      } catch (error) {
+        if (!ignore) {
+          console.error("Error fetching marketplace data:", error);
+          setLoadError(true);
+        }
+      } finally {
+        if (!ignore) setLoading(false);
+      }
     }
 
-    const params = {
-      lat: userLocation.lat,
-      lng: userLocation.lng,
-      max_distance: maxDistance,
-      product_type: filterType,
-      search: debouncedSearch || undefined,
+    loadProducts();
+    return () => {
+      ignore = true;
     };
-
-    try {
-      // 1. Fetch Products
-      const prodRes = await axiosInstance.get(`${API_BASE}/products`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-        params,
-      });
-
-      // 2. Fetch Stats
-      const statsRes = await axiosInstance.get(`${API_BASE}/stats`, {
-        headers: { Authorization: `Bearer ${accessToken}` },
-        params: {
-          lat: userLocation.lat,
-          lng: userLocation.lng,
-          max_distance: maxDistance,
-        },
-      });
-
-      setProducts(prodRes.data.products || []);
-      setStats(statsRes.data.stats || {});
-      setCurrentPage(1); // Reset to page 1 on new fetch
-    } catch (error) {
-      console.error("Error fetching marketplace data:", error);
-    } finally {
-      setLoading(false);
-    }
-  }, [userLocation, maxDistance, filterType, debouncedSearch]);
-
-  // Trigger fetch when dependencies change
-  useEffect(() => {
-    fetchMarketplaceData();
-  }, [fetchMarketplaceData]);
+  }, [refreshCount]);
 
   // Fetch Single Product Details
   const fetchProductDetails = async (id, type) => {
@@ -773,10 +726,26 @@ const MarketPlaceManagement = () => {
 
   // --- SORTING & PAGINATION (Frontend Side) ---
 
+  const stats = useMemo(() => {
+    const sellers = new Set();
+    let farmProducts = 0;
+    for (const product of products) {
+      if (product.product_type === "farm") farmProducts++;
+      sellers.add(`${product.product_type}:${product.seller_id}`);
+    }
+    return { farmProducts, sellers: sellers.size };
+  }, [products]);
+
   const sortedProducts = useMemo(() => {
     const { key, direction } = sortConfig;
     const order = direction === "asc" ? 1 : -1;
-    return [...products].sort((a, b) => {
+    const search = searchTerm.trim().toLowerCase();
+    const matchingProducts = products.filter((product) =>
+      (filterType === "all" || product.product_type === filterType) &&
+      (!search || product.product_name?.toLowerCase().includes(search) ||
+        product.description?.toLowerCase().includes(search))
+    );
+    return matchingProducts.sort((a, b) => {
       const first = a[key];
       const second = b[key];
       if (numericProductColumns.has(key)) {
@@ -788,7 +757,7 @@ const MarketPlaceManagement = () => {
       }
       return String(first ?? "").localeCompare(String(second ?? ""), undefined, { sensitivity: "base" }) * order;
     });
-  }, [products, sortConfig]);
+  }, [products, sortConfig, searchTerm, filterType]);
 
   const totalPages = Math.ceil(sortedProducts.length / itemsPerPage);
   const paginatedProducts = useMemo(() => {
@@ -819,6 +788,9 @@ const MarketPlaceManagement = () => {
   }
 
   function availability(product) {
+    if (!product.is_available) {
+      return <span className="admin-product-out-of-stock">Unavailable</span>;
+    }
     return product.quantity_available > 0 ? (
       <span className="admin-product-in-stock">In stock ({product.quantity_available})</span>
     ) : <span className="admin-product-out-of-stock">Out of stock</span>;
@@ -827,14 +799,9 @@ const MarketPlaceManagement = () => {
   function productImage(product) {
     return (
       <div className="admin-product-image">
-        {product.image_url ? <img src={product.image_url} alt="" loading="lazy" /> : <FaShoppingBasket aria-hidden="true" />}
+        <ProductImage key={product.image_url} imagePath={product.image_url} loading="lazy" />
       </div>
     );
-  }
-
-  function productDistance(product) {
-    const distance = Number.parseFloat(product.distance_km);
-    return Number.isFinite(distance) ? distance.toFixed(1) + " km" : "—";
   }
 
   function productPrice(product) {
@@ -852,7 +819,6 @@ const MarketPlaceManagement = () => {
       <td style={styles.td}>{productType(product)}</td>
       <td style={styles.td}>{product.seller_name}</td>
       <td style={styles.td}>{productPrice(product)}</td>
-      <td style={styles.td}>{productDistance(product)}</td>
       <td style={styles.td}>{availability(product)}</td>
       <td style={styles.td}>
         <Button variant="ghost" icon={FaEye} onClick={() => handleOpenDetails(product)}>View</Button>
@@ -870,7 +836,6 @@ const MarketPlaceManagement = () => {
         <dl>
           <div><dt>Seller</dt><dd>{product.seller_name || "?"}</dd></div>
           <div><dt>Price</dt><dd>{productPrice(product)}</dd></div>
-          <div><dt>Distance</dt><dd>{productDistance(product)}</dd></div>
         </dl>
         <Button variant="ghost" icon={FaEye} onClick={() => handleOpenDetails(product)}>View details</Button>
       </div>
@@ -882,13 +847,6 @@ const MarketPlaceManagement = () => {
       <GlobalStyles />
       <div className="admin-market-module" style={styles.pageWrapper}>
         <div style={styles.container}>
-          {userLocation && (
-            <div style={styles.locationBadge}>
-              <FaMapMarkerAlt />
-              Search location {userLocation.lat.toFixed(4)}, {userLocation.lng.toFixed(4)}
-            </div>
-          )}
-
           {/* STATS */}
           <div style={styles.statsGrid}>
             <div className="admin-module-stat" style={styles.statCard}>
@@ -897,7 +855,7 @@ const MarketPlaceManagement = () => {
               </div>
               <div style={styles.statContent}>
                 <div style={styles.statLabel}>Total Products</div>
-                <div style={styles.statValue}>{stats.total_products || 0}</div>
+                <div style={styles.statValue}>{products.length}</div>
               </div>
             </div>
 
@@ -908,7 +866,7 @@ const MarketPlaceManagement = () => {
               <div style={styles.statContent}>
                 <div style={styles.statLabel}>Farm Products</div>
                 <div style={styles.statValue}>
-                  {stats.total_farm_products || 0}
+                  {stats.farmProducts}
                 </div>
               </div>
             </div>
@@ -920,18 +878,18 @@ const MarketPlaceManagement = () => {
               <div style={styles.statContent}>
                 <div style={styles.statLabel}>Retail Products</div>
                 <div style={styles.statValue}>
-                  {stats.total_retail_products || 0}
+                  {products.length - stats.farmProducts}
                 </div>
               </div>
             </div>
 
             <div style={styles.statCard}>
               <div style={styles.statIconBox}>
-                <FaMapMarkerAlt />
+                <FaUsers />
               </div>
               <div style={styles.statContent}>
-                <div style={styles.statLabel}>Nearby Sellers</div>
-                <div style={styles.statValue}>{stats.nearby_sellers || 0}</div>
+                <div style={styles.statLabel}>Sellers</div>
+                <div style={styles.statValue}>{stats.sellers}</div>
               </div>
             </div>
           </div>
@@ -946,7 +904,10 @@ const MarketPlaceManagement = () => {
                   aria-label="Search marketplace products"
                   placeholder="Search products or descriptions..."
                   value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
+                  onChange={(e) => {
+                    setSearchTerm(e.target.value);
+                    setCurrentPage(1);
+                  }}
                   style={styles.searchInput}
                 />
               </div>
@@ -962,7 +923,7 @@ const MarketPlaceManagement = () => {
                 <Button
                   variant="ghost"
                   icon={FaSync}
-                  onClick={fetchMarketplaceData}
+                  onClick={() => setRefreshCount((count) => count + 1)}
                 >
                   Refresh
                 </Button>
@@ -972,59 +933,26 @@ const MarketPlaceManagement = () => {
             {isFilterOpen && (
               <div style={styles.filterPanel}>
                 <div style={styles.filterGroup}>
-                  <label style={styles.label}>Product Type</label>
+                  <label htmlFor="marketplace-product-type" style={styles.label}>Product Type</label>
                   <select
+                    id="marketplace-product-type"
                     style={styles.selectInput}
                     value={filterType}
-                    onChange={(e) => setFilterType(e.target.value)}
+                    onChange={(e) => {
+                      setFilterType(e.target.value);
+                      setCurrentPage(1);
+                    }}
                   >
                     <option value="all">All Products</option>
                     <option value="farm">Farm Only</option>
                     <option value="retail">Retail Only</option>
                   </select>
                 </div>
-
-                <div style={styles.filterGroup}>
-                  <label style={styles.label}>
-                    <div
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "8px",
-                      }}
-                    >
-                      <FaRulerHorizontal />
-                      Max Distance: <b>{maxDistance} km</b>
-                    </div>
-                  </label>
-                  <div style={styles.rangeContainer}>
-                    <span style={{ fontSize: "0.8rem" }}>1km</span>
-                    <input
-                      type="range"
-                      min="1"
-                      max="100"
-                      value={maxDistance}
-                      onChange={(e) => setMaxDistance(parseInt(e.target.value))}
-                      style={styles.rangeInput}
-                    />
-                    <span style={{ fontSize: "0.8rem" }}>100km</span>
-                  </div>
-                </div>
-
-                <div style={{ marginLeft: "auto" }}>
-                  <Button
-                    variant="primary"
-                    icon={FaCheck}
-                    onClick={fetchMarketplaceData}
-                  >
-                    Apply Filters
-                  </Button>
-                </div>
               </div>
             )}
           </div>
 
-          <RecordViewBar title="Product listings" count={loading ? undefined : paginatedProducts.length} view={view} onChange={setView}>
+          <RecordViewBar title="Product listings" count={loading || loadError ? undefined : paginatedProducts.length} view={view} onChange={setView}>
             <label className="admin-product-sort">
               Sort by
               <select value={sortConfig.key + ":" + sortConfig.direction} onChange={(event) => {
@@ -1043,11 +971,15 @@ const MarketPlaceManagement = () => {
           <div className="admin-module-table" style={styles.tableCard}>
             {loading ? (
               <div className="admin-product-state" role="status"><div style={styles.spinner} />Loading products…</div>
+            ) : loadError ? (
+              <div className="admin-product-state" role="alert">
+                Unable to load marketplace listings. Use Refresh to try again.
+              </div>
             ) : sortedProducts.length === 0 ? (
               <div style={styles.emptyState}>
                 <FaShoppingBasket size={36} aria-hidden="true" />
                 <h3>No products found</h3>
-                <p>Try adjusting your distance or search filters.</p>
+                <p>Try adjusting your search or product type filter.</p>
               </div>
             ) : view === "grid" ? (
               <div className="admin-product-grid admin-records" data-view={view}>{paginatedProducts.map(renderCard)}</div>
@@ -1073,7 +1005,7 @@ const MarketPlaceManagement = () => {
             )}
 
             {/* Pagination */}
-            {!loading && sortedProducts.length > 0 && (
+            {!loading && !loadError && sortedProducts.length > 0 && (
               <div style={styles.paginationBar}>
                 <div style={{ fontSize: "0.9rem", color: THEME.textMuted }}>
                   Showing <b>{(currentPage - 1) * itemsPerPage + 1}</b> to{" "}

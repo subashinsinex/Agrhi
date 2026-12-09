@@ -1,3 +1,4 @@
+import 'package:agrhi/views/features/market_place/marketplace_style.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/views/shared/publishing_terms_dialog.dart';
 import 'package:agrhi/core/utils/decimal_input.dart';
@@ -65,7 +66,6 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
     _productImageUrl = product['image_url'];
 
     debugPrint('📥 Loading farm product data: $_productId');
-    debugPrint('✅ Product image URL: $_productImageUrl');
   }
 
   Future<void> _pickImageFromCamera() async {
@@ -326,9 +326,10 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
     return Scaffold(
       appBar: CustomAppBar(
         showOnlineStatus: true,
-        title: _isEditing ? 'Edit Product' : 'Add Product',
+        title: _isEditing ? 'Edit product' : 'Add product',
+        foregroundColor: MarketplaceStyle.ink,
       ),
-      backgroundColor: Colors.transparent,
+      backgroundColor: MarketplaceStyle.canvas,
       body: _isLoading
           ? Center(
               child: Column(
@@ -348,8 +349,9 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
               ),
             )
           : SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               child: Padding(
-                padding: const EdgeInsets.all(20),
+                padding: const EdgeInsets.all(16),
                 child: Form(
                   key: _formKey,
                   child: Column(
@@ -363,7 +365,7 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
                       const SizedBox(height: 16),
                       _buildImagePicker(),
 
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 24),
 
                       _buildSectionHeader(
                         icon: Icons.agriculture,
@@ -405,7 +407,7 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
                         isRequired: false,
                       ),
 
-                      const SizedBox(height: 32),
+                      const SizedBox(height: 24),
 
                       _buildSectionHeader(
                         icon: Icons.monetization_on,
@@ -414,71 +416,52 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
                       ),
                       const SizedBox(height: 16),
 
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: _buildLabeledTextField(
-                              label: 'Price',
-                              controller: _priceController,
-                              icon: Icons.currency_rupee,
-                              hint: 'Enter price',
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                  ),
-                              inputFormatters: [decimalInputFormatter],
-                              isRequired: true,
-                              validator: (value) {
-                                if (value == null || value.trim().isEmpty) {
-                                  return 'Price required';
-                                }
-                                final price = double.tryParse(value);
-                                if (price == null ||
-                                    !price.isFinite ||
-                                    price <= 0) {
-                                  return 'Invalid price';
-                                }
-                                return null;
-                              },
-                            ),
+                      _buildLabeledTextField(
+                        label: 'Price',
+                        controller: _priceController,
+                        icon: Icons.currency_rupee,
+                        hint: 'Enter price',
+                        keyboardType: const TextInputType.numberWithOptions(
+                          decimal: true,
+                        ),
+                        inputFormatters: [decimalInputFormatter],
+                        isRequired: true,
+                        validator: (value) {
+                          if (value == null || value.trim().isEmpty) {
+                            return 'Price required';
+                          }
+                          final price = double.tryParse(value);
+                          if (price == null || !price.isFinite || price <= 0) {
+                            return 'Invalid price';
+                          }
+                          return null;
+                        },
+                      ),
+                      const SizedBox(height: 16),
+
+                      _buildLabeledDropdown(
+                        label: 'Unit',
+                        value: _unit,
+                        icon: null,
+                        items: const [
+                          DropdownMenuItem(value: 'kg', child: Text('kg')),
+                          DropdownMenuItem(value: 'gram', child: Text('gram')),
+                          DropdownMenuItem(
+                            value: 'liter',
+                            child: Text('liter'),
                           ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _buildLabeledDropdown(
-                              label: 'Unit',
-                              value: _unit,
-                              icon: null,
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'kg',
-                                  child: Text('kg'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'gram',
-                                  child: Text('gram'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'liter',
-                                  child: Text('liter'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'dozen',
-                                  child: Text('dozen'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'piece',
-                                  child: Text('piece'),
-                                ),
-                              ],
-                              onChanged: (value) =>
-                                  setState(() => _unit = value),
-                            ),
+                          DropdownMenuItem(
+                            value: 'dozen',
+                            child: Text('dozen'),
+                          ),
+                          DropdownMenuItem(
+                            value: 'piece',
+                            child: Text('piece'),
                           ),
                         ],
+                        onChanged: (value) => setState(() => _unit = value),
                       ),
-                      const SizedBox(height: 20),
+                      const SizedBox(height: 16),
 
                       _buildLabeledTextField(
                         label: 'Quantity Available',
@@ -682,8 +665,6 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
         ? _productImageUrl!
         : '${AppConstants.baseUrl.replaceAll('/api', '')}$_productImageUrl';
 
-    debugPrint('🖼️ Loading farm product image from: $imageUrl');
-
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -757,7 +738,7 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: AppColors.primaryGreen.withOpacity(0.1),
               shape: BoxShape.circle,
@@ -909,6 +890,7 @@ class _AddEditFarmProductScreenState extends State<AddEditFarmProductScreen> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
+          isExpanded: true,
           value: value,
           dropdownColor: Colors.white,
           style: const TextStyle(

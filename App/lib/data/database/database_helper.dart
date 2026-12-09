@@ -1495,6 +1495,7 @@ class DatabaseHelper {
           'description': subsidy['description'],
           'link': subsidy['link'],
           'state_name': subsidy['state_name'],
+          'application_closes_on': subsidy['application_closes_on'],
           'cached_at': cachedAt,
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }

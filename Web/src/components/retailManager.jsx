@@ -1,4 +1,5 @@
 import { RecordViewBar, useRecordView } from "./admin/RecordView";
+import "./retailManager.css";
 import React, {
   useEffect,
   useState,
@@ -10,10 +11,8 @@ import { axiosInstance } from "../api/login";
 import { usePublishingTerms } from "./publishingTerms";
 import {
   X,
-  Mail,
-  Phone,
+  ArrowLeft,
   MapPin,
-  Calendar,
   Search,
   Plus,
   Edit,
@@ -21,16 +20,11 @@ import {
   ShieldCheck,
   CheckCircle,
   AlertCircle,
-  Leaf,
-  Wind,
-  CloudSun,
   CheckSquare,
   Package,
   IndianRupee,
   Image as ImageIcon,
   Trash2,
-  ChevronDown,
-  ChevronUp,
   RefreshCw,
   Database,
   UserPlus,
@@ -39,6 +33,65 @@ import { SERVER_ADDR } from "../constant";
 
 const apiBase = `${SERVER_ADDR}/api/retail`;
 const imageUploadBase = `${SERVER_ADDR}/api`;
+
+function getPreviewUrl(imagePath) {
+  const value = imagePath?.trim();
+  if (!value || value.toLowerCase() === "no-image") return null;
+  try {
+    const url = new URL(value, SERVER_ADDR || undefined);
+    return ["https:", "http:"].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function ListingImageField({ id, label, savedUrl, file, onFileChange, uploading }) {
+  const input = useRef(null);
+  const [localPreview, setLocalPreview] = useState(null);
+  const [failedSrc, setFailedSrc] = useState(null);
+
+  useEffect(() => {
+    if (!file) {
+      input.current.value = "";
+      setLocalPreview(null);
+      return;
+    }
+
+    const src = URL.createObjectURL(file);
+    setLocalPreview({ file, src });
+    return () => URL.revokeObjectURL(src);
+  }, [file]);
+
+  const src = file ? (localPreview?.file === file ? localPreview.src : null) : savedUrl;
+  const failed = Boolean(src && src === failedSrc);
+  const message = failed
+    ? (file ? "This file could not be previewed." : "Saved image unavailable. Choose a replacement.")
+    : (file ? "New image" : savedUrl ? "Current image" : "No image on file");
+
+  return (
+    <div className="ag-input-group retail-image-field">
+      <label htmlFor={id}>{label}</label>
+      <div className="retail-image-picker">
+        <div className="retail-image-thumbnail">
+          {src && !failed
+            ? <img src={src} alt={`${label} preview`} onError={() => setFailedSrc(src)} />
+            : <ImageIcon size={23} aria-hidden="true" />}
+        </div>
+        <div className="retail-image-control">
+          <input
+            ref={input}
+            id={id}
+            type="file"
+            accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+            aria-describedby={`${id}-status`}
+            onChange={(event) => onFileChange(event.target.files?.[0] || null)}
+          />
+          <small id={`${id}-status`} role="status">{uploading ? "Uploading image…" : message}</small>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 const businessTypeOptions = [
   { value: "fertilizer", label: "Fertilizer" },
@@ -64,11 +117,12 @@ const unitOptions = [
 ];
 
 const RetailManager = () => {
-  const [view, setView] = useRecordView("retailers");
+  const [view, setView] = useRecordView("retailers", "list");
   const { publish, termsDialog } = usePublishingTerms();
   // ---------------- RETAILERS ----------------
   const [retailers, setRetailers] = useState([]);
   const [loadingRetailers, setLoadingRetailers] = useState(true);
+  const [retailersLoadFailed, setRetailersLoadFailed] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedRetailer, setSelectedRetailer] = useState(null);
 
@@ -90,7 +144,7 @@ const RetailManager = () => {
   });
 
   const [shopImageFile, setShopImageFile] = useState(null);
-  const [shopImagePreview, setShopImagePreview] = useState(null);
+  const [savedShopImageUrl, setSavedShopImageUrl] = useState(null);
   const [shopImageUploading, setShopImageUploading] = useState(false);
 
   // --------------- ADMIN FORM (new - phone_number based) ----------------
@@ -111,7 +165,8 @@ const RetailManager = () => {
   // ---------------- PRODUCTS -----------------
   const [products, setProducts] = useState([]);
   const [loadingProducts, setLoadingProducts] = useState(false);
-  const [isProductPanelOpen, setIsProductPanelOpen] = useState(true);
+  const [productsLoadFailed, setProductsLoadFailed] = useState(false);
+  const [isProductEditorOpen, setIsProductEditorOpen] = useState(false);
   const [productForm, setProductForm] = useState({
     product_id: "",
     category: "",
@@ -125,19 +180,24 @@ const RetailManager = () => {
   });
   const [isProductEdit, setIsProductEdit] = useState(false);
   const [productImageFile, setProductImageFile] = useState(null);
-  const [productImagePreview, setProductImagePreview] = useState(null);
+  const [savedProductImageUrl, setSavedProductImageUrl] = useState(null);
   const [productImageUploading, setProductImageUploading] = useState(false);
 
   // --------------- GLOBAL STATE --------------
   const [statusMsg, setStatusMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
-  const [isConfirmOpen, setIsConfirmOpen] = useState(false);
-  const [confirmMode, setConfirmMode] = useState(null);
   const [productToDelete, setProductToDelete] = useState(null);
+  const [deletingProduct, setDeletingProduct] = useState(false);
   const [loadingAggregate, setLoadingAggregate] = useState(false);
 
   const formSectionRef = useRef(null);
   const adminFormRef = useRef(null);
+  const searchRef = useRef(null);
+  const catalogTitleRef = useRef(null);
+  const productEditorTitleRef = useRef(null);
+  const deleteDialogRef = useRef(null);
+  const selectedRetailerId = useRef(null);
+  const productRequest = useRef(0);
   const access_token = localStorage.getItem("access_token");
 
   // --------------- STATS ---------------------
@@ -163,8 +223,10 @@ const RetailManager = () => {
 
   const fetchRetailers = useCallback(async () => {
     setLoadingRetailers(true);
+    setRetailersLoadFailed(false);
     setErrorMsg("");
     if (!access_token) {
+      setRetailersLoadFailed(true);
       setErrorMsg("Unauthorized: Please log in again.");
       setLoadingRetailers(false);
       return;
@@ -189,6 +251,7 @@ const RetailManager = () => {
       });
       setRetailers(processed);
     } catch (err) {
+      setRetailersLoadFailed(true);
       setErrorMsg(
         "Failed to fetch retailers: " +
           (err.response?.data?.message || err.message),
@@ -217,8 +280,11 @@ const RetailManager = () => {
             year: "numeric",
           });
         }
-        setSelectedRetailer({ ...r, formatted_created_at: created });
+        setSelectedRetailer((current) => current?.retailer_id === retailer_id
+          ? { ...current, ...r, formatted_created_at: created }
+          : current);
       } catch (err) {
+        if (selectedRetailerId.current !== retailer_id) return;
         setErrorMsg(
           "Failed to fetch retailer details: " +
             (err.response?.data?.message || err.message),
@@ -230,22 +296,22 @@ const RetailManager = () => {
 
   const fetchProductsForRetailer = useCallback(
     async (retailer_id) => {
-      if (!retailer_id) return;
+      if (selectedRetailerId.current !== retailer_id) return;
+      const request = ++productRequest.current;
+      const isCurrent = () => productRequest.current === request &&
+        selectedRetailerId.current === retailer_id;
       setLoadingProducts(true);
-      setErrorMsg("");
+      setProductsLoadFailed(false);
       try {
         const res = await axiosInstance.get(
           `${apiBase}/getproducts/retailer/${retailer_id}`,
           authHeader,
         );
-        setProducts(res.data || []);
-      } catch (err) {
-        setErrorMsg(
-          "Failed to fetch products: " +
-            (err.response?.data?.message || err.message),
-        );
+        if (isCurrent()) setProducts(res.data || []);
+      } catch {
+        if (isCurrent()) setProductsLoadFailed(true);
       } finally {
-        setLoadingProducts(false);
+        if (isCurrent()) setLoadingProducts(false);
       }
     },
     [authHeader],
@@ -273,7 +339,9 @@ const RetailManager = () => {
         return { ...r, formatted_created_at: created };
       });
       setRetailers(processed);
+      setRetailersLoadFailed(false);
       if (processed.length > 0) {
+        selectedRetailerId.current = processed[0].retailer_id;
         setSelectedRetailer(processed[0]);
         setProducts(processed[0].products || []);
       }
@@ -312,7 +380,7 @@ const RetailManager = () => {
       } catch (err) {
         setErrorMsg(
           "Shop image upload failed: " +
-            (err.response?.data?.message || err.message),
+            (err.response?.data?.error || err.response?.data?.message || err.message),
         );
         return null;
       } finally {
@@ -358,9 +426,34 @@ const RetailManager = () => {
 
   // ========== EFFECTS ==========
 
+  const resetProductForm = useCallback(() => {
+    setProductForm({
+      product_id: "",
+      category: "",
+      product_name: "",
+      brand: "",
+      price: "",
+      unit: "",
+      stock_qty: "",
+      description: "",
+      is_active: true,
+    });
+    setIsProductEdit(false);
+    setProductImageFile(null);
+    setSavedProductImageUrl(null);
+  }, []);
+
   useEffect(() => {
     fetchRetailers();
   }, [fetchRetailers]);
+
+  useEffect(() => {
+    if (selectedRetailer?.retailer_id) {
+      resetProductForm();
+      setIsProductEditorOpen(false);
+      catalogTitleRef.current?.focus();
+    }
+  }, [selectedRetailer?.retailer_id, resetProductForm]);
 
   useEffect(() => {
     if (selectedRetailer?.retailer_id) {
@@ -372,6 +465,14 @@ const RetailManager = () => {
     fetchSingleRetailer,
     fetchProductsForRetailer,
   ]);
+
+  useEffect(() => {
+    if (isProductEditorOpen) productEditorTitleRef.current?.focus();
+  }, [isProductEditorOpen]);
+
+  useEffect(() => {
+    if (productToDelete && !deleteDialogRef.current.open) deleteDialogRef.current.showModal();
+  }, [productToDelete]);
 
   // ========== HANDLERS: EXISTING RETAILER FORM ==========
 
@@ -400,7 +501,7 @@ const RetailManager = () => {
     setStatusMsg("");
     setIsFormVisible(showForm);
     setShopImageFile(null);
-    setShopImagePreview(null);
+    setSavedShopImageUrl(null);
   };
 
   const handleAddNewRetailer = () => {
@@ -415,18 +516,6 @@ const RetailManager = () => {
           block: "start",
         });
       }, 100);
-    }
-  };
-
-  const handleShopImageChange = (e) => {
-    const file = e.target.files?.[0];
-    setShopImageFile(file || null);
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => setShopImagePreview(reader.result);
-      reader.readAsDataURL(file);
-    } else {
-      setShopImagePreview(null);
     }
   };
 
@@ -512,17 +601,30 @@ const RetailManager = () => {
     setIsEdit(true);
     setIsFormVisible(true);
     setIsAdminFormVisible(false);
-    if (r.shop_image_url) {
-      setShopImagePreview(
-        `${SERVER_ADDR}${r.shop_image_url}`,
-      );
-    }
+    setShopImageFile(null);
+    setSavedShopImageUrl(getPreviewUrl(r.shop_image_url));
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const handleRetailerCardClick = (r) => {
+    if (selectedRetailerId.current === r.retailer_id) {
+      catalogTitleRef.current?.focus();
+      return;
+    }
+    selectedRetailerId.current = r.retailer_id;
+    setProducts([]);
+    setLoadingProducts(true);
+    setErrorMsg("");
+    setStatusMsg("");
     setSelectedRetailer(r);
-    setIsProductPanelOpen(true);
+  };
+
+  const handleBackToDirectory = () => {
+    selectedRetailerId.current = null;
+    productRequest.current++;
+    setSelectedRetailer(null);
+    setIsProductEditorOpen(false);
+    requestAnimationFrame(() => searchRef.current?.focus());
   };
 
   // ========== HANDLERS: ADMIN FORM (phone_number based) ==========
@@ -625,25 +727,6 @@ const RetailManager = () => {
 
   // ========== HANDLERS: PRODUCTS ==========
 
-  const resetProductForm = () => {
-    setProductForm({
-      product_id: "",
-      category: "",
-      product_name: "",
-      brand: "",
-      price: "",
-      unit: "",
-      stock_qty: "",
-      description: "",
-      is_active: true,
-    });
-    setIsProductEdit(false);
-    setProductImageFile(null);
-    setProductImagePreview(null);
-    setErrorMsg("");
-    setStatusMsg("");
-  };
-
   const handleProductChange = (e) => {
     const { name, value } = e.target;
     setProductForm((prev) => ({ ...prev, [name]: value }));
@@ -654,36 +737,22 @@ const RetailManager = () => {
     setProductForm((prev) => ({ ...prev, [name]: checked }));
   };
 
-  const handleProductImageChange = (e) => {
-    const file = e.target.files?.[0];
-    setProductImageFile(file || null);
-    if (file) {
-      const reader = new FileReader();
-      reader.onload = () => setProductImagePreview(reader.result);
-      reader.readAsDataURL(file);
-    } else {
-      setProductImagePreview(null);
-    }
-  };
-
   const handleEditProduct = (p) => {
     setProductForm({
       product_id: p.product_id,
       category: p.category || "",
       product_name: p.product_name || "",
       brand: p.brand || "",
-      price: p.price || "",
+      price: p.price ?? "",
       unit: p.unit || "",
-      stock_qty: p.stock_qty || "",
+      stock_qty: p.stock_qty ?? "",
       description: p.description || "",
       is_active: !!p.is_active,
     });
     setIsProductEdit(true);
-    if (p.product_image_url) {
-      setProductImagePreview(
-        `${SERVER_ADDR}${p.product_image_url}`,
-      );
-    }
+    setProductImageFile(null);
+    setSavedProductImageUrl(getPreviewUrl(p.product_image_url));
+    setIsProductEditorOpen(true);
   };
 
   const handleProductSubmit = async (e) => {
@@ -748,7 +817,11 @@ const RetailManager = () => {
         setStatusMsg("Product added successfully.");
       }
       await fetchProductsForRetailer(selectedRetailer.retailer_id);
-      resetProductForm();
+      if (selectedRetailerId.current === selectedRetailer.retailer_id) {
+        resetProductForm();
+        setIsProductEditorOpen(false);
+        catalogTitleRef.current?.focus();
+      }
     } catch (err) {
       setErrorMsg(err?.response?.data?.message || "Product operation failed.");
     }
@@ -773,12 +846,11 @@ const RetailManager = () => {
 
   const confirmDeleteProduct = (p) => {
     setProductToDelete(p);
-    setConfirmMode("product");
-    setIsConfirmOpen(true);
   };
 
   const handleDeleteProduct = async () => {
-    if (!productToDelete) return;
+    if (!productToDelete || deletingProduct) return;
+    setDeletingProduct(true);
     setErrorMsg("");
     try {
       await axiosInstance.delete(
@@ -790,9 +862,8 @@ const RetailManager = () => {
     } catch (err) {
       setErrorMsg(err?.response?.data?.message || "Failed to delete product.");
     } finally {
-      setIsConfirmOpen(false);
-      setProductToDelete(null);
-      setConfirmMode(null);
+      setDeletingProduct(false);
+      deleteDialogRef.current?.close();
     }
   };
 
@@ -800,7 +871,7 @@ const RetailManager = () => {
 
   const filteredRetailers = useMemo(() => {
     return retailers.filter((r) => {
-      const term = searchTerm.toLowerCase();
+      const term = searchTerm.trim().toLowerCase();
       return (
         (r.shop_name || "").toLowerCase().includes(term) ||
         (r.name || "").toLowerCase().includes(term) ||
@@ -809,762 +880,57 @@ const RetailManager = () => {
     });
   }, [retailers, searchTerm]);
 
-  // ========== STYLES ==========
-
-  const styles = `
-
-
-.ag-wrapper {
-  --ag-forest: var(--ops-primary);
-  --ag-sage: var(--ops-muted);
-  --ag-leaf: var(--ops-forest);
-  --ag-sand: var(--ops-tint);
-  --ag-clay: #D9C5B2;
-  --ag-white: var(--ops-surface);
-  --ag-slate: #34495E;
-  --ag-shadow: rgba(27, 60, 53, 0.08);
-  --radius-organic: var(--ops-radius);
-  --transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.ag-wrapper {
-  min-height: 100vh;
-  background: transparent;
-  font-family: var(--ops-font);
-  padding: 50px;
-  transition: margin-left 0.4s ease;
-  color: var(--ag-forest);
-}
-
-.ag-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 40px;
-  gap: 20px;
-  flex-wrap: wrap;
-}
-
-.ag-title h1 {
-  font-size: 2.2rem;
-  font-weight: 700;
-  margin: 0;
-  color: var(--ag-forest);
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.ag-title p {
-  color: var(--ag-sage);
-  margin: 4px 0 0 0;
-  font-size: 1rem;
-}
-
-.ag-controls {
-  display: flex;
-  gap: 16px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.ag-search-bar {
-  background: var(--ag-white);
-  border-radius: 50px;
-  padding: 8px 20px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  box-shadow: 0 4px 15px var(--ag-shadow);
-  border: 1px solid transparent;
-  transition: var(--transition);
-  width: 300px;
-}
-
-.ag-search-bar:focus-within {
-  border-color: var(--ag-leaf);
-  width: 350px;
-}
-
-.ag-search-bar input {
-  border: none;
-  outline: none;
-  width: 100%;
-  font-family: inherit;
-  font-size: 0.95rem;
-}
-
-.ag-search-bar svg {
-  color: var(--ag-sage);
-}
-
-.btn-ag {
-  background: var(--ag-forest);
-  color: var(--ag-white);
-  border: none;
-  padding: 12px 24px;
-  border-radius: 50px;
-  font-weight: 600;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  transition: var(--transition);
-  box-shadow: 0 6px 15px rgba(27, 60, 53, 0.2);
-  font-family: inherit;
-}
-
-.btn-ag:hover {
-  background: var(--ag-leaf);
-  transform: translateY(-2px);
-}
-
-.btn-ag:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.btn-ag.secondary {
-  background: #F1F5F9;
-  color: var(--ag-forest);
-  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
-}
-
-.btn-ag.cancel {
-  background: #E74C3C;
-}
-
-.btn-ag.admin-btn {
-  background: #2B6CB0;
-  box-shadow: 0 6px 15px rgba(43, 108, 176, 0.25);
-}
-
-.btn-ag.admin-btn:hover {
-  background: #2C5282;
-}
-
-.ag-stats-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 20px;
-  margin-bottom: 40px;
-}
-
-.ag-stat-card {
-  background: var(--ag-white);
-  padding: 20px;
-  border-radius: var(--radius-organic);
-  border: 1px solid rgba(139, 168, 136, 0.2);
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  box-shadow: 0 4px 10px var(--ag-shadow);
-}
-
-.ag-stat-icon {
-  width: 50px;
-  height: 50px;
-  border-radius: 16px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--ag-sand);
-  color: var(--ag-leaf);
-}
-
-.ag-stat-info h4 {
-  margin: 0;
-  font-size: 0.85rem;
-  color: var(--ag-sage);
-  text-transform: uppercase;
-}
-
-.ag-stat-info h2 {
-  margin: 0;
-  font-size: 1.6rem;
-  font-weight: 700;
-}
-
-.ag-form-container {
-  background: var(--ag-white);
-  border-radius: var(--radius-organic);
-  padding: 40px;
-  margin-bottom: 40px;
-  box-shadow: 0 20px 40px var(--ag-shadow);
-  border: 1px solid rgba(139, 168, 136, 0.1);
-}
-
-.ag-admin-form-container {
-  background: var(--ag-white);
-  border-radius: var(--radius-organic);
-  padding: 40px;
-  margin-bottom: 40px;
-  box-shadow: 0 20px 40px rgba(43, 108, 176, 0.1);
-  border: 2px solid rgba(43, 108, 176, 0.2);
-}
-
-.ag-form-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 24px;
-  gap: 12px;
-}
-
-.ag-form-header h2 {
-  margin: 0;
-  font-size: 1.4rem;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ag-form-header small {
-  color: var(--ag-sage);
-}
-
-.ag-admin-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #EBF8FF;
-  color: #2B6CB0;
-  border: 1px solid #BEE3F8;
-  border-radius: 50px;
-  padding: 4px 14px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  margin-left: 10px;
-}
-
-.ag-phone-highlight {
-  background: #EBF8FF;
-  border: 1.5px solid #90CDF4 !important;
-  color: #2B6CB0 !important;
-}
-
-.ag-phone-highlight:focus {
-  border-color: #2B6CB0 !important;
-  box-shadow: 0 0 0 4px rgba(43, 108, 176, 0.15) !important;
-}
-
-.ag-form-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
-  gap: 24px;
-}
-
-.ag-input-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ag-input-group label {
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--ag-forest);
-  opacity: 0.8;
-}
-
-.ag-input-group input,
-.ag-input-group select,
-.ag-input-group textarea {
-  padding: 12px 16px;
-  border-radius: 12px;
-  border: 1.5px solid #eee;
-  background: #fafafa;
-  transition: var(--transition);
-  font-family: inherit;
-  resize: vertical;
-}
-
-.ag-input-group input:focus,
-.ag-input-group select:focus,
-.ag-input-group textarea:focus {
-  border-color: var(--ag-leaf);
-  background: white;
-  box-shadow: 0 0 0 4px rgba(74, 124, 68, 0.1);
-  outline: none;
-}
-
-.ag-checkbox-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.ag-checkbox-row input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-}
-
-.ag-form-actions {
-  margin-top: 30px;
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.btn-outlined {
-  padding: 10px 18px;
-  border-radius: 50px;
-  border: 1px solid var(--ag-leaf);
-  background: transparent;
-  color: var(--ag-leaf);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-weight: 500;
-  transition: var(--transition);
-  font-family: inherit;
-}
-
-.btn-outlined:hover {
-  background: rgba(74, 124, 68, 0.05);
-}
-
-.ag-main-layout {
-  display: grid;
-  grid-template-columns: 2.2fr 1.3fr;
-  gap: 30px;
-  align-items: flex-start;
-}
-
-@media (max-width: 1024px) {
-  .ag-main-layout {
-    grid-template-columns: 1fr;
-  }
-}
-
-.ag-user-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
-  gap: 30px;
-}
-
-.ag-card {
-  background: var(--ag-white);
-  border-radius: var(--radius-organic);
-  padding: 30px;
-  position: relative;
-  border: 1px solid rgba(139, 168, 136, 0.1);
-  transition: var(--transition);
-  overflow: hidden;
-  cursor: pointer;
-}
-
-.ag-card:hover {
-  transform: translateY(-8px);
-  box-shadow: 0 15px 35px var(--ag-shadow);
-}
-
-.ag-card.selected {
-  border-color: var(--ag-leaf);
-  box-shadow: 0 0 0 2px rgba(74, 124, 68, 0.2);
-}
-
-.ag-card-header {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  gap: 15px;
-  align-items: center;
-  margin-bottom: 20px;
-}
-
-.ag-avatar {
-  width: 60px;
-  height: 60px;
-  border-radius: 20px;
-  background: var(--ag-forest);
-  color: white;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 1.5rem;
-  font-weight: 700;
-  box-shadow: 0 8px 15px rgba(27, 60, 53, 0.15);
-}
-
-.ag-badge {
-  font-size: 0.7rem;
-  padding: 4px 12px;
-  border-radius: 50px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
-.badge-verified {
-  background: #E6FFFA;
-  color: #2C7A7B;
-}
-
-.badge-pending {
-  background: #FFF5F5;
-  color: #C53030;
-}
-
-.ag-card-body {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.ag-data-item {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--ag-slate);
-  font-size: 0.95rem;
-}
-
-.ag-data-item svg {
-  color: var(--ag-sage);
-  flex-shrink: 0;
-}
-
-.ag-card-footer {
-  margin-top: 18px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-}
-
-.ag-card-footer small {
-  color: var(--ag-sage);
-}
-
-.ag-card-actions {
-  display: flex;
-  gap: 8px;
-}
-
-.btn-action {
-  padding: 8px 12px;
-  border-radius: 12px;
-  border: none;
-  font-weight: 600;
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 0.8rem;
-  transition: var(--transition);
-  font-family: inherit;
-}
-
-.btn-edit {
-  background: var(--ag-sand);
-  color: var(--ag-forest);
-}
-
-.btn-edit:hover {
-  background: var(--ag-clay);
-}
-
-.btn-delete {
-  background: #FFF5F5;
-  color: #E53E3E;
-}
-
-.btn-delete:hover {
-  background: #FED7D7;
-}
-
-.ag-alert {
-  padding: 16px;
-  border-radius: 16px;
-  margin-bottom: 24px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  font-weight: 500;
-}
-
-.ag-alert.success {
-  background: #EBFEEB;
-  color: #2D5A27;
-  border: 1px solid #D5F5D5;
-}
-
-.ag-alert.error {
-  background: #FFF5F5;
-  color: #C53030;
-  border: 1px solid #FEB2B2;
-}
-
-.ag-overlay {
-  position: fixed;
-  inset: 0;
-  background: rgba(27, 60, 53, 0.4);
-  backdrop-filter: blur(8px);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 9999;
-  padding: 20px;
-}
-
-.ag-modal {
-  background: white;
-  padding: 40px;
-  border-radius: var(--radius-organic);
-  width: 100%;
-  max-width: 450px;
-  text-align: center;
-  box-shadow: 0 30px 60px rgba(0,0,0,0.2);
-}
-
-.ag-side-panel {
-  background: var(--ag-white);
-  border-radius: var(--radius-organic);
-  padding: 24px;
-  box-shadow: 0 20px 40px var(--ag-shadow);
-  border: 1px solid rgba(139, 168, 136, 0.1);
-}
-
-.ag-side-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 16px;
-  gap: 12px;
-}
-
-.ag-side-header h3 {
-  margin: 0;
-  font-size: 1.2rem;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.ag-product-list {
-  margin-top: 16px;
-  max-height: 320px;
-  overflow-y: auto;
-  padding-right: 6px;
-}
-
-.ag-product-item {
-  border-radius: 16px;
-  border: 1px solid #eee;
-  padding: 12px 14px;
-  display: grid;
-  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.8fr);
-  gap: 10px;
-  margin-bottom: 10px;
-  font-size: 0.88rem;
-}
-
-.ag-product-main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ag-product-main strong {
-  font-size: 0.95rem;
-}
-
-.ag-product-meta {
-  color: var(--ag-sage);
-}
-
-.ag-product-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-}
-
-.ag-chip {
-  border-radius: 999px;
-  padding: 4px 10px;
-  font-size: 0.7rem;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.chip-active {
-  background: #E6FFFA;
-  color: #2C7A7B;
-}
-
-.chip-inactive {
-  background: #EDF2F7;
-  color: #718096;
-}
-
-.ag-product-form {
-  margin-top: 20px;
-  border-top: 1px dashed #e0e0e0;
-  padding-top: 16px;
-}
-
-.ag-image-preview {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-top: 6px;
-}
-
-.ag-image-preview img {
-  width: 60px;
-  height: 60px;
-  border-radius: 15px;
-  object-fit: cover;
-  border: 1px solid #e0e0e0;
-}
-
-.ag-loading {
-  text-align: center;
-  padding: 40px 0;
-  color: var(--ag-sage);
-}
-
-.ag-divider {
-  border: none;
-  border-top: 1px dashed rgba(139,168,136,0.3);
-  margin: 10px 0 20px 0;
-}
-
-@media (max-width: 768px) {
-  .ag-wrapper {
-    padding: 18px;
-  }
-  .ag-header {
-    flex-direction: column;
-    align-items: stretch;
-    margin-top: 60px;
-  }
-  .ag-search-bar {
-    width: 100%;
-  }
-  .ag-stats-grid {
-    grid-template-columns: 1fr 1fr;
-  }
-  .ag-side-panel {
-    margin-top: 20px;
-  }
-}
-`;
-
   const firstLetter = (text) =>
     (text || "").trim().charAt(0).toUpperCase() || "R";
 
   return (
     <>
       {termsDialog}
-      <style dangerouslySetInnerHTML={{ __html: styles }} />
-      <div className="ag-wrapper">
-        {/* ========== HEADER ========== */}
-        <header className="ag-header">
-          <div className="ag-controls">
-            <div className="ag-search-bar">
-              <Search size={18} />
-              <input
-                type="text"
-                aria-label="Search retailers"
-                placeholder="Search by shop, owner, GST..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
-            </div>
+      <div className="retail-workspace">
+        <section className="retail-overview" aria-label="Retailer overview">
+          <dl className="retail-metrics">
+            {[
+              { label: "Total retailers", value: stats.total, Icon: Store },
+              { label: "Verified", value: stats.verified, Icon: ShieldCheck },
+              { label: "Pending verification", value: stats.unverified, Icon: AlertCircle },
+            ].map(({ label, value, Icon }) => (
+              <div className="retail-metric" key={label}>
+                <dt><Icon size={18} aria-hidden="true" />{label}</dt>
+                <dd>{loadingRetailers ? "—" : value.toLocaleString()}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="retail-create-actions">
             <button
-              className="btn-ag secondary"
-              type="button"
-              onClick={fetchRetailers}
-            >
-              <RefreshCw size={16} />
-              Refresh
-            </button>
-            <button
-              className="btn-ag secondary"
-              type="button"
-              onClick={fetchRetailersWithProducts}
-              disabled={loadingAggregate}
-            >
-              <Database size={16} />
-              {loadingAggregate ? "Loading..." : "Load with products"}
-            </button>
-
-            {/* NEW: Admin Create Button */}
-            <button
-              className="btn-ag admin-btn"
+              className="btn-outlined"
               type="button"
               onClick={handleToggleAdminForm}
+              aria-expanded={isAdminFormVisible}
             >
-              <UserPlus size={18} />
-              {isAdminFormVisible ? "Close admin form" : "Add by phone"}
+              <UserPlus size={16} />
+              Add by phone
             </button>
-
             <button
               className="btn-ag"
               type="button"
               onClick={handleAddNewRetailer}
+              aria-expanded={isFormVisible && !isEdit}
             >
-              <Plus size={18} />
-              {isFormVisible && !isEdit
-                ? "Close form"
-                : isEdit
-                  ? "Editing retailer"
-                  : "Add retailer"}
+              <Plus size={16} />
+              Add retailer
             </button>
-          </div>
-        </header>
-
-        {/* ========== STATS ========== */}
-        <section className="ag-stats-grid">
-          <div className="ag-stat-card">
-            <div className="ag-stat-icon">
-              <Leaf size={24} />
-            </div>
-            <div className="ag-stat-info">
-              <h4>Total retailers</h4>
-              <h2>{stats.total}</h2>
-            </div>
-          </div>
-          <div className="ag-stat-card">
-            <div className="ag-stat-icon">
-              <ShieldCheck size={24} />
-            </div>
-            <div className="ag-stat-info">
-              <h4>Verified</h4>
-              <h2>{stats.verified}</h2>
-            </div>
-          </div>
-          <div className="ag-stat-card">
-            <div className="ag-stat-icon">
-              <AlertCircle size={24} />
-            </div>
-            <div className="ag-stat-info">
-              <h4>Pending verification</h4>
-              <h2>{stats.unverified}</h2>
-            </div>
           </div>
         </section>
 
         {/* ========== ALERTS ========== */}
         {statusMsg && (
-          <div className="ag-alert success">
+          <div className="ag-alert success" role="status">
             <CheckCircle size={18} />
             <span>{statusMsg}</span>
           </div>
         )}
         {errorMsg && (
-          <div className="ag-alert error">
+          <div className="ag-alert error" role="alert">
             <AlertCircle size={18} />
             <span>{errorMsg}</span>
           </div>
@@ -1575,10 +941,9 @@ const RetailManager = () => {
           <section ref={adminFormRef} className="ag-admin-form-container">
             <div className="ag-form-header">
               <div>
-                <h2 style={{ color: "#2B6CB0" }}>
+                <h2>
                   <UserPlus size={20} />
                   Create retailer by phone number
-                  <span className="ag-admin-badge">Admin Only</span>
                 </h2>
                 <small>
                   Look up an existing user by their registered phone number and
@@ -1597,24 +962,22 @@ const RetailManager = () => {
 
             <form onSubmit={handleAdminSubmit}>
               <div className="ag-form-grid">
-                {/* Phone Number — highlighted */}
                 <div className="ag-input-group">
-                  <label>📱 Phone number (required)</label>
-                  <input
+                  <label htmlFor="retail-phone-phone_number">Phone number</label>
+                  <input id="retail-phone-phone_number"
                     type="tel"
                     name="phone_number"
                     placeholder="9876543210"
                     value={adminForm.phone_number}
                     onChange={handleAdminFormChange}
                     maxLength={15}
-                    className="ag-phone-highlight"
                     required
                   />
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Shop name</label>
-                  <input
+                  <label htmlFor="retail-phone-shop_name">Shop name</label>
+                  <input id="retail-phone-shop_name"
                     type="text"
                     name="shop_name"
                     placeholder="Sri Amman Agro Centre"
@@ -1625,8 +988,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Shop address</label>
-                  <input
+                  <label htmlFor="retail-phone-shop_address">Shop address</label>
+                  <input id="retail-phone-shop_address"
                     type="text"
                     name="shop_address"
                     placeholder="Main road, village, district"
@@ -1636,8 +999,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>GST number</label>
-                  <input
+                  <label htmlFor="retail-phone-gst_number">GST number</label>
+                  <input id="retail-phone-gst_number"
                     type="text"
                     name="gst_number"
                     placeholder="33ABCDE1234F1Z5"
@@ -1647,8 +1010,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>License number</label>
-                  <input
+                  <label htmlFor="retail-phone-license_number">License number</label>
+                  <input id="retail-phone-license_number"
                     type="text"
                     name="license_number"
                     placeholder="TN-AGRO-12345"
@@ -1658,8 +1021,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Business type</label>
-                  <select
+                  <label htmlFor="retail-phone-business_type">Business type</label>
+                  <select id="retail-phone-business_type"
                     name="business_type"
                     value={adminForm.business_type}
                     onChange={handleAdminFormChange}
@@ -1674,8 +1037,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Shop number</label>
-                  <input
+                  <label htmlFor="retail-phone-shop_number">Shop number</label>
+                  <input id="retail-phone-shop_number"
                     type="text"
                     name="shop_number"
                     placeholder="12A"
@@ -1685,8 +1048,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Latitude</label>
-                  <input
+                  <label htmlFor="retail-phone-latitude">Latitude</label>
+                  <input id="retail-phone-latitude"
                     type="number"
                     step="0.000001"
                     name="latitude"
@@ -1697,8 +1060,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Longitude</label>
-                  <input
+                  <label htmlFor="retail-phone-longitude">Longitude</label>
+                  <input id="retail-phone-longitude"
                     type="number"
                     step="0.000001"
                     name="longitude"
@@ -1723,7 +1086,6 @@ const RetailManager = () => {
                   className="btn-outlined"
                   onClick={resetAdminForm}
                 >
-                  <Wind size={16} />
                   Reset form
                 </button>
               </div>
@@ -1758,8 +1120,8 @@ const RetailManager = () => {
             <form onSubmit={handleSubmit}>
               <div className="ag-form-grid">
                 <div className="ag-input-group">
-                  <label>User ID (UUID)</label>
-                  <input
+                  <label htmlFor="retail-shop-user_id">User ID (UUID)</label>
+                  <input id="retail-shop-user_id"
                     type="text"
                     name="user_id"
                     placeholder="User ID from users_auth"
@@ -1770,8 +1132,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Shop name</label>
-                  <input
+                  <label htmlFor="retail-shop-shop_name">Shop name</label>
+                  <input id="retail-shop-shop_name"
                     type="text"
                     name="shop_name"
                     placeholder="Sri Amman Agro Centre"
@@ -1781,8 +1143,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Shop address</label>
-                  <input
+                  <label htmlFor="retail-shop-shop_address">Shop address</label>
+                  <input id="retail-shop-shop_address"
                     type="text"
                     name="shop_address"
                     placeholder="Main road, village, district"
@@ -1792,8 +1154,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>GST number</label>
-                  <input
+                  <label htmlFor="retail-shop-gst_number">GST number</label>
+                  <input id="retail-shop-gst_number"
                     type="text"
                     name="gst_number"
                     placeholder="33ABCDE1234F1Z5"
@@ -1803,8 +1165,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>License number</label>
-                  <input
+                  <label htmlFor="retail-shop-license_number">License number</label>
+                  <input id="retail-shop-license_number"
                     type="text"
                     name="license_number"
                     placeholder="TN-AGRO-12345"
@@ -1814,8 +1176,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Business type</label>
-                  <select
+                  <label htmlFor="retail-shop-business_type">Business type</label>
+                  <select id="retail-shop-business_type"
                     name="business_type"
                     value={form.business_type}
                     onChange={handleChange}
@@ -1830,8 +1192,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Shop number</label>
-                  <input
+                  <label htmlFor="retail-shop-shop_number">Shop number</label>
+                  <input id="retail-shop-shop_number"
                     type="text"
                     name="shop_number"
                     placeholder="12A"
@@ -1841,8 +1203,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Latitude</label>
-                  <input
+                  <label htmlFor="retail-shop-latitude">Latitude</label>
+                  <input id="retail-shop-latitude"
                     type="number"
                     step="0.000001"
                     name="latitude"
@@ -1853,8 +1215,8 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Longitude</label>
-                  <input
+                  <label htmlFor="retail-shop-longitude">Longitude</label>
+                  <input id="retail-shop-longitude"
                     type="number"
                     step="0.000001"
                     name="longitude"
@@ -1865,37 +1227,26 @@ const RetailManager = () => {
                 </div>
 
                 <div className="ag-input-group">
-                  <label>Verification</label>
                   <div className="ag-checkbox-row">
                     <input
                       type="checkbox"
-                      name="is_verified"
+                      id="retail-is_verified" name="is_verified"
                       checked={form.is_verified}
                       onChange={handleCheckboxChange}
                     />
-                    <span>Mark as verified retailer</span>
+                    <label htmlFor="retail-is_verified">Mark as verified retailer</label>
                   </div>
                 </div>
 
-                <div className="ag-input-group">
-                  <label>Shop image</label>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleShopImageChange}
-                  />
-                  {shopImagePreview && (
-                    <div className="ag-image-preview">
-                      <img src={shopImagePreview} alt="Shop preview" />
-                      <span>Preview</span>
-                    </div>
-                  )}
-                  {shopImageUploading && (
-                    <small style={{ color: "#888" }}>
-                      Uploading shop image...
-                    </small>
-                  )}
-                </div>
+                <ListingImageField
+                  key={form.retailer_id}
+                  id="retail-shop-image"
+                  label="Shop image"
+                  savedUrl={savedShopImageUrl}
+                  file={shopImageFile}
+                  onFileChange={setShopImageFile}
+                  uploading={shopImageUploading}
+                />
               </div>
 
               <div className="ag-form-actions">
@@ -1908,7 +1259,6 @@ const RetailManager = () => {
                   className="btn-outlined"
                   onClick={() => resetForm(true)}
                 >
-                  <Wind size={16} />
                   Reset form
                 </button>
               </div>
@@ -1916,478 +1266,404 @@ const RetailManager = () => {
           </section>
         )}
 
-        {/* ========== MAIN LAYOUT ========== */}
-        <section className="ag-main-layout">
-          <div>
-            <RecordViewBar title="Retailer directory" count={loadingRetailers ? undefined : filteredRetailers.length} view={view} onChange={setView} />
-            {loadingRetailers ? (
-              <div className="ag-loading">
-                <CloudSun size={22} />
-                <p>Cultivating retailer data...</p>
-              </div>
-            ) : filteredRetailers.length === 0 ? (
-              <div className="ag-loading">
-                <AlertCircle size={22} />
-                <p>
-                  No retailers found for "{searchTerm}". Try adjusting your
-                  filters.
-                </p>
-              </div>
-            ) : (
-              <div className="ag-user-grid admin-retailer-records admin-records" data-view={view}>
-                {filteredRetailers.map((r) => (
-                  <article
-                    key={r.retailer_id}
-                    className={`ag-card ${
-                      selectedRetailer?.retailer_id === r.retailer_id
-                        ? "selected"
-                        : ""
-                    }`}
-                    onClick={() => handleRetailerCardClick(r)}
+        <div className={"retail-layout" + (selectedRetailer ? " has-selection" : "")}>
+          <section className="retail-directory" aria-label="Retailer directory">
+            <div className="retail-directory-header">
+              <RecordViewBar
+                title="Retailer directory"
+                count={loadingRetailers || retailersLoadFailed ? undefined : filteredRetailers.length}
+                view={view}
+                onChange={setView}
+              />
+              <div className="retail-directory-tools">
+                <label className="retail-search">
+                  <Search size={17} aria-hidden="true" />
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    aria-label="Search retailers"
+                    placeholder="Search shop, owner or GST number"
+                    value={searchTerm}
+                    onChange={(event) => setSearchTerm(event.target.value)}
+                  />
+                </label>
+                <div className="retail-directory-actions">
+                  <button
+                    className="btn-outlined"
+                    type="button"
+                    onClick={fetchRetailers}
+                    disabled={loadingRetailers || loadingAggregate}
                   >
-                    <div className="ag-card-header">
-                      <div className="ag-avatar">
-                        {firstLetter(r.shop_name)}
-                      </div>
-                      <div>
-                        <h3 style={{ margin: 0 }}>
-                          <button className="admin-record-title" type="button" onClick={(event) => {
-                            event.stopPropagation();
-                            handleRetailerCardClick(r);
-                          }}>{r.shop_name}</button>
-                        </h3>
-                        <div
-                          style={{
-                            display: "flex",
-                            gap: 8,
-                            marginTop: 4,
-                            flexWrap: "wrap",
-                          }}
-                        >
-                          <span
-                            className={`ag-badge ${
-                              r.is_verified ? "badge-verified" : "badge-pending"
-                            }`}
-                          >
-                            {r.is_verified ? "Verified" : "Pending"}
-                          </span>
-                          {r.business_type && (
-                            <span
-                              className="ag-badge"
-                              style={{
-                                background: "#EDF2F7",
-                                color: "#4A5568",
-                              }}
-                            >
-                              {r.business_type}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="ag-card-body">
-                      <div className="ag-data-item">
-                        <MapPin size={16} />
-                        <span>{r.shop_address || "Address not set"}</span>
-                      </div>
-                      {r.gst_number && (
-                        <div className="ag-data-item">
-                          <Mail size={16} />
-                          <span>GST: {r.gst_number}</span>
-                        </div>
-                      )}
-                      {r.license_number && (
-                        <div className="ag-data-item">
-                          <ShieldCheck size={16} />
-                          <span>License: {r.license_number}</span>
-                        </div>
-                      )}
-                      {r.name && (
-                        <div className="ag-data-item">
-                          <Phone size={16} />
-                          <span>Owner: {r.name}</span>
-                        </div>
-                      )}
-                      {r.pincode && (
-                        <div className="ag-data-item">
-                          <MapPin size={16} />
-                          <span>PIN: {r.pincode}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="ag-card-footer">
-                      <small>
-                        <Calendar size={14} style={{ marginRight: 4 }} />
-                        Onboarded: {r.formatted_created_at || "Not set"}
-                      </small>
-                      <div className="ag-card-actions">
-                        <button
-                          type="button"
-                          className="btn-action btn-edit"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleEdit(r);
-                          }}
-                        >
-                          <Edit size={14} />
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-action btn-delete"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                          }}
-                        >
-                          <Trash2 size={14} />
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
+                    <RefreshCw size={15} />
+                    Refresh
+                  </button>
+                  <button
+                    className="btn-outlined"
+                    type="button"
+                    onClick={fetchRetailersWithProducts}
+                    disabled={loadingRetailers || loadingAggregate}
+                  >
+                    <Database size={15} />
+                    {loadingAggregate ? "Loading products…" : "Load with products"}
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
-
-          {/* ========== SIDE PANEL: PRODUCTS ========== */}
-          <aside className="ag-side-panel">
-            <div className="ag-side-header">
-              <div>
-                <h3>
-                  <Package size={18} />
-                  Retailer products
-                </h3>
-                <small>
-                  Manage SKU catalog for the selected retailer in the
-                  marketplace.
-                </small>
-              </div>
-              <button
-                type="button"
-                className="btn-outlined"
-                onClick={() => setIsProductPanelOpen((prev) => !prev)}
-              >
-                {isProductPanelOpen ? (
-                  <>
-                    <ChevronUp size={16} /> Collapse
-                  </>
-                ) : (
-                  <>
-                    <ChevronDown size={16} /> Expand
-                  </>
-                )}
-              </button>
             </div>
 
+            {loadingRetailers ? (
+              <div className="retail-state" role="status">
+                <span className="retail-spinner" aria-hidden="true" />
+                <p>Loading retailers…</p>
+              </div>
+            ) : retailersLoadFailed ? (
+              <div className="retail-state">
+                <AlertCircle size={24} aria-hidden="true" />
+                <p>Retailers could not be loaded.</p>
+                <button type="button" className="btn-outlined" onClick={fetchRetailers}>Try again</button>
+              </div>
+            ) : filteredRetailers.length === 0 ? (
+              <div className="retail-state">
+                <Store size={26} aria-hidden="true" />
+                <p>{searchTerm.trim() ? "No retailers match your search." : "No retailers yet."}</p>
+                {searchTerm && (
+                  <button type="button" className="btn-outlined" onClick={() => setSearchTerm("")}>Clear search</button>
+                )}
+              </div>
+            ) : (
+              <ul className="retail-records" data-view={view}>
+                {filteredRetailers.map((retailer) => (
+                  <li
+                    key={retailer.retailer_id}
+                    className={"retail-record" + (selectedRetailer?.retailer_id === retailer.retailer_id ? " is-selected" : "")}
+                  >
+                    <div className="retail-record-identity">
+                      <span className="retail-avatar" aria-hidden="true">{firstLetter(retailer.shop_name)}</span>
+                      <div>
+                        <h3>
+                          <button
+                            className="admin-record-title"
+                            type="button"
+                            aria-pressed={selectedRetailer?.retailer_id === retailer.retailer_id}
+                            onClick={() => handleRetailerCardClick(retailer)}
+                          >
+                            {retailer.shop_name || "Unnamed retailer"}
+                          </button>
+                        </h3>
+                        <p>{retailer.name || "Owner not listed"}</p>
+                      </div>
+                    </div>
+                    <div className="retail-record-location">
+                      <MapPin size={15} aria-hidden="true" />
+                      <span>{retailer.shop_address || "Address not set"}</span>
+                    </div>
+                    <div className="retail-record-footer">
+                      <span className={"retail-tag " + (retailer.is_verified ? "tag-positive" : "tag-pending")}>
+                        {retailer.is_verified ? "Verified" : "Pending"}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-outlined retail-edit"
+                        aria-label={"Edit " + (retailer.shop_name || "retailer")}
+                        onClick={() => handleEdit(retailer)}
+                      >
+                        <Edit size={15} aria-hidden="true" />
+                        Edit
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section
+            className={"retail-catalog" + (selectedRetailer ? "" : " is-empty")}
+            aria-labelledby="retail-catalog-title"
+          >
             {selectedRetailer ? (
               <>
-                <div
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    marginBottom: 12,
-                  }}
-                >
-                  <div className="ag-avatar" style={{ width: 46, height: 46 }}>
-                    {firstLetter(selectedRetailer.shop_name)}
+                <div className="retail-shop">
+                  <div className="retail-shop-actions">
+                    <button type="button" className="retail-back" onClick={handleBackToDirectory}>
+                      <ArrowLeft size={16} aria-hidden="true" />
+                      Back to retailers
+                    </button>
+                    <button type="button" className="btn-outlined" onClick={() => handleEdit(selectedRetailer)}>
+                      <Edit size={15} aria-hidden="true" />
+                      Edit retailer
+                    </button>
                   </div>
-                  <div>
-                    <div style={{ fontWeight: 600 }}>
-                      {selectedRetailer.shop_name}
+                  <div className="retail-record-identity">
+                    <span className="retail-avatar" aria-hidden="true">{firstLetter(selectedRetailer.shop_name)}</span>
+                    <div>
+                      <div className="retail-shop-title">
+                        <h2 id="retail-catalog-title" ref={catalogTitleRef} tabIndex={-1}>
+                          {selectedRetailer.shop_name || "Unnamed retailer"}
+                        </h2>
+                        <span className={"retail-tag " + (selectedRetailer.is_verified ? "tag-positive" : "tag-pending")}>
+                          {selectedRetailer.is_verified ? "Verified" : "Pending"}
+                        </span>
+                      </div>
+                      <p>{selectedRetailer.shop_address || "Address not set"}</p>
                     </div>
-                    <small style={{ color: "#718096" }}>
-                      {selectedRetailer.shop_address || "Address not set"}
-                    </small>
                   </div>
+                  <dl className="retail-shop-details">
+                    {[
+                      ["Owner", selectedRetailer.name],
+                      ["Business type", businessTypeOptions.find(({ value }) => value === selectedRetailer.business_type)?.label || selectedRetailer.business_type],
+                      ["GST number", selectedRetailer.gst_number],
+                      ["License", selectedRetailer.license_number],
+                      ["PIN code", selectedRetailer.pincode],
+                      ["Onboarded", selectedRetailer.formatted_created_at],
+                    ].filter(([, value]) => value).map(([label, value]) => (
+                      <div key={label}><dt>{label}</dt><dd>{value}</dd></div>
+                    ))}
+                  </dl>
                 </div>
 
-                {isProductPanelOpen && (
-                  <>
+                {isProductEditorOpen ? (
+                  <section className="retail-product-editor" aria-labelledby="retail-product-editor-title">
+                    <div className="retail-catalog-toolbar">
+                      <h3 id="retail-product-editor-title" ref={productEditorTitleRef} tabIndex={-1}>
+                        {isProductEdit ? "Edit product" : "Add product"}
+                      </h3>
+                      <button type="button" className="btn-outlined" onClick={() => {
+                        resetProductForm();
+                        setIsProductEditorOpen(false);
+                        catalogTitleRef.current?.focus();
+                      }}>
+                        <X size={15} aria-hidden="true" />
+                        Cancel
+                      </button>
+                    </div>
+                    <form onSubmit={handleProductSubmit}>
+                      <div className="ag-form-grid">
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-category">Category</label>
+                          <select id="retail-product-category"
+                            name="category"
+                            value={productForm.category}
+                            onChange={handleProductChange}
+                          >
+                            <option value="">Select...</option>
+                            {productCategoryOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-product_name">Product name</label>
+                          <input id="retail-product-product_name"
+                            type="text"
+                            name="product_name"
+                            placeholder="DAP 18-46-0"
+                            value={productForm.product_name}
+                            onChange={handleProductChange}
+                          />
+                        </div>
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-brand">Brand</label>
+                          <input id="retail-product-brand"
+                            type="text"
+                            name="brand"
+                            placeholder="IFFCO"
+                            value={productForm.brand}
+                            onChange={handleProductChange}
+                          />
+                        </div>
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-price">Price</label>
+                          <input id="retail-product-price"
+                            type="number"
+                            step="0.01"
+                            name="price"
+                            placeholder="65.00"
+                            value={productForm.price}
+                            onChange={handleProductChange}
+                          />
+                        </div>
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-unit">Unit</label>
+                          <select id="retail-product-unit"
+                            name="unit"
+                            value={productForm.unit}
+                            onChange={handleProductChange}
+                          >
+                            <option value="">Select...</option>
+                            {unitOptions.map((u) => (
+                              <option key={u.value} value={u.value}>
+                                {u.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-stock_qty">Stock quantity</label>
+                          <input id="retail-product-stock_qty"
+                            type="number"
+                            step="0.01"
+                            name="stock_qty"
+                            placeholder="200"
+                            value={productForm.stock_qty}
+                            onChange={handleProductChange}
+                          />
+                        </div>
+                        <div className="ag-input-group">
+                          <label htmlFor="retail-product-description">Description</label>
+                          <textarea id="retail-product-description"
+                            name="description"
+                            rows={3}
+                            placeholder="High quality DAP fertilizer"
+                            value={productForm.description}
+                            onChange={handleProductChange}
+                          />
+                        </div>
+                        <div className="ag-input-group">
+                          <div className="ag-checkbox-row">
+                            <input
+                              type="checkbox"
+                              id="retail-is_active" name="is_active"
+                              checked={productForm.is_active}
+                              onChange={handleProductCheckboxChange}
+                            />
+                            <label htmlFor="retail-is_active">Available in marketplace</label>
+                          </div>
+                        </div>
+                        <ListingImageField
+                          id="retail-product-image"
+                          label="Product image"
+                          savedUrl={savedProductImageUrl}
+                          file={productImageFile}
+                          onFileChange={setProductImageFile}
+                          uploading={productImageUploading}
+                        />
+                      </div>
+
+                      <div className="ag-form-actions">
+                        <button type="submit" className="btn-ag">
+                          {isProductEdit ? "Update product" : "Add product"}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn-outlined"
+                          onClick={(event) => {
+                            event.currentTarget.form.reset();
+                            resetProductForm();
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </form>
+                  </section>
+                ) : (
+                  <section className="retail-inventory" aria-labelledby="retail-inventory-title">
+                    <div className="retail-catalog-toolbar">
+                      <div>
+                        <h3 id="retail-inventory-title">Product catalog</h3>
+                        {!loadingProducts && !productsLoadFailed && (
+                          <p>{products.length} {products.length === 1 ? "product" : "products"}</p>
+                        )}
+                      </div>
+                      <button type="button" className="btn-ag" onClick={() => {
+                        resetProductForm();
+                        setIsProductEditorOpen(true);
+                      }}>
+                        <Plus size={16} aria-hidden="true" />
+                        Add product
+                      </button>
+                    </div>
                     {loadingProducts ? (
-                      <div className="ag-loading">
-                        <CloudSun size={18} />
-                        <p>Loading product catalog...</p>
+                      <div className="retail-state" role="status">
+                        <span className="retail-spinner" aria-hidden="true" />
+                        <p>Loading product catalog…</p>
+                      </div>
+                    ) : productsLoadFailed ? (
+                      <div className="retail-state" role="alert">
+                        <p>Products could not be loaded.</p>
+                        <button type="button" className="btn-outlined" onClick={() => fetchProductsForRetailer(selectedRetailer.retailer_id)}>
+                          Try again
+                        </button>
                       </div>
                     ) : products.length === 0 ? (
-                      <div className="ag-loading" style={{ padding: "12px 0" }}>
-                        <AlertCircle size={18} />
-                        <p>No products configured yet.</p>
+                      <div className="retail-state">
+                        <Package size={24} aria-hidden="true" />
+                        <p>No products yet.</p>
                       </div>
                     ) : (
-                      <div className="ag-product-list">
-                        {products.map((p) => (
-                          <div key={p.product_id} className="ag-product-item">
-                            <div className="ag-product-main">
-                              <strong>{p.product_name}</strong>
-                              <div className="ag-product-meta">
-                                {p.brand && <span>{p.brand}</span>}
-                                {p.category && (
-                                  <span> • {p.category.toUpperCase()}</span>
+                      <ul className="retail-products">
+                        {products.map((product) => (
+                          <li key={product.product_id} className="retail-product">
+                            <div className="retail-product-info">
+                              <strong>{product.product_name}</strong>
+                              {(product.brand || product.category) && (
+                                <p>{[product.brand, product.category].filter(Boolean).join(" · ")}</p>
+                              )}
+                              <div className="retail-product-numbers">
+                                {product.price != null && (
+                                  <span><IndianRupee size={13} aria-hidden="true" />{product.price}{product.unit && "/" + product.unit}</span>
                                 )}
-                              </div>
-                              <div className="ag-product-meta">
-                                {p.price && (
-                                  <>
-                                    <IndianRupee size={12} /> {p.price}/{p.unit}
-                                  </>
-                                )}
-                                {p.stock_qty && (
-                                  <span> • Stock: {p.stock_qty}</span>
-                                )}
+                                {product.stock_qty != null && <span>Stock {product.stock_qty}</span>}
                               </div>
                             </div>
-                            <div className="ag-product-actions">
-                              <span
-                                className={`ag-chip ${
-                                  p.is_active ? "chip-active" : "chip-inactive"
-                                }`}
+                            <span className={"retail-tag " + (product.is_active ? "tag-positive" : "tag-neutral")}>
+                              {product.is_active ? "Active" : "Inactive"}
+                            </span>
+                            <div className="retail-product-actions">
+                              <button type="button" className="btn-outlined" aria-label={"Edit " + product.product_name} onClick={() => handleEditProduct(product)}>
+                                <Edit size={15} aria-hidden="true" />
+                                Edit
+                              </button>
+                              <button type="button" className="btn-outlined" onClick={() => handleToggleProductStatus(product)}>
+                                {product.is_active ? "Disable" : "Enable"}
+                              </button>
+                              <button
+                                type="button"
+                                className="retail-danger"
+                                aria-label={"Remove " + product.product_name}
+                                onClick={() => confirmDeleteProduct(product)}
                               >
-                                {p.is_active ? "Active" : "Inactive"}
-                              </span>
-                              <div style={{ display: "flex", gap: 6 }}>
-                                <button
-                                  type="button"
-                                  className="btn-action btn-edit"
-                                  onClick={() => handleEditProduct(p)}
-                                >
-                                  <Edit size={14} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn-action btn-edit"
-                                  onClick={() => handleToggleProductStatus(p)}
-                                >
-                                  {p.is_active ? "Disable" : "Enable"}
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn-action btn-delete"
-                                  onClick={() => confirmDeleteProduct(p)}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              </div>
+                                <Trash2 size={15} aria-hidden="true" />
+                              </button>
                             </div>
-                          </div>
+                          </li>
                         ))}
-                      </div>
+                      </ul>
                     )}
-
-                    <div className="ag-product-form">
-                      <h4
-                        style={{
-                          marginBottom: 8,
-                          display: "flex",
-                          alignItems: "center",
-                          gap: 6,
-                        }}
-                      >
-                        <Package size={16} />
-                        {isProductEdit
-                          ? "Edit product details"
-                          : "Add new product"}
-                      </h4>
-                      <form onSubmit={handleProductSubmit}>
-                        <div className="ag-form-grid">
-                          <div className="ag-input-group">
-                            <label>Category</label>
-                            <select
-                              name="category"
-                              value={productForm.category}
-                              onChange={handleProductChange}
-                            >
-                              <option value="">Select...</option>
-                              {productCategoryOptions.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Product name</label>
-                            <input
-                              type="text"
-                              name="product_name"
-                              placeholder="DAP 18-46-0"
-                              value={productForm.product_name}
-                              onChange={handleProductChange}
-                            />
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Brand</label>
-                            <input
-                              type="text"
-                              name="brand"
-                              placeholder="IFFCO"
-                              value={productForm.brand}
-                              onChange={handleProductChange}
-                            />
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Price</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              name="price"
-                              placeholder="65.00"
-                              value={productForm.price}
-                              onChange={handleProductChange}
-                            />
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Unit</label>
-                            <select
-                              name="unit"
-                              value={productForm.unit}
-                              onChange={handleProductChange}
-                            >
-                              <option value="">Select...</option>
-                              {unitOptions.map((u) => (
-                                <option key={u.value} value={u.value}>
-                                  {u.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Stock quantity</label>
-                            <input
-                              type="number"
-                              step="0.01"
-                              name="stock_qty"
-                              placeholder="200"
-                              value={productForm.stock_qty}
-                              onChange={handleProductChange}
-                            />
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Description</label>
-                            <textarea
-                              name="description"
-                              rows={3}
-                              placeholder="High quality DAP fertilizer"
-                              value={productForm.description}
-                              onChange={handleProductChange}
-                            />
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Active status</label>
-                            <div className="ag-checkbox-row">
-                              <input
-                                type="checkbox"
-                                name="is_active"
-                                checked={productForm.is_active}
-                                onChange={handleProductCheckboxChange}
-                              />
-                              <span>Available in marketplace</span>
-                            </div>
-                          </div>
-                          <div className="ag-input-group">
-                            <label>Product image</label>
-                            <input
-                              type="file"
-                              accept="image/*"
-                              onChange={handleProductImageChange}
-                            />
-                            {productImagePreview && (
-                              <div className="ag-image-preview">
-                                <img
-                                  src={productImagePreview}
-                                  alt="Product preview"
-                                />
-                                <span>Preview</span>
-                              </div>
-                            )}
-                            {productImageUploading && (
-                              <small style={{ color: "#888" }}>
-                                Uploading product image...
-                              </small>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="ag-form-actions">
-                          <button type="submit" className="btn-ag">
-                            <ImageIcon size={16} />
-                            {isProductEdit ? "Update product" : "Add product"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-outlined"
-                            onClick={resetProductForm}
-                          >
-                            <Wind size={16} />
-                            Clear
-                          </button>
-                        </div>
-                      </form>
-                    </div>
-                  </>
+                  </section>
                 )}
               </>
             ) : (
-              <div className="ag-loading">
-                <Package size={20} />
-                <p>Select a retailer card to manage its products.</p>
+              <div className="retail-state retail-catalog-idle">
+                <span className="retail-avatar"><Package size={22} aria-hidden="true" /></span>
+                <h2 id="retail-catalog-title">Retailer catalog</h2>
+                <p>Select a retailer to see its shop details, stock and products.</p>
               </div>
             )}
-          </aside>
-        </section>
+          </section>
+        </div>
 
-        {/* ========== CONFIRM MODAL ========== */}
-        {isConfirmOpen && (
-          <div className="ag-overlay">
-            <div className="ag-modal">
-              <AlertCircle size={32} style={{ color: "#C53030" }} />
-              <h3 style={{ marginTop: 16, marginBottom: 10 }}>
-                Confirm removal
-              </h3>
-              {confirmMode === "product" && productToDelete && (
-                <p>
-                  Are you sure you want to remove{" "}
-                  <strong>{productToDelete.product_name}</strong> from this
-                  retailer's catalog?
-                </p>
-              )}
-              <div
-                style={{
-                  display: "flex",
-                  marginTop: 24,
-                  justifyContent: "center",
-                  gap: 12,
-                }}
-              >
-                <button
-                  className="btn-ag cancel"
-                  type="button"
-                  onClick={() => {
-                    setIsConfirmOpen(false);
-                    setConfirmMode(null);
-                    setProductToDelete(null);
-                  }}
-                >
-                  <X size={16} />
-                  Cancel
-                </button>
-                <button
-                  className="btn-ag"
-                  type="button"
-                  onClick={() => {
-                    if (confirmMode === "product") handleDeleteProduct();
-                  }}
-                >
-                  <Trash2 size={16} />
-                  Yes, remove
-                </button>
-              </div>
-            </div>
+        <dialog
+          ref={deleteDialogRef}
+          className="ag-modal"
+          aria-labelledby="retail-delete-title"
+          onClose={() => setProductToDelete(null)}
+          onCancel={(event) => { if (deletingProduct) event.preventDefault(); }}
+        >
+          <h3 id="retail-delete-title">Remove product?</h3>
+          <p><strong>{productToDelete?.product_name}</strong> will be removed from this retailer’s catalog.</p>
+          <div className="ag-form-actions">
+            <button type="button" className="btn-outlined" disabled={deletingProduct} onClick={() => deleteDialogRef.current.close()}>
+              Cancel
+            </button>
+            <button type="button" className="retail-danger" disabled={deletingProduct} onClick={handleDeleteProduct}>
+              <Trash2 size={16} aria-hidden="true" />
+              {deletingProduct ? "Removing…" : "Remove product"}
+            </button>
           </div>
-        )}
+        </dialog>
       </div>
     </>
   );

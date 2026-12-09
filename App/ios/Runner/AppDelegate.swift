@@ -1,6 +1,7 @@
 import Flutter
 import UIKit
 import ImageIO
+import UserNotifications
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
@@ -8,6 +9,7 @@ import ImageIO
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    UNUserNotificationCenter.current().delegate = self as? UNUserNotificationCenterDelegate
     GeneratedPluginRegistrant.register(with: self)
     let registrar = registrar(forPlugin: "AgrhiNative")!
     let channel = FlutterMethodChannel(name: "app.agrhi.com/native", binaryMessenger: registrar.messenger())

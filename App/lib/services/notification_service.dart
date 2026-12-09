@@ -3,6 +3,7 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:timezone/data/latest.dart' as tz;
 import 'package:timezone/timezone.dart' as tz;
 
@@ -10,6 +11,7 @@ import 'package:agrhi/core/utils/routes.dart';
 import 'package:agrhi/app/navigation/navigation_service.dart';
 import 'package:agrhi/models/auth_result.dart';
 import 'package:agrhi/services/auth_service.dart';
+import 'package:agrhi/services/app_tip_schedule.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 
 class NotificationService {
@@ -26,50 +28,61 @@ class NotificationService {
   static bool _isInitialized = false;
   static final Random _random = Random();
 
-  static const int _engagementNotificationStartId = 9000;
-  static const int _engagementNotificationCount = 8;
+  static const _appTipsPreference = 'agrhi_app_tips_enabled';
+  static const _tipsChannelId = 'agrhi_app_tips';
+  static const _tipsChannelName = 'AGRHI App Tips';
+  static const _tipsChannelDescription = 'Occasional tips about using AGRHI';
+  // Crop reminders and other notifications use positive IDs.
+  static const _firstTipId = -9007;
+  static const _testTipId = -9008;
+  static Future<void> _tipOperations = Future.value();
 
-  static const List<Map<String, String>> _engagementMessages = [
-    {
-      'title': 'Hey, come take a look 👀',
-      'body': 'Something useful might be waiting for you in AGRHI.',
-    },
-    {
-      'title': 'Got a minute? 🌱',
-      'body': 'Open AGRHI and see what you can discover today.',
-    },
-    {
-      'title': 'Don\'t miss out 👋',
-      'body': 'There\'s always something worth checking in AGRHI.',
-    },
-    {
-      'title': 'A quick visit? ⚡',
-      'body': 'Your next useful find could be just one tap away.',
-    },
-    {
-      'title': 'AGRHI misses you 😄',
-      'body': 'Come back and see what\'s happening today.',
-    },
-    {
-      'title': 'Take a quick break ☕',
-      'body': 'Spend a minute exploring AGRHI.',
-    },
-    {
-      'title': 'Something for you ✨',
-      'body': 'Open AGRHI and explore what\'s available.',
-    },
-    {
-      'title': 'Been a while? 👀',
-      'body': 'Jump back into AGRHI and continue exploring.',
-    },
-    {
-      'title': 'What\'s new today? 🚀',
-      'body': 'Open AGRHI and take a quick look around.',
-    },
-    {
-      'title': 'One tap away 📱',
-      'body': 'AGRHI has plenty waiting to be explored.',
-    },
+  static const _legacyTipTitles = {
+    'Hey, come take a look 👀',
+    'Got a minute? 🌱',
+    "Don't miss out 👋",
+    'A quick visit? ⚡',
+    'AGRHI misses you 😄',
+    'Take a quick break ☕',
+    'Something for you ✨',
+    'Been a while? 👀',
+    "What's new today? 🚀",
+    'One tap away 📱',
+  };
+
+  static const _tips = [
+    (
+      'Check your farm forecast',
+      'See the local forecast in AGRHI before planning spraying or watering.',
+    ),
+    (
+      'Look up a farmer scheme',
+      'Search Subsidies by scheme or state and check the official application notice.',
+    ),
+    (
+      'Explore the Marketplace',
+      'Search for nearby farm products and agricultural supplies in AGRHI.',
+    ),
+    (
+      'Found a spot on a leaf?',
+      'Use Disease Detection to check a clear photo of the affected leaf.',
+    ),
+    (
+      'Keep track of your crops',
+      'Use Crop Care to record planting dates and see upcoming harvest reminders.',
+    ),
+    (
+      'Revisit a crop diagnosis',
+      'Open Detection History to review a previous result and its recommendations.',
+    ),
+    (
+      'Ask the AGRHI assistant',
+      'Describe your crop and what you are seeing for guidance on the next step.',
+    ),
+    (
+      'Connect with other growers',
+      'Visit Community to share a question or learn what other growers are trying.',
+    ),
   ];
 
   static Future<void>? _initialization;
@@ -91,7 +104,7 @@ class NotificationService {
     }
 
     const androidSettings = AndroidInitializationSettings(
-      '@mipmap/ic_launcher',
+      'ic_agrhi_notification',
     );
 
     const initializationSettings = InitializationSettings(
@@ -130,6 +143,15 @@ class NotificationService {
     );
 
     await androidPlugin?.createNotificationChannel(channel);
+
+    await androidPlugin?.createNotificationChannel(
+      const AndroidNotificationChannel(
+        _tipsChannelId,
+        _tipsChannelName,
+        description: _tipsChannelDescription,
+        importance: Importance.high,
+      ),
+    );
 
     _isInitialized = true;
 
@@ -222,128 +244,187 @@ class NotificationService {
     );
   }
 
-  static Future<void> scheduleGeneralEngagementNotifications() async {
+  static const _appTipDetails = NotificationDetails(
+    android: AndroidNotificationDetails(
+      _tipsChannelId,
+      _tipsChannelName,
+      channelDescription: _tipsChannelDescription,
+      importance: Importance.high,
+      priority: Priority.high,
+    ),
+    iOS: DarwinNotificationDetails(
+      presentAlert: true,
+      presentSound: true,
+      presentBanner: true,
+      presentList: true,
+    ),
+  );
+
+  static bool _isAppTipId(int id) =>
+      id >= _firstTipId && id < _firstTipId + AppTipSchedule.count;
+
+  static bool _isLegacyTip(PendingNotificationRequest request) =>
+      request.id >= 9000 &&
+      request.id < 9008 &&
+      request.payload == Routes.dashboard &&
+      _legacyTipTitles.contains(request.title);
+
+  static Future<T> _serializeTips<T>(Future<T> Function() work) {
+    final next = _tipOperations.then((_) => work());
+    _tipOperations = next.then<void>((_) {}, onError: (Object _) {});
+    return next;
+  }
+
+  static Future<bool> getAppTipsEnabled() async =>
+      (await SharedPreferences.getInstance()).getBool(_appTipsPreference) ??
+      true;
+
+  static Future<bool> appTipsCanAlert() => _appTipsAllowed(requireBanner: true);
+
+  static Future<bool> _appTipsAllowed({required bool requireBanner}) async {
     await _ensureInitialized();
+    final android = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    if (android != null) {
+      if (await android.areNotificationsEnabled() != true) return false;
+      final channels = await android.getNotificationChannels();
+      return channels?.every(
+            (channel) =>
+                channel.id != _tipsChannelId ||
+                channel.importance.value >=
+                    (requireBanner
+                        ? Importance.high.value
+                        : Importance.min.value),
+          ) ??
+          true;
+    }
 
-    await cancelGeneralEngagementNotifications();
+    final ios = _plugin
+        .resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin
+        >();
+    final settings = await ios?.checkPermissions();
+    if (settings == null) return false;
+    return requireBanner
+        ? settings.isAlertEnabled
+        : settings.isEnabled || settings.isProvisionalEnabled;
+  }
 
-    final now = tz.TZDateTime.now(tz.local);
+  static Future<void> _requestAppTipPermission() async {
+    final android = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    final ios = _plugin
+        .resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin
+        >();
+    await android?.requestNotificationsPermission();
+    await ios?.requestPermissions(alert: true, sound: true);
+  }
 
-    final possibleDays = List<int>.generate(29, (index) => index + 2)
-      ..shuffle(_random);
-
-    final selectedDays =
-        possibleDays.take(_engagementNotificationCount).toList()..sort();
-
-    final shuffledMessages = List<Map<String, String>>.from(_engagementMessages)
-      ..shuffle(_random);
-
-    const minuteOptions = [0, 15, 30, 45];
-
-    for (int i = 0; i < selectedDays.length; i++) {
-      final dayOffset = selectedDays[i];
-
-      final hour = 10 + _random.nextInt(11);
-
-      final minute = minuteOptions[_random.nextInt(minuteOptions.length)];
-
-      final scheduledDate = tz.TZDateTime(
-        tz.local,
-        now.year,
-        now.month,
-        now.day + dayOffset,
-        hour,
-        minute,
+  static Future<void> setAppTipsEnabled(bool enabled) =>
+      SessionCoordinator.instance.run(
+        () => _serializeTips(() async {
+          final preferences = await SharedPreferences.getInstance();
+          if (!await preferences.setBool(_appTipsPreference, enabled)) {
+            throw StateError('Could not save the app tips preference');
+          }
+          if (enabled) {
+            await _ensureInitialized();
+            await _requestAppTipPermission();
+            await _ensureTipSchedule();
+          } else {
+            await _cancelTips();
+          }
+        }),
       );
 
-      final message = shuffledMessages[i % shuffledMessages.length];
+  static Future<bool> sendTestAppTip() => SessionCoordinator.instance.run(
+    () => _serializeTips(() async {
+      await _ensureInitialized();
+      if (!await appTipsCanAlert()) await _requestAppTipPermission();
+      if (!await appTipsCanAlert()) return false;
+      await _plugin.show(
+        _testTipId,
+        'AGRHI notification test',
+        'Your device received an AGRHI app tip.',
+        _appTipDetails,
+        payload: Routes.dashboard,
+      );
+      return true;
+    }),
+  );
 
-      final notificationId = _engagementNotificationStartId + i;
+  static Future<void> ensureGeneralEngagementNotificationsScheduled() async {
+    try {
+      await SessionCoordinator.instance.run(
+        () => _serializeTips(_ensureTipSchedule),
+      );
+    } catch (error) {
+      debugPrint('App tips could not be scheduled (${error.runtimeType})');
+    }
+  }
 
-      try {
+  static Future<void> _ensureTipSchedule() async {
+    if (kIsWeb ||
+        (defaultTargetPlatform != TargetPlatform.android &&
+            defaultTargetPlatform != TargetPlatform.iOS)) {
+      return;
+    }
+    if (!await getAppTipsEnabled()) return;
+    await _ensureInitialized();
+    final pending = await _plugin.pendingNotificationRequests();
+    for (final request in pending.where(_isLegacyTip)) {
+      await _plugin.cancel(request.id);
+    }
+    // Keep the original dates as long as there's a batch in progress.
+    if (pending.any((request) => _isAppTipId(request.id))) return;
+    if (!await _appTipsAllowed(requireBanner: false)) return;
+
+    final dates = AppTipSchedule.build(tz.TZDateTime.now(tz.local), _random);
+    final messages = _tips.toList()..shuffle(_random);
+    try {
+      for (var i = 0; i < dates.length; i++) {
+        final (title, body) = messages[i];
         await _plugin.zonedSchedule(
-          notificationId,
-          message['title'],
-          message['body'],
-          scheduledDate,
-          _notificationDetails(),
+          _firstTipId + i,
+          title,
+          body,
+          dates[i],
+          _appTipDetails,
           androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
           uiLocalNotificationDateInterpretation:
               UILocalNotificationDateInterpretation.absoluteTime,
           payload: Routes.dashboard,
         );
-
-        debugPrint(
-          'AGRHI_ENGAGEMENT_SCHEDULED '
-          'id=$notificationId '
-          'date=$scheduledDate '
-          'title=${message['title']}',
-        );
-      } catch (e, stackTrace) {
-        debugPrint(
-          'AGRHI_ENGAGEMENT_SCHEDULE_FAILED '
-          'id=$notificationId '
-          'error=$e',
-        );
-
-        debugPrintStack(stackTrace: stackTrace);
       }
+    } catch (_) {
+      await _cancelScheduledTips();
+      rethrow;
     }
-
-    debugPrint(
-      'AGRHI_ENGAGEMENT_SETUP_DONE '
-      'count=${selectedDays.length}',
-    );
   }
 
-  static Future<void> ensureGeneralEngagementNotificationsScheduled() async {
+  static Future<void> _cancelTips() async {
     await _ensureInitialized();
+    final pending = await _plugin.pendingNotificationRequests();
+    for (final request in pending.where(_isLegacyTip)) {
+      await _plugin.cancel(request.id);
+    }
+    await _cancelScheduledTips();
+    await _plugin.cancel(_testTipId);
+  }
 
-    try {
-      final pending = await _plugin.pendingNotificationRequests();
-
-      final engagementPending = pending.where(
-        (notification) =>
-            notification.id >= _engagementNotificationStartId &&
-            notification.id <
-                _engagementNotificationStartId + _engagementNotificationCount,
-      );
-
-      final remaining = engagementPending.length;
-
-      debugPrint('AGRHI_ENGAGEMENT_PENDING count=$remaining');
-
-      if (remaining >= 3) {
-        return;
-      }
-
-      await scheduleGeneralEngagementNotifications();
-    } catch (e, stackTrace) {
-      debugPrint('AGRHI_ENGAGEMENT_ENSURE_FAILED error=$e');
-
-      debugPrintStack(stackTrace: stackTrace);
+  static Future<void> _cancelScheduledTips() async {
+    for (var i = 0; i < AppTipSchedule.count; i++) {
+      await _plugin.cancel(_firstTipId + i);
     }
   }
 
-  static Future<void> cancelGeneralEngagementNotifications() async {
-    await _ensureInitialized();
-
-    for (int i = 0; i < _engagementNotificationCount; i++) {
-      final id = _engagementNotificationStartId + i;
-
-      try {
-        await _plugin.cancel(id);
-      } catch (e) {
-        debugPrint(
-          'AGRHI_ENGAGEMENT_CANCEL_FAILED '
-          'id=$id '
-          'error=$e',
-        );
-      }
-    }
-
-    debugPrint('AGRHI_ENGAGEMENT_NOTIFICATIONS_CANCELLED');
-  }
+  static Future<void> cancelGeneralEngagementNotifications() =>
+      _serializeTips(_cancelTips);
 
   static Future<void> cancelNotification(int id) async {
     await _ensureInitialized();

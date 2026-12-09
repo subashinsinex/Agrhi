@@ -81,7 +81,7 @@ exports.addFarmerShopPlace = async (req, res) => {
     logger.error("addFarmerShopPlace - Error:", error);
     res
       .status(500)
-      .json({ message: "Error saving shop location", error: error.message });
+      .json({ message: "Error saving shop location" });
   }
 };
 
@@ -110,7 +110,7 @@ exports.getFarmerShopPlaces = async (req, res) => {
     logger.error("getFarmerShopPlaces - Error:", { farmerId, error });
     res
       .status(500)
-      .json({ message: "Error fetching shop places", error: error.message });
+      .json({ message: "Error fetching shop places" });
   }
 };
 
@@ -185,7 +185,7 @@ exports.createFarmProduct = async (req, res) => {
     logger.error("createFarmProduct - Error:", error);
     res
       .status(500)
-      .json({ message: "Error creating product", error: error.message });
+      .json({ message: "Error creating product" });
   }
 };
 
@@ -220,7 +220,6 @@ exports.getFarmProductsByFarmer = async (req, res) => {
       .json({
         success: false,
         message: "Error fetching products",
-        error: error.message,
       });
   }
 };
@@ -260,7 +259,7 @@ exports.getFarmProductById = async (req, res) => {
     logger.error("getFarmProductById - Error:", { id, error });
     res
       .status(500)
-      .json({ message: "Error fetching product", error: error.message });
+      .json({ message: "Error fetching product" });
   }
 };
 
@@ -310,7 +309,7 @@ exports.getAllFarmProducts = async (req, res) => {
     logger.error("getAllFarmProducts - Error:", error);
     res
       .status(500)
-      .json({ message: "Error fetching all products", error: error.message });
+      .json({ message: "Error fetching all products" });
   }
 };
 
@@ -364,7 +363,7 @@ exports.updateFarmProduct = async (req, res) => {
     logger.error("updateFarmProduct - Error:", { id, error });
     res
       .status(500)
-      .json({ message: "Error updating product", error: error.message });
+      .json({ message: "Error updating product" });
   }
 };
 
@@ -417,7 +416,6 @@ exports.toggleFarmProductStatus = async (req, res) => {
       .json({
         success: false,
         message: "Error updating product status",
-        error: error.message,
       });
   }
 };
@@ -510,7 +508,6 @@ exports.getNearbyFarmProducts = async (req, res) => {
       .status(500)
       .json({
         message: "Error fetching nearby products",
-        error: error.message,
       });
   }
 };

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Database, ShieldCheck, Trash2 } from "lucide-react";
+import { SERVER_ADDR } from "../constant";
 import { DELETE_ACCOUNT_PATH } from "../data/publicPages";
 import usePageMetadata from "../hooks/usePageMetadata";
 import { AccountIntro, AccountNavigation, AccountSupport } from "./public/AccountPage";
@@ -19,6 +20,25 @@ const deletedData = [
   "Other personal information associated with your account",
 ];
 
+const receiptKey = "agrhi.deletion.receipt";
+const deletionApi = "/api/account-deletion";
+const requestLabels = {
+  queued: "Queued. You can cancel until processing starts.",
+  processing: "Processing. Account deletion has started.",
+  cleanup: "Cleaning up. The account has been removed and file cleanup is in progress.",
+  completed: "Completed. Your account deletion request has been fulfilled.",
+  canceled: "Canceled. This request will no longer be processed.",
+};
+
+function savedReceipt() {
+  try {
+    const value = window.sessionStorage.getItem(receiptKey);
+    return /^[a-f0-9]{64}$/.test(value || "") ? value : "";
+  } catch {
+    return "";
+  }
+}
+
 export default function DeleteAccount() {
   usePageMetadata({
     title: "Delete AGRHI Account — Account and Data Request",
@@ -28,11 +48,12 @@ export default function DeleteAccount() {
 
   const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
-  const [step, setStep] = useState("start");
+  const [receipt, setReceipt] = useState(savedReceipt);
+  const [step, setStep] = useState(receipt ? "status" : "start");
   const [otp, setOtp] = useState("");
   const [grant, setGrant] = useState("");
   const [confirmed, setConfirmed] = useState(false);
-  const [receipt, setReceipt] = useState("");
+  const [resendSeconds, setResendSeconds] = useState(0);
   const [request, setRequest] = useState(null);
   const [status, setStatus] = useState({
     type: "",
@@ -47,11 +68,18 @@ export default function DeleteAccount() {
     activeField.current?.focus();
   }, [step]);
 
+  useEffect(() => {
+    if (step !== "verify" || resendSeconds === 0) return;
+    const timer = window.setTimeout(() => setResendSeconds((seconds) => seconds - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [step, resendSeconds]);
+
   async function post(url, body) {
-    const response = await fetch(url, {
+    const response = await fetch(`${SERVER_ADDR || ""}${url}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       cache: "no-store",
+      credentials: "omit",
       redirect: "error",
       body: JSON.stringify(body),
     });
@@ -60,6 +88,27 @@ export default function DeleteAccount() {
       throw new Error(data?.message || "Unable to complete this step. Please try again.");
     }
     return data;
+  }
+
+  async function sendCode() {
+    const data = await post("/api/users/delete-account-request", { email: email.trim() });
+    setOtp("");
+    setResendSeconds(data.cooldownSeconds || 60);
+    setStatus({ type: "success", message: data.message });
+    setStep("verify");
+  }
+
+  async function resendCode() {
+    setLoading(true);
+    setStatus({ type: "", message: "" });
+    try {
+      await sendCode();
+      activeField.current?.focus();
+    } catch (error) {
+      setStatus({ type: "error", message: error.message });
+    } finally {
+      setLoading(false);
+    }
   }
 
   const handleSubmit = async (e) => {
@@ -75,17 +124,20 @@ export default function DeleteAccount() {
       setLoading(true);
 
       if (step === "start") {
-        const data = await post("/api/users/delete-account-request", { email: email.trim() });
-        setStatus({ type: "success", message: data.message });
-        setStep("verify");
+        await sendCode();
       } else if (step === "verify") {
-        const data = await post("/api/account-deletion/public/verify", { email: email.trim(), otp });
+        const data = await post(`${deletionApi}/public/verify`, { email: email.trim(), otp });
         setGrant(data.verificationToken);
         setOtp("");
         setConfirmed(false);
         setStep("confirm");
       } else if (step === "confirm") {
-        const data = await post("/api/account-deletion/public/confirm", { verificationToken: grant, confirmed });
+        const data = await post(`${deletionApi}/public/confirm`, { verificationToken: grant, confirmed });
+        try {
+          window.sessionStorage.setItem(receiptKey, data.receipt);
+        } catch {
+          // The receipt can still be copied when browser storage is unavailable.
+        }
         setReceipt(data.receipt);
         setRequest(data);
         setGrant("");
@@ -93,7 +145,7 @@ export default function DeleteAccount() {
         setStep("status");
         setStatus({ type: "success", message: "Your verified deletion request was accepted." });
       } else {
-        setRequest(await post("/api/account-deletion/status", { receipt }));
+        setRequest(await post(`${deletionApi}/status`, { receipt: receipt.trim() }));
       }
     } catch (error) {
       setStatus({
@@ -110,12 +162,17 @@ export default function DeleteAccount() {
   async function cancel() {
     if (loading) return;
     setLoading(true);
+    setStatus({ type: "", message: "" });
     try {
-      setRequest(await post("/api/account-deletion/cancel", { receipt }));
+      setRequest(await post(`${deletionApi}/cancel`, { receipt: receipt.trim() }));
       setStatus({ type: "success", message: "Your request was canceled." });
     } catch (error) {
       setStatus({ type: "error", message: error.message });
-      try { setRequest(await post("/api/account-deletion/status", { receipt })); } catch {}
+      try {
+        setRequest(await post(`${deletionApi}/status`, { receipt: receipt.trim() }));
+      } catch {
+        setRequest(null);
+      }
     } finally {
       setLoading(false);
     }
@@ -169,7 +226,7 @@ export default function DeleteAccount() {
                     onChange={(event) => setEmail(event.target.value)}
                     autoComplete="email"
                     aria-describedby="deletion-email-note"
-                    readOnly={step === "verify"}
+                    readOnly={step === "verify" || loading}
                     required
                   />
                   <p id="deletion-email-note">Your email address will only be used to identify and verify the AGRHI account related to this deletion request.</p>
@@ -180,6 +237,7 @@ export default function DeleteAccount() {
                   <label htmlFor="deletion-otp">Verification code</label>
                   <input ref={activeField} id="deletion-otp" value={otp} onChange={(event) => setOtp(event.target.value)}
                     autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} required />
+                  <p>Codes expire after 10 minutes. Check your spam folder if the email hasn’t arrived.</p>
                 </div>
               )}
               {step === "confirm" && (
@@ -195,15 +253,16 @@ export default function DeleteAccount() {
                     <input ref={activeField} id="deletion-receipt" type="password" value={receipt} onChange={(event) => {
                       setReceipt(event.target.value);
                       setRequest(null);
-                    }} autoComplete="off" required />
+                    }} autoComplete="off" readOnly={loading} aria-describedby="deletion-receipt-note" required />
+                    <p id="deletion-receipt-note">Keep this receipt private. Copy it to check status or cancel from another browser.</p>
                   </div>
                   {request && (
                     <>
-                      <p className="deletion-status" role="status">Status {request.state}. {request.needsAttention ? "Cleanup will be retried." : ""}</p>
+                      <p className="deletion-status" role="status">{requestLabels[request.state]} {request.needsAttention && request.state !== "completed" ? "Processing will be retried." : ""}</p>
                       <div className="deletion-actions">
                         <button type="button" className="home-button home-button--secondary" onClick={async () => {
                           try {
-                            await navigator.clipboard.writeText(receipt);
+                            await navigator.clipboard.writeText(receipt.trim());
                             setStatus({ type: "success", message: "Private receipt copied." });
                           } catch {
                             setStatus({ type: "error", message: "Could not copy the receipt on this device." });
@@ -223,13 +282,18 @@ export default function DeleteAccount() {
                     start: "Send verification code", verify: "Verify account", confirm: "Confirm permanent deletion", status: "Check request status",
                   }[step]}
                 </button>
-                {step !== "confirm" && (
-                  <button type="button" className="home-button home-button--secondary" disabled={loading} onClick={() => {
-                    setStatus({ type: "", message: "" });
-                    setStep(step === "start" ? "status" : "start");
-                    setOtp("");
-                  }}>{step === "start" ? "Check an existing request" : "Start a new request"}</button>
+                {step === "verify" && (
+                  <button type="button" className="home-button home-button--secondary" disabled={loading || resendSeconds > 0} onClick={resendCode}>
+                    {resendSeconds > 0 ? `Resend code in ${resendSeconds}s` : "Resend code"}
+                  </button>
                 )}
+                <button type="button" className="home-button home-button--secondary" disabled={loading} onClick={() => {
+                  setStatus({ type: "", message: "" });
+                  setStep(step === "start" ? "status" : "start");
+                  setOtp("");
+                  setGrant("");
+                  setConfirmed(false);
+                }}>{step === "start" ? "Check an existing request" : step === "verify" ? "Change email" : "Start a new request"}</button>
               </div>
               {status.message && (
                 <div role={status.type === "error" ? "alert" : "status"} className="deletion-status" data-error={status.type === "error"}>

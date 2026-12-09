@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { Pool } = require('pg');
 const deletion = require('./accountDeletionServices');
 
 const ownedImageQueries = [
@@ -12,7 +13,7 @@ const imageConsumers = ['farmer_products', 'retailer_products', 'retailers', 'di
 const safeStoragePath = /^\/uploads\/((?:profile_images|product_image|shop_images|images|community\/(?:images|thumbnails|videos\/(?:raw|compressed)))\/[a-z0-9_.-]+)$/i;
 const safelyLogged = new Set(['unsupported_media', 'unverified_storage', 'unverified_inventory']);
 const inventory = {
-  users_auth: ['user_terms_acceptances','user_details','community_posts','post_comments','post_likes','farms','user_crops',
+  users_auth: ['user_terms_acceptances','user_details','community_follows','community_posts','post_comments','post_likes','farms','user_crops',
     'disease_analysis_results','farmer_products','farmer_shop_place','retailers','feedback','chat_sessions',
     'password_reset_tokens','email_otp_verifications','content_reports','content_moderation','moderation_actions',
     'moderation_settings','user_blocks','user_reports','user_moderation_cases','user_moderation_actions',
@@ -34,7 +35,7 @@ const inventory = {
 
 async function assertInventory(client) {
   const { rows } = await client.query(
-    `SELECT parent.relname AS parent,child.relname AS child,n.nspname AS schema
+    `SELECT parent.relname AS parent,child.relname AS child,n.nspname AS schema,c.confdeltype AS delete_action
      FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class parent ON parent.oid=c.confrelid
      JOIN pg_catalog.pg_class child ON child.oid=c.conrelid
      JOIN pg_catalog.pg_namespace n ON n.oid=child.relnamespace
@@ -42,7 +43,8 @@ async function assertInventory(client) {
        SELECT to_regclass('public.'||name) FROM unnest($1::text[]) AS names(name)
      )`, [Object.keys(inventory)],
   );
-  if (rows.some(row => row.schema !== 'public' || !inventory[row.parent].includes(row.child))) {
+  if (rows.some(row => row.schema !== 'public' || !inventory[row.parent].includes(row.child) ||
+      (row.child === 'community_follows' && row.delete_action !== 'c'))) {
     throw Object.assign(new Error('Unverified data dependency'), { code: 'unverified_inventory' });
   }
 }
@@ -219,7 +221,7 @@ async function cleanup(client, request, root) {
   }
 }
 
-async function processNext({ root, sendCompletion }) {
+async function processNext({ root, sendCompletion, pool }) {
   if (!deletion.workerConfigured()) return false;
   return deletion.transaction(async client => {
     const selected = await client.query(
@@ -231,6 +233,8 @@ async function processNext({ root, sendCompletion }) {
     if (!request) return false;
     await client.query('SAVEPOINT deletion_step');
     try {
+      // Fail a step if the worker role would silently miss rows because of RLS.
+      await client.query('SET LOCAL row_security = off');
       if (request.state === 'queued') await claim(client, request.id, request.user_id, root);
       if (request.state === 'processing') await removeRecords(client, request);
       if (request.state === 'cleanup') await cleanup(client, request, root);
@@ -251,19 +255,22 @@ async function processNext({ root, sendCompletion }) {
       );
     }
     return true;
-  });
+  }, pool);
 }
 
 function startWorker(sendCompletion, reportFailure) {
   if (!deletion.workerConfigured()) return;
   const root = process.env.AGRHI_DELETION_UPLOAD_ROOT;
+  const connectionString = process.env.AGRHI_DELETION_WORKER_DATABASE_URL;
+  const pool = connectionString ? new Pool({ connectionString, max: 1 }) : undefined;
+  pool?.on('error', reportFailure);
   let running = false;
   let nextHousekeeping = 0;
   const tick = setInterval(async () => {
     if (running) return;
     running = true;
     try {
-      await processNext({ root, sendCompletion });
+      await processNext({ root, sendCompletion, pool });
       if (Date.now() >= nextHousekeeping) {
         nextHousekeeping = Date.now() + 3600_000;
         await deletion.transaction(async client => {
@@ -271,7 +278,7 @@ function startWorker(sendCompletion, reportFailure) {
           await client.query('DELETE FROM account_deletion_challenges WHERE expires_at<=now()');
           await client.query(`DELETE FROM account_deletion_requests WHERE state IN ('completed','canceled')
             AND contact_sealed IS NULL AND updated_at<=now()-interval '30 days'`);
-        });
+        }, pool);
       }
     } catch {
       reportFailure();

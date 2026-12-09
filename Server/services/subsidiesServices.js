@@ -1,184 +1,163 @@
+const { randomUUID } = require("node:crypto");
 const pool = require("../db/database");
-const { v4: uuidv4 } = require("uuid");
-const logger = require("../utils/logger");
+const { readSubsidyDescription, writeSubsidyDescription } = require("../utils/subsidyDescription");
 
-// Generate unique UUID for table
-async function generateUniqueId(client, tableName, idColumn) {
-  logger.info("Generating unique ID", { tableName, idColumn });
-  let id, exists;
-  do {
-    id = uuidv4();
-    const check = await client.query(
-      `SELECT 1 FROM ${tableName} WHERE ${idColumn} = $1`,
-      [id],
-    );
-    exists = check.rowCount > 0;
-  } while (exists);
-  logger.info("Generated unique ID", id);
-  return id;
+const indiaDateFormat = new Intl.DateTimeFormat("en", {
+  timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit",
+});
+const dateFormat = new Intl.DateTimeFormat("en-IN", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+
+function catalogError(status, message) {
+  return Object.assign(new Error(message), { status });
 }
 
-// Get all subsidies with state names
-async function getSubsidies() {
-  logger.info("Fetching all subsidies");
-  const sql = `
+function normalizeDate(value) {
+  if (value == null || value === "") return null;
+  if (typeof value !== "string" || !/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw catalogError(400, "Application dates must use YYYY-MM-DD.");
+  }
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.valueOf()) || parsed.toISOString().slice(0, 10) !== value) {
+    throw catalogError(400, "Enter a valid application date.");
+  }
+  return value;
+}
+
+function formatTiming(row) {
+  const date = value => dateFormat.format(new Date(value));
+  const timing = [];
+  if (row.application_opens_on && row.application_closes_on) {
+    timing.push(`Applications: ${date(row.application_opens_on)} to ${date(row.application_closes_on)} (India time).`);
+  } else if (row.application_opens_on) {
+    timing.push(`Applications open ${date(row.application_opens_on)} (India time).`);
+  } else if (row.application_closes_on) {
+    timing.push(`Apply by ${date(row.application_closes_on)} (India time).`);
+  }
+  if (row.availability_note) timing.push(row.availability_note);
+  return [...timing, row.description].filter(Boolean).join("\n\n");
+}
+
+async function fetchCatalog() {
+  const { rows } = await pool.query(`
     SELECT s.id, s.title, s.description, s.link, st.state_name, s.state_id
     FROM subsidies s
     LEFT JOIN state st ON s.state_id = st.state_id
-    ORDER BY s.id;
-  `;
-
-  try {
-    const result = await pool.query(sql);
-    logger.info("Fetched subsidies count:", result.rowCount);
-    return result.rows;
-  } catch (error) {
-    logger.error("Error fetching subsidies:", error);
-    throw error;
-  }
+    ORDER BY s.title, s.id
+  `);
+  const parts = Object.fromEntries(indiaDateFormat.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+  const today = `${parts.year}-${parts.month}-${parts.day}`;
+  return rows.map(row => {
+    const details = readSubsidyDescription(row.description);
+    let status = "published";
+    if (details.archive_reason) status = "archived";
+    else if (details.application_closes_on && details.application_closes_on < today) status = "expired";
+    else if (details.application_opens_on && details.application_opens_on > today) status = "upcoming";
+    return { ...row, ...details, catalog_status: status };
+  });
 }
 
-// Create new subsidy with state lookup
-async function postSubsidy(newSubsidy) {
-  const client = await pool.connect();
-  logger.info("Creating subsidy", { state_name: newSubsidy.state_name });
+async function getSubsidies() {
+  const rows = await fetchCatalog();
+  return rows
+    .filter(row => row.catalog_status === "published" || row.catalog_status === "upcoming")
+    .map(({ archive_reason, ...row }) => ({ ...row, description: formatTiming(row) }));
+}
 
-  try {
-    await client.query("BEGIN");
+function getAdminSubsidies() {
+  return fetchCatalog();
+}
 
-    // Lookup state_id from state_name
-    const stateRes = await client.query(
-      "SELECT state_id FROM state WHERE state_name = $1",
-      [newSubsidy.state_name],
-    );
+async function getStateId(client, stateName) {
+  const { rows } = await client.query("SELECT state_id FROM state WHERE state_name = $1", [stateName]);
+  if (rows.length !== 1) throw catalogError(400, "Choose a valid state or Central.");
+  return rows[0].state_id;
+}
 
-    logger.info("State lookup for subsidy", {
-      state_name: newSubsidy.state_name,
-      found: stateRes.rowCount > 0,
-    });
+function normalizeSubsidy(subsidy) {
+  const title = typeof subsidy.title === "string" ? subsidy.title.trim() : "";
+  const description = typeof subsidy.description === "string" ? subsidy.description.trim() : "";
+  if (!title || title.length > 250 || !description) {
+    throw catalogError(400, "Enter a title of up to 250 characters and a description.");
+  }
 
-    if (stateRes.rowCount === 0) {
-      throw new Error("Invalid state name");
-    }
-    const state_id = stateRes.rows[0].state_id;
+  let url;
+  try { url = new URL(subsidy.link); } catch {}
+  if (!url || url.protocol !== "https:" || url.username || url.password) {
+    throw catalogError(400, "Enter an official HTTPS link.");
+  }
 
-    // Generate unique subsidy ID
-    const id = await generateUniqueId(client, "subsidies", "id");
+  const opensOn = normalizeDate(subsidy.application_opens_on);
+  const closesOn = normalizeDate(subsidy.application_closes_on);
+  if (opensOn && closesOn && opensOn > closesOn) {
+    throw catalogError(400, "The application deadline must be on or after the opening date.");
+  }
+  const availabilityNote = typeof subsidy.availability_note === "string" ? subsidy.availability_note.trim() : "";
+  return {
+    title, description, link: url.href, application_opens_on: opensOn,
+    application_closes_on: closesOn, availability_note: availabilityNote || null,
+  };
+}
 
-    // Insert subsidy
+function postSubsidy(subsidy) {
+  return pool.accountTransaction(async client => {
+    const details = normalizeSubsidy(subsidy);
+    const stateId = await getStateId(client, subsidy.state_name);
+    const id = randomUUID();
     await client.query(
-      `INSERT INTO subsidies (id, title, description, state_id, link, created_at)
-       VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)`,
-      [id, newSubsidy.title, newSubsidy.description, state_id, newSubsidy.link],
+      `INSERT INTO subsidies (title, description, link, state_id, id, created_at)
+       VALUES ($1,$2,$3,$4,$5,CURRENT_TIMESTAMP)`,
+      [details.title, writeSubsidyDescription(details.description, details), details.link, stateId, id],
     );
-
-    await client.query("COMMIT");
-    logger.info("Subsidy created successfully", { id });
-    return { message: "Subsidy created successfully", id: id };
-  } catch (error) {
-    logger.error("Error creating subsidy", error);
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return { message: "Subsidy created successfully", id };
+  });
 }
 
-// Update existing subsidy
-async function putSubsidy(subsidy_id, updatedSubsidy) {
-  const client = await pool.connect();
-  logger.info("Updating subsidy", { subsidy_id });
-
-  try {
-    await client.query("BEGIN");
-
-    // Lookup state_id from state_name
-    const stateRes = await client.query(
-      "SELECT state_id FROM state WHERE state_name = $1",
-      [updatedSubsidy.state_name],
+function putSubsidy(id, subsidy) {
+  return pool.accountTransaction(async client => {
+    const { rows: [existing] } = await client.query(
+      "SELECT description FROM subsidies WHERE id=$1 FOR UPDATE", [id],
     );
-
-    logger.info("State lookup for subsidy update", {
-      state_name: updatedSubsidy.state_name,
-      found: stateRes.rowCount > 0,
-    });
-
-    if (stateRes.rowCount === 0) {
-      throw new Error("Invalid state name");
-    }
-    const state_id = stateRes.rows[0].state_id;
-
+    if (!existing) throw catalogError(404, "Subsidy not found.");
+    const previous = readSubsidyDescription(existing.description);
+    const details = normalizeSubsidy({ ...previous, ...subsidy });
+    const stateId = await getStateId(client, subsidy.state_name);
     await client.query(
-      `UPDATE subsidies
-         SET title = $1, description = $2, state_id = $3, link = $4
-         WHERE id = $5`,
-      [
-        updatedSubsidy.title,
-        updatedSubsidy.description,
-        state_id,
-        updatedSubsidy.link,
-        subsidy_id,
-      ],
+      "UPDATE subsidies SET title=$1, description=$2, link=$3, state_id=$4 WHERE id=$5",
+      [details.title, writeSubsidyDescription(details.description, {
+        ...details, archive_reason: previous.archive_reason,
+      }), details.link, stateId, id],
     );
-
-    await client.query("COMMIT");
-    logger.info("Subsidy updated successfully", { subsidy_id });
-    return { message: "Subsidy updated successfully" };
-  } catch (error) {
-    logger.error("Error updating subsidy", { subsidy_id, error });
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return { message: "Subsidy updated successfully", id };
+  });
 }
 
-// Delete subsidy by ID
-async function deleteSubsidy(subsidy_id) {
-  const client = await pool.connect();
-  logger.info("Deleting subsidy", { subsidy_id });
-
-  try {
-    await client.query("BEGIN");
-    const result = await client.query("DELETE FROM subsidies WHERE id = $1", [
-      subsidy_id,
+function setArchiveReason(id, reason) {
+  return pool.accountTransaction(async client => {
+    const { rows: [row] } = await client.query("SELECT description FROM subsidies WHERE id=$1 FOR UPDATE", [id]);
+    if (!row) throw catalogError(404, "Subsidy not found.");
+    const details = readSubsidyDescription(row.description);
+    await client.query("UPDATE subsidies SET description=$2 WHERE id=$1", [
+      id, writeSubsidyDescription(details.description, { ...details, archive_reason: reason }),
     ]);
-
-    await client.query("COMMIT");
-    logger.info("Subsidy deleted successfully", {
-      subsidy_id,
-      deletedRows: result.rowCount,
-    });
-    return { message: "Subsidy deleted successfully" };
-  } catch (error) {
-    logger.error("Error deleting subsidy", { subsidy_id, error });
-    await client.query("ROLLBACK");
-    throw error;
-  } finally {
-    client.release();
-  }
+    return { message: reason ? "Subsidy archived successfully" : "Subsidy restored successfully" };
+  });
 }
 
-// Get all state names for dropdowns
+function deleteSubsidy(id) {
+  return setArchiveReason(id, "Archived by an administrator.");
+}
+
+function restoreSubsidy(id) {
+  return setArchiveReason(id, null);
+}
+
 async function getStateNames() {
-  logger.info("Fetching state names");
-
-  try {
-    const result = await pool.query(
-      "SELECT state_name FROM state ORDER BY state_name",
-    );
-    logger.info("Fetched state names count:", result.rowCount);
-    return result.rows;
-  } catch (error) {
-    logger.error("Error fetching state names:", error);
-    throw error;
-  }
+  return (await pool.query("SELECT state_name FROM state ORDER BY state_name")).rows;
 }
 
-module.exports = {
-  getSubsidies,
-  postSubsidy,
-  putSubsidy,
-  deleteSubsidy,
-  getStateNames,
-};
+module.exports = { getSubsidies, getAdminSubsidies, postSubsidy, putSubsidy, deleteSubsidy, restoreSubsidy, getStateNames };

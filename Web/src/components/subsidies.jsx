@@ -7,23 +7,21 @@ import { Search, Plus, Trash2, Edit, ExternalLink, MapPin } from "lucide-react";
 import { SERVER_ADDR } from "../constant";
 
 const apiBase = `${SERVER_ADDR}/api/subsidies`;
-
-// --- State mapping logic is now handled by the backend's JOIN query ---
+const emptyForm = {
+  id: "", title: "", description: "", state_name: "", link: "",
+  application_opens_on: "", application_closes_on: "", availability_note: "",
+};
+const catalogueLabels = { published: "Published", upcoming: "Upcoming", expired: "Expired", archived: "Archived" };
+const displayDate = new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeZone: "UTC" });
 
 const Subsidies = () => {
   const [view, setView] = useRecordView("subsidies");
   const [subsidies, setSubsidies] = useState([]);
   const [q, setQ] = useState("");
+  const [catalogueView, setCatalogueView] = useState("current");
   const [showForm, setShowForm] = useState(false);
   const [selectedSubsidy, setSelectedSubsidy] = useState(null);
-  // Note: The subsidy object fetched from the backend now includes 'name' (state name)
-  const [form, setForm] = useState({
-    id: "",
-    title: "",
-    description: "",
-    state_name: "",
-    link: "",
-  });
+  const [form, setForm] = useState(emptyForm);
   const [formEdit, setFormEdit] = useState(false);
   const [msg, setMsg] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
@@ -45,12 +43,11 @@ const Subsidies = () => {
       return;
     }
     try {
-      const res = await axiosInstance.get(apiBase + "/getSubsidy", {
+      const res = await axiosInstance.get(apiBase + "/admin/catalog", {
         headers: { Authorization: `Bearer ${access_token}` },
       });
       // The data structure here is assumed to be [{..., state_id: "X", name: "State Name"}, ...]
       setSubsidies(res.data || []);
-      setMsg(""); // Clear status message after successful fetch
     } catch (e) {
       setErrorMsg(
         "Could not load subsidies: " + (e.response?.data?.message || e.message)
@@ -76,7 +73,7 @@ const Subsidies = () => {
   const handleSearch = (e) => setQ(e.target.value);
 
   const resetForm = (show = false) => {
-    setForm({ id: "", title: "", description: "", state_name: "", link: "" });
+    setForm(emptyForm);
     setFormEdit(false);
     setShowForm(show);
     setMsg("");
@@ -90,7 +87,12 @@ const Subsidies = () => {
 
   const openEditForm = (sub) => {
     // Note: 'sub' now includes 'name' property from the backend
-    setForm({ ...sub });
+    setForm({
+      ...sub,
+      application_opens_on: sub.application_opens_on || "",
+      application_closes_on: sub.application_closes_on || "",
+      availability_note: sub.availability_note || "",
+    });
     setFormEdit(true);
     setShowForm(true);
     setSelectedSubsidy(null); // Close detail view when opening edit form
@@ -121,6 +123,9 @@ const Subsidies = () => {
         description: form.description,
         state_name: form.state_name,
         link: form.link,
+        application_opens_on: form.application_opens_on || null,
+        application_closes_on: form.application_closes_on || null,
+        availability_note: form.availability_note,
       };
 
       if (formEdit) {
@@ -132,16 +137,15 @@ const Subsidies = () => {
             headers: { Authorization: `Bearer ${access_token}` },
           }
         );
-        setMsg("Subsidy updated successfully!");
       } else {
         // Add new subsidy
         await axiosInstance.post(apiBase + "/postSubsidy", dataToSend, {
           headers: { Authorization: `Bearer ${access_token}` },
         });
-        setMsg("Subsidy added successfully!");
       }
-      fetchSubs();
       resetForm(false);
+      setMsg(formEdit ? "Subsidy updated." : "Subsidy added.");
+      await fetchSubs();
     } catch (err) {
       setErrorMsg(
         "Failed to save subsidy: " +
@@ -176,27 +180,41 @@ const Subsidies = () => {
           headers: { Authorization: `Bearer ${access_token}` },
         }
       );
-      // Optimistically update the list
-      setSubsidies((prevSubs) =>
-        prevSubs.filter((s) => s.id !== subsidyToDelete.id)
-      );
-      setMsg(`Subsidy "${subsidyToDelete.title}" deleted successfully.`);
+      await fetchSubs();
+      setMsg(`Archived "${subsidyToDelete.title}".`);
     } catch (err) {
       setErrorMsg(
-        "Delete failed: " + (err.response?.data?.message || err.message)
+        "Archive failed: " + (err.response?.data?.message || err.message)
       );
     } finally {
       setSubsidyToDelete(null);
     }
   };
 
+  const restoreSubsidy = async (subsidy) => {
+    setErrorMsg("");
+    try {
+      await axiosInstance.post(apiBase + `/restoreSubsidy/${subsidy.id}`, null, {
+        headers: { Authorization: `Bearer ${access_token}` },
+      });
+      setSelectedSubsidy(null);
+      await fetchSubs();
+      setMsg(`Restored "${subsidy.title}".`);
+    } catch (err) {
+      setErrorMsg("Restore failed: " + (err.response?.data?.message || err.message));
+    }
+  };
+
   // --- Filtering Logic ---
 
   const filteredSubs = useMemo(() => {
-    if (!q) return subsidies;
+    const category = subsidies.filter(s => catalogueView === "current"
+      ? s.catalog_status === "published" || s.catalog_status === "upcoming"
+      : s.catalog_status === catalogueView);
+    if (!q) return category;
     const lowerCaseQ = q.toLowerCase();
 
-    return subsidies.filter(
+    return category.filter(
       (s) =>
         String(s.title ?? "")
           .toLowerCase()
@@ -213,7 +231,7 @@ const Subsidies = () => {
           .toLowerCase()
           .includes(lowerCaseQ)
     );
-  }, [subsidies, q]); // Removed getStateName from dependency array as it's gone
+  }, [subsidies, q, catalogueView]);
 
   // --- Styles ---
 
@@ -583,13 +601,26 @@ const Subsidies = () => {
               </a>
             </p>
           )}
+          <p><strong>Status</strong> {catalogueLabels[subsidy.catalog_status]}</p>
+          {subsidy.application_opens_on && (
+            <p><strong>Applications open</strong> {displayDate.format(new Date(subsidy.application_opens_on))}</p>
+          )}
+          {subsidy.application_closes_on && (
+            <p><strong>Application deadline</strong> {displayDate.format(new Date(subsidy.application_closes_on))} (India time)</p>
+          )}
+          {subsidy.availability_note && <p>{subsidy.availability_note}</p>}
+          {subsidy.archive_reason && <p><strong>Archive reason</strong> {subsidy.archive_reason}</p>}
         </div>
 
         <div className="modal-actions modal-actions-start">
           <div>
-            <button className="delete-btn" onClick={() => onDelete(subsidy)}>
-              <Trash2 size={16} /> Delete
-            </button>
+            {subsidy.catalog_status === "archived" ? (
+              <button className="action-btn" onClick={() => restoreSubsidy(subsidy)}>Restore</button>
+            ) : (
+              <button className="delete-btn" onClick={() => onDelete(subsidy)}>
+                <Trash2 size={16} /> Archive
+              </button>
+            )}
           </div>
           <div>
             <button
@@ -635,7 +666,16 @@ const Subsidies = () => {
       {msg && <div className="status-msg">{msg}</div>}
       {errorMsg && <div className="error-msg">{errorMsg}</div>}
 
-      <RecordViewBar title="Subsidy programmes" count={filteredSubs.length} view={view} onChange={setView} />
+      <RecordViewBar title="Subsidy programmes" count={filteredSubs.length} view={view} onChange={setView}>
+        <label className="admin-product-sort">
+          Catalogue
+          <select value={catalogueView} onChange={(event) => setCatalogueView(event.target.value)}>
+            <option value="current">Published and upcoming</option>
+            <option value="expired">Expired</option>
+            <option value="archived">Archived</option>
+          </select>
+        </label>
+      </RecordViewBar>
       {/* Subsidy Card Grid */}
       <div className="subsidy-card-grid admin-records" data-view={view}>
         {filteredSubs.length === 0 && (
@@ -665,6 +705,9 @@ const Subsidies = () => {
 
             {/* Truncated description */}
             <div className="card-description">{s.description}</div>
+            {s.application_closes_on && (
+              <small>{s.catalog_status === "expired" ? "Application period ended " : "Apply by "}{displayDate.format(new Date(s.application_closes_on))}</small>
+            )}
 
             {/* START: Display State Name (now included in subsidy object) */}
             <div
@@ -766,14 +809,31 @@ const Subsidies = () => {
               </div>
 
               <div className="form-group">
-                <label>Link (URL)</label>
+                <label htmlFor="subsidy-link">Official link</label>
                 <input
+                  id="subsidy-link"
                   name="link"
                   type="url"
                   value={form.link}
                   onChange={handleChange}
-                  placeholder="e.g., https://example.com/details"
+                  required
                 />
+              </div>
+              <div className="form-group">
+                <label htmlFor="subsidy-opens">Application opening date (optional)</label>
+                <input id="subsidy-opens" type="date" name="application_opens_on"
+                  value={form.application_opens_on} onChange={handleChange} />
+              </div>
+              <div className="form-group">
+                <label htmlFor="subsidy-closes">Application deadline in India time (optional)</label>
+                <input id="subsidy-closes" type="date" name="application_closes_on"
+                  min={form.application_opens_on || undefined}
+                  value={form.application_closes_on} onChange={handleChange} />
+              </div>
+              <div className="form-group">
+                <label htmlFor="subsidy-availability">Programme period or local application details (optional)</label>
+                <textarea id="subsidy-availability" name="availability_note"
+                  value={form.availability_note} onChange={handleChange} />
               </div>
               <div className="modal-actions">
                 <button
@@ -796,18 +856,16 @@ const Subsidies = () => {
       {isConfirmOpen && subsidyToDelete && (
         <div className="delete-modal-overlay">
           <div className="modal delete-modal-content">
-            <h3>Confirm Deletion</h3>
+            <h3>Archive subsidy?</h3>
             <p>
-              Are you sure you want to delete the subsidy program:
-              <strong> {subsidyToDelete.title}</strong>? This action cannot be
-              undone.
+              Archiving hides <strong>{subsidyToDelete.title}</strong> from farmers. You can restore it from the archived catalogue.
             </p>
             <div className="modal-actions">
               <button className="cancel-btn" onClick={cancelDelete}>
                 Cancel
               </button>
               <button className="confirm-delete-btn" onClick={confirmDelete}>
-                Delete
+                Archive
               </button>
             </div>
           </div>

@@ -469,70 +469,7 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
                       ),
                       const SizedBox(height: 16),
 
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: _buildLabeledTextField(
-                              label: 'Price',
-                              controller: _priceController,
-                              icon: Icons.currency_rupee,
-                              hint: 'Enter price',
-                              keyboardType:
-                                  const TextInputType.numberWithOptions(
-                                    decimal: true,
-                                  ),
-                              inputFormatters: [decimalInputFormatter],
-                              isRequired: true,
-                              validator: (value) {
-                                if (value == null || value.trim().isEmpty) {
-                                  return 'Price required';
-                                }
-                                final price = double.tryParse(value);
-                                if (price == null ||
-                                    !price.isFinite ||
-                                    price <= 0) {
-                                  return 'Invalid price';
-                                }
-                                return null;
-                              },
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: _buildLabeledDropdown(
-                              label: 'Unit',
-                              value: _unit,
-                              icon: null,
-                              items: const [
-                                DropdownMenuItem(
-                                  value: 'kg',
-                                  child: Text('kg'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'liter',
-                                  child: Text('liter'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'piece',
-                                  child: Text('piece'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'bag',
-                                  child: Text('bag'),
-                                ),
-                                DropdownMenuItem(
-                                  value: 'box',
-                                  child: Text('box'),
-                                ),
-                              ],
-                              onChanged: (value) =>
-                                  setState(() => _unit = value),
-                            ),
-                          ),
-                        ],
-                      ),
+                      _buildPricingFields(),
                       const SizedBox(height: 20),
 
                       _buildLabeledTextField(
@@ -617,6 +554,61 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _buildPricingFields() {
+    final price = _buildLabeledTextField(
+      label: 'Price',
+      controller: _priceController,
+      icon: Icons.currency_rupee,
+      hint: 'Enter price',
+      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+      inputFormatters: [decimalInputFormatter],
+      isRequired: true,
+      validator: (value) {
+        if (value == null || value.trim().isEmpty) {
+          return 'Price required';
+        }
+        final price = double.tryParse(value);
+        if (price == null || !price.isFinite || price <= 0) {
+          return 'Invalid price';
+        }
+        return null;
+      },
+    );
+    final unit = _buildLabeledDropdown(
+      label: 'Unit',
+      value: _unit,
+      icon: null,
+      items: const [
+        DropdownMenuItem(value: 'kg', child: Text('kg')),
+        DropdownMenuItem(value: 'liter', child: Text('liter')),
+        DropdownMenuItem(value: 'piece', child: Text('piece')),
+        DropdownMenuItem(value: 'bag', child: Text('bag')),
+        DropdownMenuItem(value: 'box', child: Text('box')),
+      ],
+      onChanged: (value) => setState(() => _unit = value),
+    );
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 360) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            spacing: 12,
+            children: [price, unit],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          spacing: 12,
+          children: [
+            Expanded(flex: 2, child: price),
+            Expanded(child: unit),
+          ],
+        );
+      },
     );
   }
 
@@ -811,34 +803,33 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
   Widget _buildImagePlaceholder() {
     return Container(
       color: Colors.grey.shade50,
+      padding: const EdgeInsets.symmetric(horizontal: 12),
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.all(20),
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: AppColors.primaryGreen.withOpacity(0.1),
               shape: BoxShape.circle,
             ),
             child: const Icon(
               Icons.add_photo_alternate,
-              size: 48,
+              size: 32,
               color: AppColors.primaryGreen,
             ),
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 12),
           const SmartReTranslator(
             text: 'Tap to add product image',
+            textAlign: TextAlign.center,
+            maxLines: 3,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w600,
               color: AppColors.textPrimary,
             ),
-          ),
-          const SizedBox(height: 6),
-          SmartReTranslator(
-            text: 'Camera or Gallery',
-            style: TextStyle(fontSize: 13, color: Colors.grey.shade600),
           ),
         ],
       ),
@@ -860,13 +851,16 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SmartReTranslator(
-              text: label,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
+            Flexible(
+              child: SmartReTranslator(
+                text: label,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
               ),
             ),
             if (isRequired)
@@ -946,13 +940,16 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SmartReTranslator(
-              text: label,
-              style: const TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
+            Flexible(
+              child: SmartReTranslator(
+                text: label,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textPrimary,
+                ),
               ),
             ),
             const Text(
@@ -968,6 +965,8 @@ class _AddEditProductScreenState extends State<AddEditProductScreen> {
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
           value: value,
+          isExpanded: true,
+          itemHeight: null,
           dropdownColor: Colors.white,
           style: const TextStyle(
             fontSize: 15,

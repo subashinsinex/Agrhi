@@ -34,8 +34,8 @@ function unseal(value) {
   return Buffer.concat([decipher.update(buffer.subarray(28)), decipher.final()]).toString('utf8');
 }
 
-async function transaction(run) {
-  const client = await basePool.connect();
+async function transaction(run, pool = basePool) {
+  const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const result = await run(client);
@@ -84,6 +84,9 @@ function binding(purpose, value) {
 
 async function start({ purpose, userId, email, session, ip, deliver }) {
   configuration();
+  if (purpose === 'web' && !workerConfigured()) {
+    throw error(503, 'Account deletion processing is temporarily unavailable');
+  }
   const identity = purpose === 'app' ? userId : normalizeAddress(email);
   const result = await transaction(async client => {
     // Limit the trusted peer before allocating per-identifier state.
@@ -150,7 +153,7 @@ function workerConfigured() {
 
 function publicState(row) {
   return {
-    state: row.state, canCancel: row.state === 'queued',
+    success: true, state: row.state, canCancel: row.state === 'queued',
     updatedAt: row.updated_at,
     needsAttention: Boolean(row.failure),
   };
@@ -165,7 +168,7 @@ async function queue(client, { user, channel, actor, receipt, confirmation }) {
     [crypto.randomUUID(), user.user_id, actor || null, channel, digest('receipt', receipt), confirmation, seal(user.email)],
   );
   if (!result.rowCount) throw error(409, 'A deletion request is already active. Use its original receipt.');
-  return { success: true, receipt, ...publicState(result.rows[0]) };
+  return { receipt, ...publicState(result.rows[0]) };
 }
 
 async function confirm({ purpose, userId, session, grant, accepted }) {
@@ -181,7 +184,7 @@ async function confirm({ purpose, userId, session, grant, accepted }) {
       "SELECT state,updated_at,failure FROM account_deletion_requests WHERE confirmation_digest=$1 AND created_at>now()-interval '30 days'",
       [confirmation],
     );
-    if (prior.rowCount) return { success: true, receipt, ...publicState(prior.rows[0]) };
+    if (prior.rowCount) return { receipt, ...publicState(prior.rows[0]) };
     const result = await client.query(
       `SELECT c.*,u.email,u.email_verified,u.deletion_started_at FROM account_deletion_challenges c
        JOIN users_auth u USING(user_id) WHERE c.grant_digest=$1 AND c.purpose=$2 AND c.expires_at>now() FOR UPDATE OF c`,
@@ -261,7 +264,7 @@ async function retry(id, actor) {
        RETURNING state,updated_at,failure`, [id,actor],
     );
     if (!result.rowCount) throw error(404, 'Request unavailable for retry');
-    return { success: true, ...publicState(result.rows[0]) };
+    return publicState(result.rows[0]);
   });
 }
 

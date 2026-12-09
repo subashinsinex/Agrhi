@@ -5,7 +5,18 @@ const jwtChecker = require("../middleware/jwtChecker");
 const adminChecker = require("../middleware/adminChecker");
 const logger = require("../utils/logger");
 
-// Get all subsidies
+router.use((_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+
+function mutationError(res, error, message) {
+  if ([400, 404].includes(error.status)) return res.status(error.status).json({ message: error.message });
+  if (error.code === "22P02") return res.status(400).json({ message: "Invalid subsidy ID." });
+  logger.error(message, error);
+  return res.status(500).json({ message });
+}
+
 router.get("/getSubsidy", jwtChecker, async (req, res) => {
   
   try {
@@ -17,6 +28,14 @@ router.get("/getSubsidy", jwtChecker, async (req, res) => {
   }
 });
 
+router.get("/admin/catalog", jwtChecker, adminChecker, async (_req, res) => {
+  try {
+    res.json(await subsidiesServices.getAdminSubsidies());
+  } catch (error) {
+    mutationError(res, error, "Error fetching the subsidy catalogue");
+  }
+});
+
 // Create new subsidy (admin only)
 router.post("/postSubsidy", jwtChecker, adminChecker, async (req, res) => {
   
@@ -24,8 +43,7 @@ router.post("/postSubsidy", jwtChecker, adminChecker, async (req, res) => {
     const result = await subsidiesServices.postSubsidy(req.body);
     res.status(201).json(result);
   } catch (error) {
-    logger.error("POST /postSubsidy - Error:", error);
-    res.status(500).json({ message: "Error creating subsidy" });
+    mutationError(res, error, "Error creating subsidy");
   }
 });
 
@@ -43,16 +61,12 @@ router.put(
       );
       res.json(result);
     } catch (error) {
-      logger.error("PUT /putSubsidy - Error:", {
-        subsidy_id: req.params.subsidyid,
-        error,
-      });
-      res.status(500).json({ message: "Error updating subsidy" });
+      mutationError(res, error, "Error updating subsidy");
     }
   },
 );
 
-// Delete subsidy (admin only)
+// Archive subsidy (admin only)
 router.delete(
   "/deleteSubsidy/:subsidyid",
   jwtChecker,
@@ -65,14 +79,18 @@ router.delete(
       );
       res.json(result);
     } catch (error) {
-      logger.error("DELETE /deleteSubsidy - Error:", {
-        subsidy_id: req.params.subsidyid,
-        error,
-      });
-      res.status(500).json({ message: "Error deleting subsidy" });
+      mutationError(res, error, "Error archiving subsidy");
     }
   },
 );
+
+router.post("/restoreSubsidy/:subsidyid", jwtChecker, adminChecker, async (req, res) => {
+  try {
+    res.json(await subsidiesServices.restoreSubsidy(req.params.subsidyid));
+  } catch (error) {
+    mutationError(res, error, "Error restoring subsidy");
+  }
+});
 
 // Get state names for dropdowns (public)
 router.get("/states", async (req, res) => {

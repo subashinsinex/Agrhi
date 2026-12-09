@@ -22,6 +22,9 @@ class EmailService {
       host: "smtpout.secureserver.net",
       port: 465,
       secure: true,
+      dnsTimeout: 5000,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
       disableFileAccess: true,
       disableUrlAccess: true,
       auth: {
@@ -41,7 +44,11 @@ class EmailService {
           ? `Your AGRHI deletion verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.`
           : 'AGRHI has processed your account deletion request.',
       });
-    } catch {
+    } catch (error) {
+      logger.error("Account deletion email delivery failed", {
+        code: error.code,
+        command: error.command,
+      });
       throw Object.assign(new Error('Unable to send account deletion email'), { status: 503 });
     }
   }

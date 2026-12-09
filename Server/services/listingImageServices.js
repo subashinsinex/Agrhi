@@ -68,6 +68,7 @@ async function replaceListingImage(kind, file, listingId, actorId) {
     await compressImageInPlace(file.path);
     client = await basePool.connect();
     await client.query("BEGIN");
+    await client.query("SELECT set_config('app.current_user_id', $1, true)", [actorId]);
     const admin = await isAdministrator(client, actorId, true);
     const { rows: [listing] } = await client.query(
       `SELECT p.image_id, i.image_url FROM ${table} p ${join}
@@ -91,6 +92,13 @@ async function replaceListingImage(kind, file, listingId, actorId) {
     }
     // A connection loss during COMMIT can leave the new reference durable.
     if (!commitStarted) await unlink(published ? finalPath : file.path);
+    if (![400, 404].includes(error.status)) {
+      logger.error("Listing image replacement failed", {
+        kind,
+        code: error.code,
+        syscall: error.syscall,
+      });
+    }
     throw error;
   } finally {
     client?.release(discard);

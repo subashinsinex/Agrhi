@@ -53,11 +53,11 @@ class _DashboardSettingsButton extends StatelessWidget {
 
   static const _actions = [
     ('language', 'Language', Icons.language_outlined),
+    ('notifications', 'Notifications', Icons.notifications_outlined),
     ('sync', 'Sync', Icons.sync_rounded),
     ('feedback', 'Feedback', Icons.feedback_outlined),
     ('about', 'About Us', Icons.info_outline_rounded),
-    ('blocked_users', 'Blocked users', Icons.block_outlined),
-    ('account_notices', 'Account notices', Icons.shield_outlined),
+    ('my_reported_content', 'My reported content', Icons.flag_outlined),
     ('logout', 'Logout', Icons.logout_rounded),
   ];
 

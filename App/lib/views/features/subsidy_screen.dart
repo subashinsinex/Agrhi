@@ -185,7 +185,11 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
   Future<List<Subsidy>> _loadFromCache() async {
     try {
       final cachedData = await _db.getCachedSubsidies();
-      return cachedData.map((json) => Subsidy.fromJson(json)).toList();
+      final now = DateTime.now();
+      return cachedData
+          .map(Subsidy.fromJson)
+          .where((subsidy) => !subsidy.hasEnded(now))
+          .toList();
     } catch (error) {
       debugPrint('Failed to read cached subsidies: $error');
       return [];
@@ -325,10 +329,12 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
 
   List<Subsidy> _applyFilter(String query, List<Subsidy> subsidies) {
     final q = query.toLowerCase().trim();
+    final now = DateTime.now();
+    final current = subsidies.where((subsidy) => !subsidy.hasEnded(now));
 
-    if (q.isEmpty) return List.of(subsidies);
+    if (q.isEmpty) return current.toList();
 
-    return subsidies.where((s) {
+    return current.where((s) {
       final title = s.title.toLowerCase();
       final state = s.stateName.toLowerCase();
       final description = s.description.toLowerCase();
@@ -390,6 +396,24 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
                 controller: _searchController,
                 totalCount: _allSubsidies.length,
                 filteredCount: _filteredSubsidies.length,
+              ),
+            ),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton.icon(
+                  onPressed: () => _openOfficialLink(
+                    context,
+                    'https://www.myscheme.gov.in/search/category/Agriculture%2CRural%20%26%20Environment',
+                  ),
+                  icon: const Icon(Icons.open_in_new, size: 18),
+                  label: const SmartReTranslator(
+                    text: 'Browse more schemes on myScheme',
+                  ),
+                ),
               ),
             ),
           ),
@@ -1051,107 +1075,107 @@ class SubsidyEmptyView extends StatelessWidget {
   }
 }
 
-class SubsidyDetailScreen extends StatelessWidget {
-  final Subsidy subsidy;
-
-  const SubsidyDetailScreen({super.key, required this.subsidy});
-
-  Future<void> _launchURL(BuildContext context, String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: const SmartReTranslator(
-            text: 'Invalid link',
-            style: TextStyle(color: Colors.white),
-          ),
-          backgroundColor: Colors.red[700],
+Future<void> _openOfficialLink(BuildContext context, String url) async {
+  final uri = Uri.tryParse(url);
+  if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const SmartReTranslator(
+          text: 'Invalid link',
+          style: TextStyle(color: Colors.white),
         ),
-      );
-      return;
-    }
+        backgroundColor: Colors.red[700],
+      ),
+    );
+    return;
+  }
 
-    final confirmed =
-        await showDialog<bool>(
-          context: context,
-          builder: (context) => AlertDialog(
-            backgroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-            ),
-            title: const Row(
-              children: [
-                Icon(
-                  Icons.open_in_browser_rounded,
+  final confirmed =
+      await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          title: const Row(
+            children: [
+              Icon(
+                Icons.open_in_browser_rounded,
+                color: AppColors.primaryGreen,
+                size: 26,
+              ),
+              SizedBox(width: 10),
+              SmartReTranslator(
+                text: 'Open Link',
+                style: TextStyle(
                   color: AppColors.primaryGreen,
-                  size: 26,
-                ),
-                SizedBox(width: 10),
-                SmartReTranslator(
-                  text: 'Open Link',
-                  style: TextStyle(
-                    color: AppColors.primaryGreen,
-                    fontWeight: FontWeight.w700,
-                    fontSize: 20,
-                  ),
-                ),
-              ],
-            ),
-            content: const SmartReTranslator(
-              text: 'Do you want to open the link in your browser?',
-              style: TextStyle(
-                fontSize: 15,
-                height: 1.45,
-                color: Colors.black87,
-              ),
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context, false),
-                child: const SmartReTranslator(
-                  text: 'Cancel',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-              ),
-              ElevatedButton(
-                onPressed: () => Navigator.pop(context, true),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryGreen,
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const SmartReTranslator(
-                  text: 'Open',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+                  fontWeight: FontWeight.w700,
+                  fontSize: 20,
                 ),
               ),
             ],
           ),
-        ) ??
-        false;
-
-    if (!confirmed) return;
-
-    final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
-
-    if (!launched && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
           content: const SmartReTranslator(
-            text: 'Could not open the link',
-            style: TextStyle(color: Colors.white),
+            text: 'Do you want to open the link in your browser?',
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.45,
+              color: Colors.black87,
+            ),
           ),
-          backgroundColor: Colors.red[700],
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const SmartReTranslator(
+                text: 'Cancel',
+                style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+              ),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primaryGreen,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child: const SmartReTranslator(
+                text: 'Open',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
         ),
-      );
-    }
+      ) ??
+      false;
+
+  if (!confirmed) return;
+
+  final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+
+  if (!launched && context.mounted) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: const SmartReTranslator(
+          text: 'Could not open the link',
+          style: TextStyle(color: Colors.white),
+        ),
+        backgroundColor: Colors.red[700],
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(10),
+        ),
+      ),
+    );
   }
+}
+
+class SubsidyDetailScreen extends StatelessWidget {
+  final Subsidy subsidy;
+
+  const SubsidyDetailScreen({super.key, required this.subsidy});
 
   String _extractHost(String url) {
     final uri = Uri.tryParse(url);
@@ -1234,7 +1258,7 @@ class SubsidyDetailScreen extends StatelessWidget {
                   child: SizedBox(
                     width: double.infinity,
                     child: ElevatedButton.icon(
-                      onPressed: () => _launchURL(context, subsidy.link),
+                      onPressed: () => _openOfficialLink(context, subsidy.link),
                       icon: const Icon(Icons.open_in_new_rounded, size: 20),
                       label: const SmartReTranslator(
                         text: 'More Info',

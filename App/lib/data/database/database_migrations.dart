@@ -1,7 +1,7 @@
 import 'package:sqflite/sqflite.dart';
 
 class DatabaseMigrations {
-  static const version = 3;
+  static const version = 4;
 
   /// sqflite runs upgrades transactionally. Never reset user data to migrate.
   static Future<void> upgrade(
@@ -25,6 +25,10 @@ class DatabaseMigrations {
               'ALTER TABLE subsidies_cache ADD COLUMN state_name TEXT',
             );
           }
+        case 4:
+          await db.execute(
+            'ALTER TABLE subsidies_cache ADD COLUMN application_closes_on TEXT',
+          );
         default:
           throw StateError('Missing database migration for version $next');
       }

@@ -3,7 +3,6 @@ import 'package:flutter/foundation.dart';
 import 'package:agrhi/services/auth_service.dart';
 import 'package:agrhi/controllers/connectivity_controller.dart';
 import 'package:agrhi/services/reminders_manager.dart';
-import 'package:agrhi/services/notification_service.dart';
 import 'package:agrhi/app/navigation/navigation_service.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/core/utils/routes.dart';
@@ -48,7 +47,6 @@ class BootSyncService {
           );
         }
         await RemindersManager.instance.rescheduleAllCropReminders();
-        await NotificationService.ensureGeneralEngagementNotificationsScheduled();
       });
     } catch (error) {
       debugPrint('Background startup sync: $error');

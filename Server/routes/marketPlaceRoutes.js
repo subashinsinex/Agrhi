@@ -2,12 +2,16 @@ const express = require("express");
 const router = express.Router();
 const marketplaceService = require("../services/marketPlaceServices");
 const jwtChecker = require("../middleware/jwtChecker");
-const logger = require("../utils/logger");
+const adminChecker = require("../middleware/adminChecker");
 
 router.use((req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
   next();
 });
+
+router.get("/admin/products", jwtChecker, adminChecker, marketplaceService.getAdminProducts);
+router.get("/admin/products/:productId", jwtChecker, adminChecker, marketplaceService.getAdminProductDetails);
+router.get("/admin/product-images/:filename", jwtChecker, adminChecker, marketplaceService.getAdminProductImage);
 
 // Get all marketplace products (farm + retail) by location
 router.get("/products", jwtChecker, (req, res, next) => {

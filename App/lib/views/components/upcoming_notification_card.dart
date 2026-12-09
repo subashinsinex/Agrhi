@@ -6,7 +6,6 @@ import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
 import 'package:agrhi/data/database/database_helper.dart';
 import 'package:agrhi/services/session_coordinator.dart';
-import 'package:agrhi/views/features/crop_care/add_edit_crop_screen.dart';
 import 'package:agrhi/views/features/crop_care/crop_care_screen.dart';
 import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
@@ -27,7 +26,6 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
   Future<void>? _refresh;
   bool _loading = true;
   bool _loadFailed = false;
-  bool _opening = false;
   List<Map<String, dynamic>> _reminders = [];
 
   bool get _isCurrent =>
@@ -74,49 +72,15 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
   }
 
   Future<void> _openCropCare() async {
-    if (!_isCurrent || _opening) return;
+    if (!_isCurrent) return;
     await Navigator.push(context, smoothPageRoute(const CropCareScreen()));
     if (_isCurrent) await refresh();
   }
 
-  Future<void> _openCrop(String cropId) async {
-    if (!_isCurrent || _opening) return;
-    setState(() => _opening = true);
-    try {
-      final crop = await _session.run(
-        () => DatabaseHelper.instance.getCropById(cropId),
-      );
-      if (!mounted ||
-          !_isCurrent ||
-          ModalRoute.of(context)?.isCurrent != true) {
-        return;
-      }
-      if (crop == null || crop['isactive'] != 1) {
-        _showNotice('This crop is no longer active.');
-        await refresh();
-        return;
-      }
-      await Navigator.push(context, smoothPageRoute(AddCropScreen(crop: crop)));
-      if (_isCurrent) await refresh();
-    } catch (_) {
-      if (_isCurrent) {
-        _showNotice('Could not open this crop. Please try again.');
-      }
-    } finally {
-      if (mounted) setState(() => _opening = false);
-    }
-  }
-
-  void _showNotice(String text) {
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: SmartReTranslator(text: text)));
-  }
-
   Future<void> _showSchedule() async {
-    if (!_isCurrent || _opening) return;
+    if (!_isCurrent || ModalRoute.of(context)?.isCurrent != true) return;
     final reminders = _reminders;
-    final choice = await showModalBottomSheet<String>(
+    await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -145,19 +109,11 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
                 ),
               );
             }
-            final reminder = reminders[index - 1];
-            final cropId = reminder['cropid'] as String;
-            return _reminderTile(
-              context,
-              reminder,
-              onTap: () => Navigator.pop(context, cropId),
-            );
+            return _reminderTile(context, reminders[index - 1]);
           },
         ),
       ),
     );
-
-    if (choice != null && _isCurrent) await _openCrop(choice);
   }
 
   @override
@@ -192,7 +148,7 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
                 child: Align(
                   alignment: AlignmentDirectional.centerEnd,
                   child: TextButton(
-                    onPressed: _opening ? null : _showSchedule,
+                    onPressed: _showSchedule,
                     child: const SmartReTranslator(text: 'View schedule'),
                   ),
                 ),
@@ -218,9 +174,7 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
                   _reminderTile(
                     context,
                     _reminders.first,
-                    onTap: _opening
-                        ? null
-                        : () => _openCrop(_reminders.first['cropid'] as String),
+                    onTap: _showSchedule,
                   )
                 else if (_loading)
                   const ListTile(
@@ -240,7 +194,7 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
                     subtitle: const SmartReTranslator(text: 'Open Crop Care'),
                     trailing: const Icon(Icons.chevron_right_rounded),
                   ),
-                if ((_loading && _reminders.isNotEmpty) || _opening)
+                if (_loading && _reminders.isNotEmpty)
                   const LinearProgressIndicator(minHeight: 2),
               ],
             ),
@@ -252,7 +206,7 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
   Widget _reminderTile(
     BuildContext context,
     Map<String, dynamic> reminder, {
-    required VoidCallback? onTap,
+    VoidCallback? onTap,
   }) {
     final crop = reminder['plantname']?.toString().trim() ?? '';
     final date = DateTime.tryParse(reminder['harvestdate']?.toString() ?? '');
@@ -279,7 +233,7 @@ class UpcomingNotificationCardState extends State<UpcomingNotificationCard> {
             Text(MaterialLocalizations.of(context).formatMediumDate(date)),
         ],
       ),
-      trailing: const Icon(Icons.chevron_right_rounded),
+      trailing: onTap == null ? null : const Icon(Icons.chevron_right_rounded),
     );
   }
 }

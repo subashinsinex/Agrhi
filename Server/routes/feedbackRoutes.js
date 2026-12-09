@@ -18,7 +18,7 @@ router.post("/addfeedback", jwtChecker, async (req, res) => {
     res.status(201).json(feedback);
   } catch (err) {
     logger.error("POST /addfeedback - Error:", err);
-    res.status(500).json({ error: err.message || "Failed to add feedback" });
+    res.status(500).json({ error: "Failed to add feedback" });
   }
 });
 

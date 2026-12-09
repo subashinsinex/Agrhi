@@ -1,0 +1,75 @@
+body {
+  margin: 0;
+}
+
+.error-page {
+  box-sizing: border-box;
+  min-height: 100vh;
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: clamp(16px, 5vw, 48px);
+  background: #f4faf1;
+  color: #132017;
+  font-family: Inter, Arial, sans-serif;
+}
+
+.error-page__card {
+  box-sizing: border-box;
+  width: min(100%, 34rem);
+  padding: clamp(24px, 6vw, 56px);
+  border: 1px solid #dce6da;
+  border-radius: 20px;
+  background: #fff;
+}
+
+.error-page__card img {
+  display: block;
+  object-fit: contain;
+}
+
+.error-page__card h1 {
+  margin: 24px 0 12px;
+  color: #053d18;
+  font-size: clamp(1.75rem, 5vw, 2.5rem);
+  line-height: 1.12;
+}
+
+.error-page__card p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.error-page__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px 20px;
+  margin-top: 24px;
+}
+
+.error-page__actions button,
+.error-page__actions a {
+  box-sizing: border-box;
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  padding: 8px 0;
+  color: #07551f;
+  font: inherit;
+  font-weight: 650;
+}
+
+.error-page__actions button {
+  padding-inline: 16px;
+  border: 1px solid #07551f;
+  border-radius: 8px;
+  background: #07551f;
+  color: #fff;
+  cursor: pointer;
+}
+
+.error-page__actions :focus-visible {
+  outline: 2px solid #07551f;
+  outline-offset: 3px;
+}

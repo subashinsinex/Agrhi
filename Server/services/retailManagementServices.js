@@ -103,7 +103,6 @@ exports.createRetailer = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Error creating retailer",
-      error: error.message,
     });
   }
 };
@@ -211,7 +210,6 @@ exports.createRetailerAdmin = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Error creating retailer",
-      error: error.message,
     });
   }
 };
@@ -578,7 +576,6 @@ exports.createProduct = async (req, res) => {
     res.status(500).json({
       success: false,
       message: "Error adding product",
-      error: error.message,
     });
   }
 };

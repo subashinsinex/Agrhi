@@ -7,6 +7,7 @@ import 'package:agrhi/services/account_cache.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/views/features/crop_care/add_edit_crop_screen.dart';
 import 'package:agrhi/views/features/dashboard_screen.dart';
+import 'package:agrhi/views/features/moderation/my_reported_content_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -74,6 +75,31 @@ void main() {
     },
   );
 
+  testWidgets('dashboard menu opens reported content without safety entries', (
+    tester,
+  ) async {
+    _cacheProfile(category: 'Consumer');
+    _cacheWeather();
+    const connectivity = MethodChannel(
+      'dev.fluttercommunity.plus/connectivity',
+    );
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(connectivity, (_) async => ['none']);
+    addTearDown(() => messenger.setMockMethodCallHandler(connectivity, null));
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+
+    expect(find.text('My reported content'), findsNothing);
+    await tester.tap(find.byTooltip('Open dashboard menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Blocked users'), findsNothing);
+    expect(find.text('Account notices'), findsNothing);
+    await tester.tap(find.text('My reported content'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(MyReportedContentScreen), findsOneWidget);
+  });
+
   testWidgets('canceling the logout confirmation keeps the dashboard open', (
     tester,
   ) async {
@@ -136,31 +162,29 @@ void main() {
     expect(find.text('Use location'), findsOneWidget);
   });
 
-  testWidgets('harvest schedule opens the selected crop for editing', (
+  testWidgets('harvest reminders open a read-only schedule', (
     tester,
   ) async {
     _cacheProfile(category: 'Farmer');
     _cacheWeather();
-    final reads = <String>[];
-    _mockHarvestDatabase(tester, reads);
+    _mockHarvestDatabase(tester);
     await tester.pumpWidget(_app());
     await tester.pumpAndSettle();
 
     expect(find.text('Farm Store'), findsOneWidget);
     expect(find.text('Tomato'), findsOneWidget);
 
-    await tester.ensureVisible(find.text('View schedule'));
-    await tester.tap(find.text('View schedule'));
+    await tester.ensureVisible(find.text('Tomato'));
+    await tester.tap(find.text('Tomato'));
     await tester.pumpAndSettle();
     expect(find.text('Harvest schedule'), findsOneWidget);
     expect(find.text('Maize'), findsOneWidget);
 
     await tester.tap(find.text('Maize'));
     await tester.pumpAndSettle();
-    expect(reads, ['maize']);
-    final editor = tester.widget<AddCropScreen>(find.byType(AddCropScreen));
-    expect(editor.crop?['usercropid'], 'maize');
-    expect(find.text('Edit Crop'), findsOneWidget);
+    expect(find.byType(AddCropScreen), findsNothing);
+    expect(find.text('Harvest schedule'), findsOneWidget);
+    expect(find.text('Harvest tomorrow'), findsOneWidget);
   });
 }
 
@@ -176,7 +200,7 @@ void _cacheWeather() {
   });
 }
 
-void _mockHarvestDatabase(WidgetTester tester, List<String> reads) {
+void _mockHarvestDatabase(WidgetTester tester) {
   databaseFactory = databaseFactorySqflitePlugin;
   addTearDown(() => databaseFactory = null);
   const channel = MethodChannel('com.tekartik.sqflite');
@@ -218,23 +242,6 @@ void _mockHarvestDatabase(WidgetTester tester, List<String> reads) {
                   .add(const Duration(days: 1))
                   .toIso8601String(),
             },
-          ];
-        }
-        if (sql.contains('usercropid = ?')) {
-          final cropId = (call.arguments['arguments'] as List).first as String;
-          reads.add(cropId);
-          return [
-            {'usercropid': cropId, 'isactive': 1},
-          ];
-        }
-        if (sql == 'SELECT * FROM plants') {
-          return [
-            {'plantid': 'maize-plant', 'plantname': 'Maize'},
-          ];
-        }
-        if (sql == 'SELECT * FROM soiltypes') {
-          return [
-            {'soiltypeid': 'loam', 'name': 'Loam'},
           ];
         }
         return <Map<String, Object?>>[];

@@ -1,1068 +1,657 @@
-import 'package:agrhi/views/shared/screen_state_notice.dart';
-import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
-import 'package:flutter/material.dart';
 import 'package:agrhi/core/utils/colors.dart';
-import 'package:agrhi/core/utils/constants.dart';
-import 'package:agrhi/views/shared/custom_app_bar.dart';
-import 'package:agrhi/views/shared/smart_retranslator.dart';
-import 'package:agrhi/services/retail_service.dart';
 import 'package:agrhi/core/utils/page_transitions.dart';
+import 'package:agrhi/services/retail_service.dart';
+import 'package:agrhi/services/session_coordinator.dart';
+import 'package:agrhi/views/features/feedback_screen.dart';
+import 'package:agrhi/views/features/market_place/marketplace_style.dart';
 import 'package:agrhi/views/features/retail_management/add_edit_shop_screen.dart';
 import 'package:agrhi/views/features/retail_management/products_screen.dart';
-import 'package:agrhi/views/features/feedback_screen.dart';
+import 'package:agrhi/views/shared/custom_app_bar.dart';
+import 'package:agrhi/views/shared/load_error_notice.dart';
+import 'package:agrhi/views/shared/screen_state_notice.dart';
+import 'package:agrhi/views/shared/smart_retranslator.dart';
+import 'package:flutter/material.dart';
 
 class ShopsListScreen extends StatefulWidget {
-  const ShopsListScreen({super.key});
+  const ShopsListScreen({
+    super.key,
+    this.loadShops = RetailService.getAllShops,
+  });
+
+  final Future<List<Map<String, dynamic>>> Function() loadShops;
 
   @override
   State<ShopsListScreen> createState() => _ShopsListScreenState();
 }
 
+enum _ShopFilter { all, verified, pending }
+
+enum _ShopAction { details, editRequest, deleteRequest }
+
 class _ShopsListScreenState extends State<ShopsListScreen> {
-  List<Map<String, dynamic>> _shops = [];
-  bool _isLoading = false;
-  AppFailure? _loadError;
+  final _session = SessionCoordinator.instance;
+  late final int _account = _session.generation;
+  final _search = TextEditingController();
+  var _shops = <_Shop>[];
+  var _filter = _ShopFilter.all;
+  bool _loading = false;
+  AppFailure? _error;
+
+  bool get _sameAccount => _session.generation == _account;
+  bool get _active => mounted && _sameAccount && !_session.isClosing;
 
   @override
   void initState() {
     super.initState();
+    _session.accountChanges.addListener(_accountChanged);
     _loadShops();
   }
 
+  @override
+  void dispose() {
+    _session.accountChanges.removeListener(_accountChanged);
+    _search.dispose();
+    super.dispose();
+  }
+
+  void _accountChanged() {
+    if (_sameAccount) return;
+    _search.clear();
+    setState(() => _shops = []);
+  }
+
   Future<void> _loadShops() async {
-    if (!mounted || _isLoading) return;
+    if (!_active || _loading) return;
     setState(() {
-      _isLoading = true;
-      _loadError = null;
+      _loading = true;
+      _error = null;
     });
     try {
-      final shops = await RetailService.getAllShops();
-      if (mounted) setState(() => _shops = shops);
+      final rows = await widget.loadShops();
+      if (_active) setState(() => _shops = rows.map(_Shop.new).toList());
     } catch (error) {
-      if (mounted) setState(() => _loadError = AppFailure.from(error));
+      if (_active) setState(() => _error = AppFailure.from(error));
     } finally {
-      if (mounted) setState(() => _isLoading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
-  Widget _loadNotice({bool previouslyLoaded = false}) {
-    final failure = _loadError!;
-    final message = identical(failure, AppFailure.offline)
-        ? 'You are offline. Check your connection and try again.'
-        : failure.message;
-    return LoadErrorNotice(
-      message: previouslyLoaded ? '$message Showing previous shops.' : message,
-      onRetry: _loadShops,
+  Future<void> _addOrEdit([_Shop? shop]) async {
+    if (!_active) return;
+    final result = await Navigator.push<bool>(
+      context,
+      smoothPageRoute(ManageShopScreen(retailerId: shop?.id)),
     );
+    if (result == true && _active) await _loadShops();
   }
 
-  Future<void> _showDeleteVerifiedShopDialog(Map<String, dynamic> shop) async {
-    final shopName = shop['shop_name'] ?? 'Unknown Shop';
-    final retailerId = shop['retailer_id'];
-
-    final result = await showDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          contentPadding: const EdgeInsets.all(24),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.red.shade100,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.delete_forever,
-                  color: Colors.red.shade700,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: SmartReTranslator(
-                  text: 'Delete Verified Shop',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SmartReTranslator(
-                text: 'This shop is verified by admin.',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.textPrimary,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.blue.shade200),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.info_outline,
-                      size: 20,
-                      color: Colors.blue.shade700,
-                    ),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: SmartReTranslator(
-                        text:
-                            'To delete a verified shop, please send a request to admin with your reason.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.blue,
-                          height: 1.3,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(dialogContext, 'cancel'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textSecondary,
-                      side: BorderSide(color: Colors.grey.shade300, width: 1.5),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: const SmartReTranslator(
-                      text: 'Cancel',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(dialogContext, 'request'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.red.shade600,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      elevation: 2,
-                    ),
-                    child: const SmartReTranslator(
-                      text: 'Request Deletion',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        );
-      },
-    );
-
-    if (result == 'request' && mounted) {
-      final feedbackResult = await Navigator.push(
-        context,
-        smoothPageRoute(
-          FeedbackScreen(
-            shopReference: {
-              'retailer_id': retailerId,
-              'shop_name': shopName,
-              'request_type': 'delete_shop',
-            },
-          ),
-        ),
-      );
-
-      if (feedbackResult == true) {
-        _loadShops();
-      }
-    }
-  }
-
-  Future<void> _showEditRequestDialog(Map<String, dynamic> shop) async {
-    final shopName = shop['shop_name'] ?? 'Unknown Shop';
-    final retailerId = shop['retailer_id'];
-
-    final result = await showDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          contentPadding: const EdgeInsets.all(24),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.orange.shade100,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.edit_note,
-                  color: Colors.orange.shade700,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: SmartReTranslator(
-                  text: 'Edit Verified Shop',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SmartReTranslator(
-                text: 'This shop is verified and cannot be edited directly.',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.textPrimary,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.blue.shade200),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.info_outline,
-                      size: 20,
-                      color: Colors.blue.shade700,
-                    ),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: SmartReTranslator(
-                        text:
-                            'To update shop details, please send an edit request to admin with the changes needed.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.blue,
-                          height: 1.3,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.green.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.check_circle_outline,
-                      size: 18,
-                      color: Colors.green.shade700,
-                    ),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: SmartReTranslator(
-                        text: 'You can still manage products',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.green,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: () => Navigator.pop(dialogContext, 'cancel'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.textSecondary,
-                      side: BorderSide(color: Colors.grey.shade300, width: 1.5),
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                    ),
-                    child: const SmartReTranslator(
-                      text: 'Cancel',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 2,
-                  child: ElevatedButton(
-                    onPressed: () => Navigator.pop(dialogContext, 'request'),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.primaryGreen,
-                      foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      elevation: 2,
-                    ),
-                    child: const SmartReTranslator(
-                      text: 'Request Changes',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        );
-      },
-    );
-
-    if (result == 'request' && mounted) {
-      final feedbackResult = await Navigator.push(
-        context,
-        smoothPageRoute(
-          FeedbackScreen(
-            shopReference: {
-              'retailer_id': retailerId,
-              'shop_name': shopName,
-              'request_type': 'edit_shop',
-            },
-          ),
-        ),
-      );
-
-      if (feedbackResult == true) {
-        _loadShops();
-      }
-    }
-  }
-
-  Future<void> _showUnverifiedShopDialog() async {
-    await showDialog(
-      context: context,
-      barrierDismissible: true,
-      builder: (BuildContext dialogContext) {
-        return AlertDialog(
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-          ),
-          contentPadding: const EdgeInsets.all(24),
-          title: Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.orange.shade100,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  Icons.schedule,
-                  color: Colors.orange.shade700,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 12),
-              const Expanded(
-                child: SmartReTranslator(
-                  text: 'Verification Pending',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.bold,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const SmartReTranslator(
-                text: 'Your shop is under review by admin.',
-                style: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.textPrimary,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.orange.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: Colors.orange.shade200),
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.info_outline,
-                      size: 20,
-                      color: Colors.orange.shade700,
-                    ),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: SmartReTranslator(
-                        text:
-                            'You cannot add products until your shop is verified by admin.',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.orange,
-                          height: 1.3,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: Colors.blue.shade50,
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: Row(
-                  children: [
-                    Icon(Icons.edit, size: 18, color: Colors.blue.shade700),
-                    const SizedBox(width: 10),
-                    const Expanded(
-                      child: SmartReTranslator(
-                        text: 'You can edit shop details while pending',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Colors.blue,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogContext),
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 24,
-                  vertical: 12,
-                ),
-              ),
-              child: const SmartReTranslator(
-                text: 'Understood',
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.primaryGreen,
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  Future<void> _handleEdit(Map<String, dynamic> shop) async {
-    final isVerified = shop['is_verified'] == true;
-
-    if (isVerified) {
-      _showEditRequestDialog(shop);
-    } else {
-      final result = await Navigator.push(
-        context,
-        smoothPageRoute(ManageShopScreen(retailerId: shop['retailer_id'])),
-      );
-
-      if (result == true) {
-        _loadShops();
-      }
-    }
-  }
-
-  Future<void> _handleProducts(Map<String, dynamic> shop) async {
-    final isVerified = shop['is_verified'] == true;
-
-    if (!isVerified) {
-      _showUnverifiedShopDialog();
-      return;
-    }
-
-    final result = await Navigator.push(
+  Future<void> _manageProducts(_Shop shop) async {
+    if (!_active || !shop.verified || shop.id.isEmpty) return;
+    final result = await Navigator.push<bool>(
       context,
       smoothPageRoute(
-        ManageProductsScreen(
-          retailerId: shop['retailer_id'],
-          shopName: shop['shop_name'] ?? 'Unknown Shop',
+        ManageProductsScreen(retailerId: shop.id, shopName: shop.name),
+      ),
+    );
+    if (result == true && _active) await _loadShops();
+  }
+
+  Future<void> _requestChange(_Shop shop, {required bool deleting}) async {
+    if (!_active || !shop.verified || shop.id.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        scrollable: true,
+        backgroundColor: MarketplaceStyle.canvas,
+        title: SmartReTranslator(
+          text: deleting ? 'Request shop deletion?' : 'Request shop changes?',
+        ),
+        content: SmartReTranslator(
+          text: deleting
+              ? 'AGRHI support reviews deletion requests for verified shops. Tell us why you want to remove this shop.'
+              : 'AGRHI support reviews changes to verified shops. Tell us what you want to update.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const SmartReTranslator(text: 'Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.primaryGreen,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(context, true),
+            child: const SmartReTranslator(text: 'Continue'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true || !_active) return;
+    final result = await Navigator.push<bool>(
+      context,
+      smoothPageRoute(
+        FeedbackScreen(
+          shopReference: {
+            'retailer_id': shop.id,
+            'shop_name': shop.name,
+            'request_type': deleting ? 'delete_shop' : 'edit_shop',
+          },
         ),
       ),
     );
+    if (result == true && _active) await _loadShops();
+  }
 
-    if (result == true) {
-      _loadShops();
+  void _openDetails(_Shop shop) {
+    if (!_active) return;
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: MarketplaceStyle.canvas,
+      builder: (context) => ValueListenableBuilder<int>(
+        valueListenable: _session.accountChanges,
+        builder: (context, account, _) => account == _account
+            ? _ShopDetails(shop: shop)
+            : const SafeArea(
+                child: Padding(
+                  padding: EdgeInsets.all(16),
+                  child: SmartReTranslator(
+                    text: 'Sign in again to see shop details.',
+                  ),
+                ),
+              ),
+      ),
+    );
+  }
+
+  void _shopAction(_Shop shop, _ShopAction action) {
+    switch (action) {
+      case _ShopAction.details:
+        _openDetails(shop);
+      case _ShopAction.editRequest:
+        _requestChange(shop, deleting: false);
+      case _ShopAction.deleteRequest:
+        _requestChange(shop, deleting: true);
     }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: const CustomAppBar(showOnlineStatus: true, title: 'My Shops'),
-      backgroundColor: Colors.transparent,
-      body: _isLoading && _shops.isEmpty
-          ? Center(
-              child: CircularProgressIndicator(color: AppColors.primaryGreen),
-            )
-          : _shops.isEmpty && _loadError != null
-          ? Center(child: _loadNotice())
-          : _shops.isEmpty
-          ? _buildEmptyState()
-          : RefreshIndicator(
-              onRefresh: _loadShops,
-              color: AppColors.primaryGreen,
-              child: ListView.builder(
-                padding: const EdgeInsets.only(
-                  left: 16,
-                  right: 16,
-                  top: 16,
-                  bottom: 90,
+      backgroundColor: MarketplaceStyle.canvas,
+      appBar: CustomAppBar(
+        title: 'My Shops',
+        foregroundColor: MarketplaceStyle.ink,
+        showOnlineStatus: true,
+        actions: _sameAccount && (_shops.isNotEmpty || _error != null)
+            ? [
+                IconButton(
+                  tooltip: 'Add shop',
+                  onPressed: _addOrEdit,
+                  icon: const Icon(
+                    Icons.add_business_outlined,
+                    color: AppColors.primaryGreen,
+                  ),
                 ),
-                physics: const AlwaysScrollableScrollPhysics(),
-                itemCount:
-                    _shops.length + (_loadError != null || _isLoading ? 1 : 0),
-                itemBuilder: (context, index) {
-                  if (_loadError != null || _isLoading) {
-                    if (index == 0) {
-                      return _loadError != null
-                          ? _loadNotice(previouslyLoaded: true)
-                          : const LinearProgressIndicator();
-                    }
-                    index--;
-                  }
-                  return _buildShopCard(_shops[index]);
-                },
+              ]
+            : null,
+      ),
+      body: SafeArea(
+        top: false,
+        child: !_sameAccount
+            ? const Center(
+                child: SmartReTranslator(
+                  text: 'Sign in again to see your shops.',
+                ),
+              )
+            : Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  child: _buildShops(),
+                ),
               ),
-            ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () async {
-          final result = await Navigator.push(
-            context,
-            smoothPageRoute(const ManageShopScreen()),
-          );
-
-          if (result == true) {
-            _loadShops();
-          }
-        },
-        backgroundColor: AppColors.primaryGreen,
-        icon: const Icon(Icons.add, color: Colors.white),
-        label: const SmartReTranslator(
-          text: 'Add Shop',
-          style: TextStyle(
-            color: Colors.white,
-            fontWeight: FontWeight.w600,
-            fontSize: 15,
-          ),
-        ),
-        elevation: 4,
       ),
     );
   }
 
-  Widget _buildEmptyState() => ScreenStateNotice(
-    icon: Icons.store_outlined,
-    title: 'No shops yet',
-    message: 'Add a shop to get verified and manage products.',
-    actionLabel: 'Add your first shop',
-    onAction: () async {
-      final result = await Navigator.push(
-        context,
-        smoothPageRoute(const ManageShopScreen()),
-      );
-      if (mounted && result == true) _loadShops();
-    },
-  );
-
-  Widget _buildShopCard(Map<String, dynamic> shop) {
-    final isVerified = shop['is_verified'] == true;
-    final shopName = shop['shop_name'] ?? 'Unknown Shop';
-    final shopAddress = shop['shop_address'] ?? '';
-    final businessType = shop['business_type'] ?? '';
-    final gstNumber = shop['gst_number'];
-    final licenseNumber = shop['license_number'];
-    final shopNumber = shop['shop_number'];
-
-    return Card(
-      margin: const EdgeInsets.only(bottom: 16),
-      elevation: 3,
-      shadowColor: Colors.black.withOpacity(0.08),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: Column(
-        children: [
-          InkWell(
-            onTap: isVerified ? () => _handleProducts(shop) : null,
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(16),
-              topRight: Radius.circular(16),
+  Widget _buildShops() {
+    final search = _search.text.trim().toLowerCase();
+    final verified = _shops.where((shop) => shop.verified).length;
+    final visible = _shops.where((shop) {
+      final matchesStatus = switch (_filter) {
+        _ShopFilter.all => true,
+        _ShopFilter.verified => shop.verified,
+        _ShopFilter.pending => !shop.verified,
+      };
+      return matchesStatus && shop.matches(search);
+    }).toList();
+    return RefreshIndicator(
+      color: AppColors.primaryGreen,
+      onRefresh: _loadShops,
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        slivers: [
+          if (_shops.isNotEmpty)
+            SliverToBoxAdapter(child: _shopFilters(verified)),
+          if (_loading)
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 14),
+                child: LinearProgressIndicator(
+                  minHeight: 3,
+                  semanticsLabel: 'Loading shops',
+                ),
+              ),
             ),
-            child: Container(
-              height: 160,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [
-                    AppColors.primaryGreen.withOpacity(0.8),
-                    AppColors.primaryGreen,
-                  ],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                ),
-                borderRadius: const BorderRadius.only(
-                  topLeft: Radius.circular(16),
-                  topRight: Radius.circular(16),
-                ),
+          if (_error case final error?)
+            SliverToBoxAdapter(
+              child: LoadErrorNotice(
+                message: _shops.isNotEmpty
+                    ? '${error.message} Showing previous shops.'
+                    : error.message,
+                onRetry: _loadShops,
               ),
-              child: Stack(
-                children: [
-                  if (shop['shop_image_url'] != null)
-                    ClipRRect(
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(16),
-                        topRight: Radius.circular(16),
-                      ),
-                      child: Image.network(
-                        '${AppConstants.baseUrl.replaceAll('/api', '')}${shop['shop_image_url']}',
-                        width: double.infinity,
-                        height: 160,
-                        fit: BoxFit.cover,
-                        loadingBuilder: (context, child, loadingProgress) {
-                          if (loadingProgress == null) return child;
-                          return Container(
-                            color: AppColors.primaryGreen.withOpacity(0.3),
-                            child: const Center(
-                              child: CircularProgressIndicator(
-                                color: Colors.white,
-                                strokeWidth: 2,
-                              ),
-                            ),
-                          );
-                        },
-                        errorBuilder: (context, error, stackTrace) =>
-                            const SizedBox(),
-                      ),
+            ),
+          if (!_loading && _error == null && visible.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: _shops.isEmpty
+                  ? ScreenStateNotice(
+                      icon: Icons.storefront_outlined,
+                      title: 'No shops yet',
+                      message:
+                          'Add a shop for verification so you can manage its products.',
+                      actionLabel: 'Add shop',
+                      onAction: _addOrEdit,
+                    )
+                  : ScreenStateNotice(
+                      icon: Icons.search_off_rounded,
+                      title: 'No matching shops',
+                      message: 'Try another shop name or verification filter.',
+                      actionLabel: 'Clear filters',
+                      onAction: _clearFilters,
                     ),
-                  Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          Colors.black.withOpacity(0.6),
-                          Colors.transparent,
-                        ],
-                        begin: Alignment.bottomCenter,
-                        end: Alignment.topCenter,
-                      ),
-                      borderRadius: const BorderRadius.only(
-                        topLeft: Radius.circular(16),
-                        topRight: Radius.circular(16),
-                      ),
+            ),
+          if (visible.isNotEmpty)
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 18),
+              sliver: SliverList.builder(
+                itemCount: visible.length,
+                itemBuilder: (context, index) {
+                  final shop = visible[index];
+                  return Padding(
+                    key: ValueKey(shop.id),
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _ShopCard(
+                      shop: shop,
+                      onAction: (action) => _shopAction(shop, action),
+                      onMainAction: shop.id.isEmpty
+                          ? null
+                          : () => shop.verified
+                                ? _manageProducts(shop)
+                                : _addOrEdit(shop),
                     ),
-                  ),
-                  Positioned(
-                    top: 12,
-                    right: 12,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withOpacity(0.2),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
-                          ),
-                        ],
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            isVerified ? Icons.verified : Icons.schedule,
-                            size: 16,
-                            color: isVerified
-                                ? AppColors.successColor
-                                : Colors.orange.shade700,
-                          ),
-                          const SizedBox(width: 5),
-                          SmartReTranslator(
-                            text: isVerified ? 'Verified' : 'Pending',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.bold,
-                              color: isVerified
-                                  ? AppColors.successColor
-                                  : Colors.orange.shade700,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    bottom: 16,
-                    left: 16,
-                    right: 16,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          shopName,
-                          style: const TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.bold,
-                            color: Colors.white,
-                            shadows: [
-                              Shadow(
-                                color: Colors.black87,
-                                offset: Offset(0, 1),
-                                blurRadius: 8,
-                              ),
-                            ],
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        if (shopNumber != null) ...[
-                          const SizedBox(height: 4),
-                          Row(
-                            children: [
-                              const Icon(
-                                Icons.phone,
-                                size: 14,
-                                color: Colors.white,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                shopNumber,
-                                style: const TextStyle(
-                                  fontSize: 13,
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w500,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
+                  );
+                },
               ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  void _clearFilters() {
+    _search.clear();
+    setState(() => _filter = _ShopFilter.all);
+  }
+
+  Widget _shopFilters(int verified) => Padding(
+    padding: const EdgeInsets.fromLTRB(14, 3, 14, 6),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 5,
+      children: [
+        TextField(
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          textInputAction: TextInputAction.search,
+          decoration: InputDecoration(
+            hint: const SmartReTranslator(
+              text: 'Search shops',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            prefixIcon: const Icon(
+              Icons.search_rounded,
+              color: AppColors.primaryGreen,
+            ),
+            suffixIcon: _search.text.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'Clear shop search',
+                    onPressed: () {
+                      _search.clear();
+                      setState(() {});
+                    },
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+            fillColor: Colors.white,
+            filled: true,
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(13)),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(13),
+              borderSide: const BorderSide(color: MarketplaceStyle.border),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
+        ),
+        Wrap(
+          spacing: 6,
+          children: [
+            for (final (filter, label, count) in [
+              (_ShopFilter.all, 'All', _shops.length),
+              (_ShopFilter.verified, 'Verified', verified),
+              (_ShopFilter.pending, 'Pending', _shops.length - verified),
+            ])
+              ChoiceChip(
+                selected: _filter == filter,
+                selectedColor: AppColors.primaryGreen,
+                backgroundColor: Colors.white,
+                checkmarkColor: Colors.white,
+                labelStyle: TextStyle(
+                  color: _filter == filter
+                      ? Colors.white
+                      : MarketplaceStyle.ink,
+                ),
+                side: const BorderSide(color: MarketplaceStyle.border),
+                label: SmartReTranslator(text: '$label ($count)'),
+                onSelected: (_) => setState(() => _filter = filter),
+              ),
+          ],
+        ),
+      ],
+    ),
+  );
+}
+
+class _Shop {
+  _Shop(Map<String, dynamic> data)
+    : id = MarketplaceStyle.text(data['retailer_id']),
+      name = MarketplaceStyle.text(data['shop_name'], fallback: 'Unknown shop'),
+      business = MarketplaceStyle.text(data['business_type']),
+      address = MarketplaceStyle.text(data['shop_address']),
+      phone = MarketplaceStyle.text(data['shop_number']),
+      photo = MarketplaceStyle.text(data['shop_image_url']),
+      license = MarketplaceStyle.text(data['license_number']),
+      gst = MarketplaceStyle.text(data['gst_number']),
+      verified = data['is_verified'] == true;
+
+  final String id, name, business, address, phone, photo, license, gst;
+  final bool verified;
+
+  bool matches(String search) => [
+    name,
+    business,
+    address,
+  ].any((value) => value.toLowerCase().contains(search));
+}
+
+class _ShopCard extends StatelessWidget {
+  const _ShopCard({
+    required this.shop,
+    required this.onAction,
+    required this.onMainAction,
+  });
+
+  final _Shop shop;
+  final ValueChanged<_ShopAction> onAction;
+  final VoidCallback? onMainAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return Material(
+      color: Colors.white,
+      shape: MarketplaceStyle.panelShape,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.primaryGreen.withOpacity(0.1),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.business,
-                            size: 14,
-                            color: AppColors.primaryGreen,
-                          ),
-                          const SizedBox(width: 5),
-                          SmartReTranslator(
-                            text: businessType,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.primaryGreen,
-                            ),
-                          ),
-                        ],
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(11),
+                    child: SizedBox.square(
+                      dimension: 56,
+                      child: MarketplacePhoto(
+                        path: shop.photo,
+                        fallbackIcon: Icons.storefront_outlined,
                       ),
                     ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(
-                      Icons.location_on,
-                      size: 16,
-                      color: Colors.grey.shade600,
-                    ),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        shopAddress,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: Colors.grey.shade700,
-                          height: 1.3,
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-                if (licenseNumber != null && licenseNumber.isNotEmpty ||
-                    gstNumber != null && gstNumber.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      if (licenseNumber != null && licenseNumber.isNotEmpty)
-                        _buildInfoChip(
-                          icon: Icons.badge,
-                          label: 'License: $licenseNumber',
-                          color: Colors.purple,
-                        ),
-                      if (gstNumber != null && gstNumber.isNotEmpty)
-                        _buildInfoChip(
-                          icon: Icons.receipt_long,
-                          label: 'GST: $gstNumber',
-                          color: Colors.amber.shade700,
-                        ),
-                    ],
                   ),
-                ],
-                if (!isVerified) ...[
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.orange.shade50,
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: Colors.orange.shade300,
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      spacing: 4,
                       children: [
-                        Icon(
-                          Icons.info_outline,
-                          size: 14,
-                          color: Colors.orange.shade700,
-                        ),
-                        const SizedBox(width: 8),
-                        const Expanded(
-                          child: SmartReTranslator(
-                            text: 'Verification pending - Products locked',
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: Colors.orange,
-                              fontWeight: FontWeight.w600,
+                        Semantics(
+                          header: true,
+                          child: Text(
+                            shop.name,
+                            style: text.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              color: MarketplaceStyle.ink,
                             ),
                           ),
+                        ),
+                        Wrap(
+                          spacing: 9,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            _ShopStatus(verified: shop.verified),
+                            if (shop.business.isNotEmpty)
+                              SmartReTranslator(
+                                text: shop.business,
+                                style: text.bodySmall?.copyWith(
+                                  color: MarketplaceStyle.muted,
+                                ),
+                              ),
+                          ],
                         ),
                       ],
                     ),
                   ),
-                ],
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      flex: 3,
-                      child: ElevatedButton(
-                        onPressed: () => _handleProducts(shop),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: isVerified
-                              ? AppColors.primaryGreen
-                              : Colors.grey.shade400,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
-                          ),
-                          elevation: isVerified ? 2 : 0,
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              isVerified ? Icons.inventory_2 : Icons.lock,
-                              size: 16,
-                            ),
-                            const SizedBox(width: 6),
-                            const SmartReTranslator(
-                              text: 'Products',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                ),
+                PopupMenuButton<_ShopAction>(
+                  tooltip: 'Shop options',
+                  color: Colors.white,
+                  surfaceTintColor: Colors.transparent,
+                  iconColor: MarketplaceStyle.ink,
+                  onSelected: onAction,
+                  itemBuilder: (context) => [
+                    const PopupMenuItem(
+                      value: _ShopAction.details,
+                      child: SmartReTranslator(text: 'Shop details'),
                     ),
-                    const SizedBox(width: 8),
-                    Container(
-                      decoration: BoxDecoration(
-                        border: Border.all(
-                          color: AppColors.primaryGreen.withOpacity(0.4),
-                          width: 1.5,
-                        ),
-                        borderRadius: BorderRadius.circular(10),
+                    if (shop.verified && shop.id.isNotEmpty) ...[
+                      const PopupMenuItem(
+                        value: _ShopAction.editRequest,
+                        child: SmartReTranslator(text: 'Request changes'),
                       ),
-                      child: IconButton(
-                        onPressed: () => _handleEdit(shop),
-                        icon: const Icon(Icons.edit_outlined, size: 20),
-                        color: AppColors.primaryGreen,
-                        tooltip: isVerified ? 'Request Edit' : 'Edit',
-                        padding: const EdgeInsets.all(10),
-                        constraints: const BoxConstraints(),
-                      ),
-                    ),
-                    if (isVerified) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: Colors.red.withOpacity(0.4),
-                            width: 1.5,
-                          ),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: IconButton(
-                          onPressed: () => _showDeleteVerifiedShopDialog(shop),
-                          icon: const Icon(Icons.delete_outline, size: 20),
-                          color: Colors.red.shade600,
-                          tooltip: 'Delete Request',
-                          padding: const EdgeInsets.all(10),
-                          constraints: const BoxConstraints(),
-                        ),
+                      const PopupMenuItem(
+                        value: _ShopAction.deleteRequest,
+                        child: SmartReTranslator(text: 'Request deletion'),
                       ),
                     ],
                   ],
                 ),
               ],
             ),
-          ),
-        ],
+            if (shop.address.isNotEmpty)
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                spacing: 6,
+                children: [
+                  const Icon(
+                    Icons.place_outlined,
+                    size: 17,
+                    color: MarketplaceStyle.muted,
+                  ),
+                  Expanded(
+                    child: Text(
+                      shop.address,
+                      style: text.bodySmall?.copyWith(
+                        color: MarketplaceStyle.muted,
+                      ),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            const Divider(height: 1, color: MarketplaceStyle.border),
+            if (!shop.verified)
+              SmartReTranslator(
+                text: 'Products unlock after verification.',
+                style: text.bodySmall?.copyWith(color: MarketplaceStyle.muted),
+              ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: shop.verified
+                  ? FilledButton(
+                      onPressed: onMainAction,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppColors.primaryGreen,
+                        foregroundColor: Colors.white,
+                        minimumSize: const Size(48, 48),
+                      ),
+                      child: const SmartReTranslator(text: 'Manage products'),
+                    )
+                  : OutlinedButton(
+                      onPressed: onMainAction,
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(48, 48),
+                      ),
+                      child: const SmartReTranslator(text: 'Edit shop'),
+                    ),
+            ),
+          ],
+        ),
       ),
     );
   }
+}
 
-  Widget _buildInfoChip({
-    required IconData icon,
-    required String label,
-    required Color color,
-  }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-      decoration: BoxDecoration(
-        color: color.withOpacity(0.1),
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: color.withOpacity(0.3), width: 1),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(icon, size: 12, color: color),
-          const SizedBox(width: 4),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              color: color,
-              fontWeight: FontWeight.w600,
+class _ShopStatus extends StatelessWidget {
+  const _ShopStatus({required this.verified});
+
+  final bool verified;
+
+  @override
+  Widget build(BuildContext context) => SmartReTranslator(
+    text: verified ? 'Verified' : 'Pending verification',
+    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+      color: verified ? AppColors.primaryGreen : const Color(0xFF805000),
+      fontWeight: FontWeight.w800,
+    ),
+  );
+}
+
+class _ShopDetails extends StatelessWidget {
+  const _ShopDetails({required this.shop});
+
+  final _Shop shop;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context).textTheme;
+    return SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 12,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    shop.name,
+                    style: theme.headlineSmall?.copyWith(
+                      color: MarketplaceStyle.ink,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close shop details',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+              ],
             ),
-          ),
-        ],
+            _ShopStatus(verified: shop.verified),
+            Material(
+              color: Colors.white,
+              shape: MarketplaceStyle.panelShape,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  spacing: 10,
+                  children: [
+                    for (final (label, value) in [
+                      ('Business type', shop.business),
+                      ('Address', shop.address),
+                      ('Phone number', shop.phone),
+                      ('GST number', shop.gst),
+                      ('License number', shop.license),
+                    ])
+                      if (value.isNotEmpty)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          spacing: 3,
+                          children: [
+                            SmartReTranslator(
+                              text: label,
+                              style: theme.bodySmall?.copyWith(
+                                color: MarketplaceStyle.muted,
+                              ),
+                            ),
+                            SelectableText(value),
+                          ],
+                        ),
+                    if ([
+                      shop.business,
+                      shop.address,
+                      shop.phone,
+                      shop.gst,
+                      shop.license,
+                    ].every((value) => value.isEmpty))
+                      const SmartReTranslator(
+                        text: 'No shop details are recorded.',
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
