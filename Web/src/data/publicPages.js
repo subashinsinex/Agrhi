@@ -1,4 +1,5 @@
-export const APP_URL = "https://play.google.com/apps/testing/app.agrhi.com";
+export const APP_URL =
+  "https://play.google.com/store/apps/details?id=app.agrhi.com";
 export const SUPPORT_URL = "mailto:support@farmlead.in";
 export const HOME_ASSETS = "/homepage";
 

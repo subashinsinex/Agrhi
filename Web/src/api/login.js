@@ -1,5 +1,5 @@
 import axios from "axios";
-import { SERVER_ADDR } from "../constant";
+import { API_ORIGIN, SERVER_ADDR } from "../constant";
 
 const apiOptions = { adapter: "fetch", fetchOptions: { redirect: "error" } };
 const axiosInstance = axios.create({ baseURL: SERVER_ADDR, ...apiOptions });
@@ -67,7 +67,7 @@ const staleRequest = () => new axios.CanceledError("Account session changed");
 axiosInstance.interceptors.request.use(config => {
   const authorization = config.headers.get("Authorization");
   const origin = SERVER_ADDR && new URL(axiosInstance.getUri(config), SERVER_ADDR).origin;
-  if (!SERVER_ADDR || origin !== SERVER_ADDR) throw staleRequest();
+  if (!API_ORIGIN || origin !== API_ORIGIN) throw staleRequest();
   if (!authorization) return config;
 
   const session = currentSession();

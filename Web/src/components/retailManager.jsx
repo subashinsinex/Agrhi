@@ -29,7 +29,7 @@ import {
   Database,
   UserPlus,
 } from "lucide-react";
-import { SERVER_ADDR } from "../constant";
+import { resolveServerUrl, SERVER_ADDR } from "../constant";
 
 const apiBase = `${SERVER_ADDR}/api/retail`;
 const imageUploadBase = `${SERVER_ADDR}/api`;
@@ -38,7 +38,7 @@ function getPreviewUrl(imagePath) {
   const value = imagePath?.trim();
   if (!value || value.toLowerCase() === "no-image") return null;
   try {
-    const url = new URL(value, SERVER_ADDR || undefined);
+    const url = resolveServerUrl(value);
     return ["https:", "http:"].includes(url.protocol) ? url.href : null;
   } catch {
     return null;

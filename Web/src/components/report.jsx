@@ -28,7 +28,7 @@ import {
   //MapPin,
   Clock,
 } from "lucide-react";
-import { SERVER_ADDR } from "../constant";
+import { API_ORIGIN, resolveServerUrl, SERVER_ADDR } from "../constant";
 
 // --- Constants & Helper Configs ---
 const apiBase = `${SERVER_ADDR}/api/diseaseRemedies`;
@@ -38,8 +38,8 @@ function ReportImage({ path, eager }) {
   let src;
   if (SERVER_ADDR && typeof path === "string" && path.trim()) {
     try {
-      const image = new URL(path, SERVER_ADDR);
-      if (image.origin === SERVER_ADDR) src = image.href;
+      const image = resolveServerUrl(path.trim());
+      if (image.origin === API_ORIGIN) src = image.href;
     } catch {
       // Use the same placeholder for missing, invalid, and unavailable images.
     }

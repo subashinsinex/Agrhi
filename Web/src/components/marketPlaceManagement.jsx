@@ -19,7 +19,7 @@ import {
   FaTimes,
 } from "react-icons/fa";
 import { axiosInstance } from "../api/login";
-import { SERVER_ADDR } from "../constant";
+import { API_ORIGIN, resolveServerUrl, SERVER_ADDR } from "../constant";
 import { RecordViewBar, useRecordView } from "./admin/RecordView";
 
 /**
@@ -443,7 +443,7 @@ function getImageUrl(imagePath) {
   const value = imagePath?.trim();
   if (!value || value.toLowerCase() === "no-image") return null;
   try {
-    const url = new URL(value, SERVER_ADDR || undefined);
+    const url = resolveServerUrl(value);
     return url.protocol === "http:" || url.protocol === "https:" ? url : null;
   } catch {
     return null;
@@ -454,8 +454,8 @@ function ProductImage({ imagePath, alt = "", loading, style }) {
   const url = getImageUrl(imagePath);
   const [publicImageFailed, setPublicImageFailed] = useState(false);
   const [privateImage, setPrivateImage] = useState(null);
-  const filename = url?.origin === SERVER_ADDR
-    ? /^\/uploads\/product_image\/([a-z0-9_-]{1,128}\.(?:jpe?g|png))$/i.exec(url.pathname)?.[1]
+  const filename = url?.origin === API_ORIGIN
+    ? /^(?:\/v1)?\/uploads\/product_image\/([a-z0-9_-]{1,128}\.(?:jpe?g|png))$/i.exec(url.pathname)?.[1]
     : undefined;
 
   useEffect(() => {
