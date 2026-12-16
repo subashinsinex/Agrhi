@@ -59,6 +59,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   String? _deletionVerificationToken;
   String? _receipt;
   String _deletionState = 'queued';
+  bool _canCancel = false;
+  DateTime? _cancelUntil;
   bool _checkingRequest = false;
   Timer? _requestTimer;
   final _accountGeneration = SessionCoordinator.instance.generation;
@@ -416,7 +418,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           content: const SmartReTranslator(
             text:
                 'Your account and associated data will be permanently deleted. '
-                'You can cancel only while the request is queued. '
+                'You can cancel within seven days of confirming. '
                 'Account access ends when processing starts.',
             style: TextStyle(
               fontSize: 13,
@@ -509,6 +511,8 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _requestSubmitted = true;
           _receipt = data['receipt'] as String;
           _deletionState = data['state']?.toString() ?? 'queued';
+          _canCancel = data['canCancel'] == true;
+          _cancelUntil = DateTime.tryParse(data['cancelUntil']?.toString() ?? '');
           _deletionVerificationToken = null;
         });
 
@@ -585,7 +589,11 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
         return;
       }
       final state = data['state'] as String;
-      setState(() => _deletionState = state);
+      setState(() {
+        _deletionState = state;
+        _canCancel = data['canCancel'] == true;
+        _cancelUntil = DateTime.tryParse(data['cancelUntil']?.toString() ?? '');
+      });
       if (state != 'queued') _requestTimer?.cancel();
       if (state == 'canceled') {
         await SessionCoordinator.instance
@@ -1021,9 +1029,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _processDivider(),
           _buildProcessStep(
             number: '3',
-            title: 'Cancellation while queued',
+            title: 'Seven-day cancellation window',
             description:
-                'You can cancel while your request is queued. That option ends when processing starts.',
+                'You can cancel within seven days of confirming your request.',
           ),
           _processDivider(),
           _buildProcessStep(
@@ -1352,9 +1360,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           const SizedBox(height: 12),
           _buildWarningBox(
             icon: Icons.schedule_rounded,
-            title: 'Cancellation while queued',
+            title: 'Seven-day cancellation window',
             message:
-                'You can cancel while the request is queued. Once processing starts, your account access ends and deletion cannot be canceled.',
+                'You can cancel within seven days of confirming. Your account access ends when processing starts.',
             color: Colors.orange.shade800,
           ),
           const SizedBox(height: 16),
@@ -1382,6 +1390,11 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
   }
 
   Widget _buildSubmittedSection() {
+    final cancelUntil = _cancelUntil?.toLocal();
+    final cancellationDate = cancelUntil == null
+        ? null
+        : '${MaterialLocalizations.of(context).formatMediumDate(cancelUntil)}, '
+              '${TimeOfDay.fromDateTime(cancelUntil).format(context)}';
     return _SectionCard(
       child: Column(
         children: [
@@ -1410,8 +1423,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           ),
           const SizedBox(height: 8),
           const SmartReTranslator(
-            text:
-                'Your account deletion request was accepted. You can cancel while it is queued.',
+            text: 'Your account deletion request was accepted.',
             textAlign: TextAlign.center,
             style: TextStyle(
               fontSize: 12,
@@ -1469,7 +1481,14 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
             ),
           ),
           const SizedBox(height: 16),
-          if (_deletionState == 'queued')
+          if (_deletionState == 'queued' && cancellationDate != null)
+            SmartReTranslator(
+              text: _canCancel
+                  ? 'You can cancel until $cancellationDate.'
+                  : 'The cancellation window has ended.',
+              textAlign: TextAlign.center,
+            ),
+          if (_canCancel)
             TextButton(
               onPressed: _checkingRequest
                   ? null

@@ -9,7 +9,8 @@ const exclusiveDiagnosisImage = `
   AND NOT EXISTS (SELECT 1 FROM retailer_products WHERE image_id=i.image_id)
   AND NOT EXISTS (SELECT 1 FROM retailers WHERE image_id=i.image_id)`;
 
-const unavailableImage = () => Object.assign(new Error("Analysis image unavailable"), { status: 404 });
+const unavailableImage = () =>
+  Object.assign(new Error("Analysis image unavailable"), { status: 404 });
 
 // Generate unique UUID for any table
 async function generateUniqueId(client, tableName, idColumn) {
@@ -57,7 +58,9 @@ async function batchUploadAnalyses(userId, analyses) {
         !analysis.disease_id ||
         analysis.confidence === undefined
       ) {
-        throw Object.assign(new Error("Invalid analysis data"), { status: 400 });
+        throw Object.assign(new Error("Invalid analysis data"), {
+          status: 400,
+        });
       }
 
       // Create image placeholder if image_id is provided
@@ -220,9 +223,27 @@ async function ownsDiagnosisMedia(actorId, url) {
   return rowCount === 1;
 }
 
+async function hasActiveDiagnosisReportMedia(url) {
+  const { rowCount } = await basePool.query(
+    `SELECT 1 FROM images i WHERE i.image_url=$1
+     AND EXISTS (
+       SELECT 1 FROM disease_analysis_results d
+       JOIN users_auth u ON u.user_id=d.user_id
+       WHERE d.image_id=i.image_id AND u.deletion_started_at IS NULL
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM images other WHERE lower(other.image_url)=lower(i.image_url) AND other.image_id<>i.image_id
+     )`,
+    [url],
+  );
+  return rowCount === 1;
+}
+
 // Preserve the existing image URL for a retried upload after a lost response.
 async function saveImageMetadata(imageId, imageUrl, userId) {
-  const { rows: [image] } = await basePool.query(
+  const {
+    rows: [image],
+  } = await basePool.query(
     `UPDATE images i SET image_url=COALESCE(NULLIF(i.image_url, '/uploads/images/pending'), $3)
      WHERE i.image_id=$1 AND ${exclusiveDiagnosisImage} RETURNING image_url`,
     [imageId, userId, imageUrl],
@@ -237,4 +258,5 @@ module.exports = {
   getAnalysisChanges,
   saveImageMetadata,
   ownsDiagnosisMedia,
+  hasActiveDiagnosisReportMedia,
 };

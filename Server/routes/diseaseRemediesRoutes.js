@@ -1,13 +1,21 @@
 const express = require("express");
+const path = require("node:path");
 const router = express.Router();
 const diseaseRemediesServices = require("../services/diseaseRemediesServices");
 const jwtChecker = require("../middleware/jwtChecker");
 const adminChecker = require("../middleware/adminChecker");
 const logger = require("../utils/logger");
+const { diagnosisMediaRoutes } = require("./diagnosisMediaRoutes");
+
+router.use(
+  "/report-images",
+  diagnosisMediaRoutes(path.join(__dirname, "../uploads/images"), {
+    forReports: true,
+  }),
+);
 
 // Disease CRUD routes
 router.get("/diseases", jwtChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.getDiseases();
     res.json(data);
@@ -18,7 +26,6 @@ router.get("/diseases", jwtChecker, async (req, res) => {
 });
 
 router.post("/creatediseases", jwtChecker, adminChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.createDisease(req.body);
     res.status(201).json(data);
@@ -33,7 +40,6 @@ router.put(
   jwtChecker,
   adminChecker,
   async (req, res) => {
-    
     try {
       const data = await diseaseRemediesServices.updateDisease(
         req.params.diseaseid,
@@ -55,7 +61,6 @@ router.delete(
   jwtChecker,
   adminChecker,
   async (req, res) => {
-    
     try {
       const data = await diseaseRemediesServices.deleteDisease(
         req.params.diseaseid,
@@ -73,7 +78,6 @@ router.delete(
 
 // Remedy CRUD routes
 router.get("/remedies", jwtChecker, async (req, res) => {
-  
   try {
     const remedies = await diseaseRemediesServices.getRemedies();
     res.json(remedies);
@@ -84,7 +88,6 @@ router.get("/remedies", jwtChecker, async (req, res) => {
 });
 
 router.post("/createremedies", jwtChecker, adminChecker, async (req, res) => {
-  
   try {
     const result = await diseaseRemediesServices.createRemedy(req.body);
     res.status(201).json(result);
@@ -99,7 +102,6 @@ router.put(
   jwtChecker,
   adminChecker,
   async (req, res) => {
-    
     try {
       const result = await diseaseRemediesServices.updateRemedy(
         req.params.remedyid,
@@ -121,7 +123,6 @@ router.delete(
   jwtChecker,
   adminChecker,
   async (req, res) => {
-    
     try {
       const result = await diseaseRemediesServices.deleteRemedy(
         req.params.remedyid,
@@ -139,7 +140,6 @@ router.delete(
 
 // Disease-remedy mapping routes
 router.post("/remedies/map", jwtChecker, adminChecker, async (req, res) => {
-  
   try {
     const { disease_id, remedy_id } = req.body;
     const result = await diseaseRemediesServices.mapRemedyToDisease(
@@ -154,7 +154,6 @@ router.post("/remedies/map", jwtChecker, adminChecker, async (req, res) => {
 });
 
 router.delete("/remedies/unmap", jwtChecker, adminChecker, async (req, res) => {
-  
   try {
     const { disease_id, remedy_id } = req.body;
     const result = await diseaseRemediesServices.unmapRemedyFromDisease(
@@ -169,7 +168,6 @@ router.delete("/remedies/unmap", jwtChecker, adminChecker, async (req, res) => {
 });
 
 router.get("/diseases/:diseaseid/remedies", jwtChecker, async (req, res) => {
-  
   try {
     const remedies = await diseaseRemediesServices.getRemediesByDisease(
       req.params.diseaseid,
@@ -185,7 +183,6 @@ router.get("/diseases/:diseaseid/remedies", jwtChecker, async (req, res) => {
 });
 
 router.get("/diseaseswithremedies", jwtChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.getAllDiseasesWithRemedies();
     res.json(data);
@@ -196,7 +193,6 @@ router.get("/diseaseswithremedies", jwtChecker, async (req, res) => {
 });
 
 router.get("/diseases/:disease_id/plants", jwtChecker, async (req, res) => {
-  
   try {
     const rows = await diseaseRemediesServices.getPlantsForDisease(
       req.params.disease_id,
@@ -213,7 +209,6 @@ router.get("/diseases/:disease_id/plants", jwtChecker, async (req, res) => {
 
 // Image read route
 router.get("/images", jwtChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.getImages();
     res.json(data);
@@ -225,7 +220,6 @@ router.get("/images", jwtChecker, async (req, res) => {
 
 // Disease analysis result routes
 router.get("/disease-analysis-results", jwtChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.getDiseaseAnalysisResults(
       req.query,
@@ -238,7 +232,6 @@ router.get("/disease-analysis-results", jwtChecker, async (req, res) => {
 });
 
 router.post("/createdisease-analysis-results", jwtChecker, async (req, res) => {
-  
   try {
     const result = await diseaseRemediesServices.createDiseaseAnalysisResult(
       req.body,
@@ -252,7 +245,6 @@ router.post("/createdisease-analysis-results", jwtChecker, async (req, res) => {
 
 // Junction table read routes
 router.get("/disease-remedies", jwtChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.diseaseRemedy();
     res.json(data);
@@ -263,7 +255,6 @@ router.get("/disease-remedies", jwtChecker, async (req, res) => {
 });
 
 router.get("/disease-plants", jwtChecker, async (req, res) => {
-  
   try {
     const data = await diseaseRemediesServices.diseasePlants();
     res.json(data);

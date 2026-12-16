@@ -6,6 +6,11 @@ const secretToken = /^[a-f0-9]{64}$/;
 const adminCategory = '4bf987aa-5067-4f07-a827-9c685e1fd1c1';
 const generic = 'If an eligible account matches, check its registered inbox for a verification code.';
 const error = (status, message) => Object.assign(new Error(message), { status });
+const cancellationWindow = "interval '168 hours'";
+const cancellationDeadline = `created_at + ${cancellationWindow}`;
+const requestStateFields = `state,updated_at,failure,
+  CASE WHEN state='queued' AND channel IN ('web','app') THEN ${cancellationDeadline} END AS cancel_until,
+  (state='queued' AND (channel='admin' OR clock_timestamp()<${cancellationDeadline})) AS can_cancel`;
 
 function configuration() {
   const value = process.env.AGRHI_DELETION_SECRET;
@@ -15,6 +20,10 @@ function configuration() {
 
 function digest(kind, value) {
   return crypto.createHmac('sha256', configuration()).update(JSON.stringify([kind, value])).digest('hex');
+}
+
+function receiptForConfirmation(confirmation) {
+  return digest('receipt-secret', confirmation);
 }
 
 function seal(address) {
@@ -153,7 +162,8 @@ function workerConfigured() {
 
 function publicState(row) {
   return {
-    success: true, state: row.state, canCancel: row.state === 'queued',
+    success: true, state: row.state, canCancel: row.can_cancel,
+    cancelUntil: row.cancel_until,
     updatedAt: row.updated_at,
     needsAttention: Boolean(row.failure),
   };
@@ -161,10 +171,13 @@ function publicState(row) {
 
 async function queue(client, { user, channel, actor, receipt, confirmation }) {
   const result = await client.query(
-    `INSERT INTO account_deletion_requests(id,user_id,initiated_by,channel,receipt_digest,confirmation_digest,contact_sealed)
-     VALUES($1,$2,$3,$4,$5,$6,$7)
+    `INSERT INTO account_deletion_requests
+       (id,user_id,initiated_by,channel,receipt_digest,confirmation_digest,contact_sealed,created_at,next_attempt_at,request_notice_at)
+     VALUES($1,$2,$3,$4,$5,$6,$7,statement_timestamp(),
+       statement_timestamp()+CASE WHEN $4 IN ('web','app') THEN ${cancellationWindow} ELSE interval '0' END,
+       CASE WHEN $4 IN ('web','app') THEN statement_timestamp() END)
      ON CONFLICT (user_id) WHERE state IN ('queued','processing','cleanup') DO NOTHING
-     RETURNING state,updated_at,failure`,
+     RETURNING ${requestStateFields}`,
     [crypto.randomUUID(), user.user_id, actor || null, channel, digest('receipt', receipt), confirmation, seal(user.email)],
   );
   if (!result.rowCount) throw error(409, 'A deletion request is already active. Use its original receipt.');
@@ -177,11 +190,11 @@ async function confirm({ purpose, userId, session, grant, accepted }) {
     throw error(400, 'A valid verification and final confirmation are required');
   }
   const confirmation = digest('confirmation', [purpose, grant, session || '']);
-  const receipt = digest('receipt-secret', confirmation);
+  const receipt = receiptForConfirmation(confirmation);
   return transaction(async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [confirmation]);
     const prior = await client.query(
-      "SELECT state,updated_at,failure FROM account_deletion_requests WHERE confirmation_digest=$1 AND created_at>now()-interval '30 days'",
+      `SELECT ${requestStateFields} FROM account_deletion_requests WHERE confirmation_digest=$1 AND created_at>now()-interval '30 days'`,
       [confirmation],
     );
     if (prior.rowCount) return { receipt, ...publicState(prior.rows[0]) };
@@ -227,7 +240,7 @@ async function receiptOperation(receipt, cancel = false) {
   if (typeof receipt !== 'string' || !secretToken.test(receipt)) throw error(404, 'Request unavailable');
   return transaction(async client => {
     const result = await client.query(
-      `SELECT id,state,updated_at,failure FROM account_deletion_requests WHERE receipt_digest=$1
+      `SELECT id,${requestStateFields} FROM account_deletion_requests WHERE receipt_digest=$1
        AND (state IN ('queued','processing','cleanup') OR updated_at>now()-interval '30 days') FOR UPDATE`,
       [digest('receipt', receipt)],
     );
@@ -236,9 +249,13 @@ async function receiptOperation(receipt, cancel = false) {
     if (!cancel || row.state === 'canceled') return publicState(row);
     if (row.state !== 'queued') throw error(409, 'Deletion has started and cannot be canceled');
     const updated = await client.query(
-      "UPDATE account_deletion_requests SET state='canceled',contact_sealed=NULL,user_id=NULL,initiated_by=NULL,updated_at=now() WHERE id=$1 RETURNING state,updated_at,failure",
+      `UPDATE account_deletion_requests
+       SET state='canceled',contact_sealed=NULL,request_notice_at=NULL,user_id=NULL,initiated_by=NULL,updated_at=now()
+       WHERE id=$1 AND (channel='admin' OR clock_timestamp()<${cancellationDeadline})
+       RETURNING ${requestStateFields}`,
       [row.id],
     );
+    if (!updated.rowCount) throw error(409, 'The cancellation window has ended');
     return publicState(updated.rows[0]);
   });
 }
@@ -261,7 +278,7 @@ async function retry(id, actor) {
       `UPDATE account_deletion_requests SET next_attempt_at=now(),last_retry_actor=$2
        WHERE id=$1 AND failure IS NOT NULL
        AND (state IN ('queued','processing','cleanup') OR (state='completed' AND contact_sealed IS NOT NULL))
-       RETURNING state,updated_at,failure`, [id,actor],
+       RETURNING ${requestStateFields}`, [id,actor],
     );
     if (!result.rowCount) throw error(404, 'Request unavailable for retry');
     return publicState(result.rows[0]);
@@ -269,6 +286,6 @@ async function retry(id, actor) {
 }
 
 module.exports = {
-  administratorRequest, confirm, error, operationalQueue, receiptOperation, retry, start,
+  administratorRequest, cancellationDeadline, confirm, error, operationalQueue, receiptForConfirmation, receiptOperation, retry, start,
   transaction, unseal, verify, workerConfigured,
 };

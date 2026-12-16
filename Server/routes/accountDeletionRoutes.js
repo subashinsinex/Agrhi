@@ -26,7 +26,7 @@ function context(req, purpose) {
     accepted: confirmed, session: purpose === 'app' ? req.get('Authorization') : undefined,
     // A deployment edge can apply a more precise trusted-proxy policy.
     ip: req.socket.remoteAddress,
-    deliver: (to, code) => email.sendAccountDeletionEmail(to, code),
+    deliver: (to, code) => email.sendAccountDeletionVerificationEmail(to, code),
   };
 }
 

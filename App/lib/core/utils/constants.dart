@@ -7,7 +7,7 @@ class AppConstants {
   static const _apiEnvironment = _ApiEnvironment(
     String.fromEnvironment(
       'API_BASE_URL',
-      defaultValue: kReleaseMode ? '' : 'http://10.21.79.141:5000/api',
+      defaultValue: kReleaseMode ? '' : 'https://farmlead.in/v1/api',
     ),
   );
 

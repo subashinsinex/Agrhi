@@ -34,15 +34,61 @@ class EmailService {
     });
   }
 
-  async sendAccountDeletionEmail(to, code) {
+  async sendAccountDeletionVerificationEmail(to, code) {
+    if (typeof code !== "string" || !/^\d{6}$/.test(code)) {
+      throw new Error("Invalid account deletion verification code");
+    }
+    return this.sendAccountDeletionEmail(to, {
+      title: "Verify your account deletion request",
+      message: "Enter this code in AGRHI to verify ownership and continue your account deletion request. The code expires in 10 minutes.",
+      credentialLabel: "Verification code",
+      credential: code,
+      notice: "If you did not request account deletion, ignore this email and keep the code private.",
+    });
+  }
+
+  async sendAccountDeletionRequestedEmail({ to, receipt, cancelUntil }) {
+    if (typeof receipt !== "string" || !/^[a-f0-9]{64}$/.test(receipt)) {
+      throw new Error("Invalid account deletion receipt");
+    }
+    const deadline = new Intl.DateTimeFormat("en-IN", {
+      timeZone: "Asia/Kolkata",
+      dateStyle: "long",
+      timeStyle: "short",
+    }).format(cancelUntil);
+    return this.sendAccountDeletionEmail(to, {
+      title: "Account deletion request received",
+      message: "We received your confirmed request to delete your AGRHI account. Use the private receipt below to check your request or cancel it before the deadline.",
+      credentialLabel: "Private request receipt",
+      credential: receipt,
+      notice: `You can cancel until ${deadline} IST. Keep this receipt private. If you did not request deletion, use the receipt to cancel and contact AGRHI support.`,
+      statusUrl: "https://farmlead.in/delete-account",
+    });
+  }
+
+  async sendAccountDeletedEmail(to) {
+    return this.sendAccountDeletionEmail(to, {
+      title: "Your AGRHI account has been deleted",
+      message: "We have completed your account deletion request. Your AGRHI account and associated data covered by the request have been deleted.",
+    });
+  }
+
+  async sendAccountDeletionEmail(to, content) {
+    const { title, message, credentialLabel, credential, notice, statusUrl } = content;
+    const text = [
+      message,
+      credential && `${credentialLabel}: ${credential}`,
+      notice,
+      statusUrl && `Check deletion status: ${statusUrl}`,
+      "Need help? Contact support@farmlead.in.",
+    ].filter(Boolean).join("\n\n");
     try {
       await this.transporter.sendMail({
         from: `"AGRHI" <${process.env.EMAIL_USER}>`,
         to: singleRecipient(to),
-        subject: code ? 'AGRHI account deletion verification' : 'AGRHI account deletion completed',
-        text: code
-          ? `Your AGRHI deletion verification code is ${code}. It expires in 10 minutes. If you did not request this, ignore this message.`
-          : 'AGRHI has processed your account deletion request.',
+        subject: `${title} - Agrhi`,
+        text,
+        html: emailTemplates.accountDeletionTemplate(content),
       });
     } catch (error) {
       logger.error("Account deletion email delivery failed", {

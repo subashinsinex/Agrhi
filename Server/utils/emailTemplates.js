@@ -1,6 +1,50 @@
 // utils/emailTemplates.js
 
 class EmailTemplates {
+  accountDeletionTemplate({ title, message, credentialLabel, credential, notice, statusUrl }) {
+    return `
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${title} - Agrhi</title>
+</head>
+<body style="margin:0;background:#f5f5f5;font-family:Arial,sans-serif;line-height:1.6;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+    <tr><td align="center" style="padding:32px 16px;">
+      <table role="presentation" width="100%" cellspacing="0" cellpadding="0"
+             style="max-width:600px;background:#fff;border-radius:12px;overflow:hidden;">
+        <tr><td align="center" style="background:#45a049;background-image:linear-gradient(135deg,#4CAF50,#45a049);padding:30px;color:#fff;">
+          <div style="margin:auto;width:56px;height:56px;background:#fff;border-radius:50%;font-size:28px;line-height:56px;" aria-hidden="true">&#127793;</div>
+          <h1 style="margin:8px 0 0;font-size:30px;">Agrhi</h1>
+          <p style="margin:0;font-size:14px;">Smart Agriculture Platform</p>
+        </td></tr>
+        <tr><td style="padding:32px 28px;color:#4a5568;">
+          <h2 style="margin:0 0 16px;color:#2c3e50;font-size:25px;line-height:1.3;">${title}</h2>
+          <p style="margin:0 0 20px;">${message}</p>
+          ${credential ? `
+            <div style="margin:0 0 20px;padding:16px;border:2px solid #c8e6c9;border-radius:8px;background:#f0fdf4;text-align:center;">
+              <p style="margin:0 0 6px;color:#166534;font-weight:bold;">${credentialLabel}</p>
+              <p style="margin:0;color:#14532d;font-family:monospace;font-size:${statusUrl ? "16px" : "30px"};font-weight:bold;word-break:break-all;">${credential}</p>
+            </div>` : ""}
+          ${notice ? `<p style="margin:0 0 20px;padding:12px 16px;border-left:4px solid #f59e0b;background:#fffbeb;color:#78350f;">${notice}</p>` : ""}
+          ${statusUrl ? `
+            <p style="margin:24px 0 0;text-align:center;">
+              <a href="${statusUrl}" style="display:inline-block;padding:12px 24px;border-radius:8px;background:#2e7d32;color:#fff;text-decoration:none;font-weight:bold;">Check deletion status</a>
+            </p>` : ""}
+        </td></tr>
+        <tr><td align="center" style="padding:22px;background:#f9fafb;border-top:1px solid #e5e7eb;color:#4b5563;font-size:13px;">
+          This is an automated email from Agrhi.<br>
+          Need help? <a href="mailto:support@farmlead.in" style="color:#2e7d32;">support@farmlead.in</a>
+        </td></tr>
+      </table>
+    </td></tr>
+  </table>
+</body>
+</html>`;
+  }
+
   /**
    * Password reset email template
    */

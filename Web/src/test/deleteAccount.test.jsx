@@ -11,6 +11,7 @@ jest.mock("../components/public/AccountPage", () => ({
 
 const receipt = "a".repeat(64);
 const grant = "b".repeat(64);
+const cancelUntil = "2026-12-17T12:30:00.000Z";
 const originalFetch = global.fetch;
 
 function respond(body, ok = true) {
@@ -59,10 +60,11 @@ test("verifies ownership, confirms explicitly, and restores the receipt after a 
   expect(consent).not.toBeChecked();
   expectPost("/api/account-deletion/public/verify", { email, otp: "012345" });
 
-  respond({ success: true, receipt, state: "queued", canCancel: true });
+  respond({ success: true, receipt, state: "queued", canCancel: true, cancelUntil });
   fireEvent.click(consent);
   click("Confirm permanent deletion");
-  await screen.findByText(/queued\. you can cancel/i);
+  const deadline = await screen.findByText(new Date(cancelUntil).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+  expect(deadline).toHaveAttribute("datetime", cancelUntil);
   expectPost("/api/account-deletion/public/confirm", { verificationToken: grant, confirmed: true });
   view.unmount();
 
@@ -80,7 +82,10 @@ test("verifies ownership, confirms explicitly, and restores the receipt after a 
   expect(screen.queryByRole("button", { name: "Cancel deletion" })).not.toBeInTheDocument();
 });
 
-test("refreshes the request when processing starts before cancellation", async () => {
+test.each([
+  ["the cancellation window expires", "queued", "The cancellation window has ended"],
+  ["processing starts", "processing", "Deletion has started and cannot be canceled"],
+])("refreshes the request when %s before cancellation", async (_scenario, state, message) => {
   render(<DeleteAccount />);
   click("Check an existing request");
   fill("Private request receipt", receipt);
@@ -88,10 +93,11 @@ test("refreshes the request when processing starts before cancellation", async (
   click("Check request status");
   await screen.findByRole("button", { name: "Cancel deletion" });
 
-  respond({ success: false, message: "Deletion has started and cannot be canceled" }, false);
-  respond({ success: true, state: "processing", canCancel: false });
+  respond({ success: false, message }, false);
+  respond({ success: true, state, canCancel: false, cancelUntil });
   click("Cancel deletion");
-  expect(await screen.findByRole("alert")).toHaveTextContent("Deletion has started and cannot be canceled");
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  if (state === "queued") await screen.findByText("The cancellation window has ended.");
   await waitFor(() => expect(screen.queryByRole("button", { name: "Cancel deletion" })).not.toBeInTheDocument());
   expectPost("/api/account-deletion/status", { receipt });
 });

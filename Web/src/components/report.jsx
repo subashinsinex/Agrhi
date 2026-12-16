@@ -34,18 +34,69 @@ import { API_ORIGIN, resolveServerUrl, SERVER_ADDR } from "../constant";
 const apiBase = `${SERVER_ADDR}/api/diseaseRemedies`;
 
 function ReportImage({ path, eager }) {
-  const [failed, setFailed] = useState(false);
-  let src;
+  const [src, setSrc] = useState(null);
+  let filename;
   if (SERVER_ADDR && typeof path === "string" && path.trim()) {
     try {
       const image = resolveServerUrl(path.trim());
-      if (image.origin === API_ORIGIN) src = image.href;
+      if (
+        image.origin === API_ORIGIN &&
+        !image.username &&
+        !image.password &&
+        !image.search &&
+        !image.hash
+      ) {
+        filename =
+          /^(?:\/v1)?\/uploads\/images\/([a-z0-9_-]{1,128}\.(?:jpe?g|png))$/i.exec(
+            image.pathname,
+          )?.[1];
+      }
     } catch {
       // Use the same placeholder for missing, invalid, and unavailable images.
     }
   }
-  if (!src || failed) return <div className="admin-report-image-empty">Photo unavailable</div>;
-  return <img src={src} alt="Crop under analysis" loading={eager ? "eager" : "lazy"} onError={() => setFailed(true)} />;
+
+  useEffect(() => {
+    const accessToken = localStorage.getItem("access_token");
+    if (!filename || !accessToken) return;
+
+    const controller = new AbortController();
+    let objectUrl;
+    axiosInstance
+      .get(`${apiBase}/report-images/${filename}`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        responseType: "blob",
+        signal: controller.signal,
+      })
+      .then(({ data }) => {
+        if (
+          controller.signal.aborted ||
+          !/^image\/(?:jpeg|png)$/i.test(data.type)
+        )
+          return;
+        objectUrl = URL.createObjectURL(data);
+        setSrc(objectUrl);
+      })
+      .catch(() => {
+        // Keep the placeholder when the request fails.
+      });
+
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [filename]);
+
+  if (!src)
+    return <div className="admin-report-image-empty">Photo unavailable</div>;
+  return (
+    <img
+      src={src}
+      alt="Crop under analysis"
+      loading={eager ? "eager" : "lazy"}
+      onError={() => setSrc(null)}
+    />
+  );
 }
 
 /**
@@ -102,7 +153,7 @@ const Report = () => {
         `${apiBase}/disease-analysis-results`,
         {
           headers: { Authorization: `Bearer ${access_token}` },
-        }
+        },
       );
       // 1. group by analysis id
       const grouped = res.data.reduce((acc, row) => {
@@ -155,14 +206,14 @@ const Report = () => {
           (r.user_name ?? "").toLowerCase().includes(lowerQ) ||
           (r.plant_name ?? "").toLowerCase().includes(lowerQ) ||
           (r.disease_name ?? "").toLowerCase().includes(lowerQ) ||
-          (r.id ?? "").toLowerCase().includes(lowerQ)
+          (r.id ?? "").toLowerCase().includes(lowerQ),
       );
     }
 
     // Plant Category Filtering
     if (filterType !== "all") {
       result = result.filter(
-        (r) => r.plant_name?.toLowerCase() === filterType.toLowerCase()
+        (r) => r.plant_name?.toLowerCase() === filterType.toLowerCase(),
       );
     }
 
@@ -692,7 +743,12 @@ const Report = () => {
       </div>
 
       {/* --- Main Content Area --- */}
-      <RecordViewBar title="Detection results" count={loading ? undefined : currentItems.length} view={view} onChange={setView} />
+      <RecordViewBar
+        title="Detection results"
+        count={loading ? undefined : currentItems.length}
+        view={view}
+        onChange={setView}
+      />
       {loading ? (
         <div style={{ textAlign: "center", padding: "120px 0" }}>
           <RefreshCw
@@ -788,9 +844,7 @@ const Report = () => {
                     >
                       <Clock size={12} />
                       <span style={{ fontSize: "0.75rem" }}>
-                        {new Date(
-                          report.created_at,
-                        ).toLocaleDateString()}
+                        {new Date(report.created_at).toLocaleDateString()}
                       </span>
                     </div>
                   </div>
@@ -861,7 +915,11 @@ const Report = () => {
             </button>
 
             <div className="modal-side-image">
-              <ReportImage key={selectedReport.image_url} path={selectedReport.image_url} eager />
+              <ReportImage
+                key={selectedReport.image_url}
+                path={selectedReport.image_url}
+                eager
+              />
               <div
                 style={{
                   position: "absolute",

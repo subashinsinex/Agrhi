@@ -73,35 +73,60 @@ app.use("/api/retail", retailManagementRoutes);
 app.use("/api/marketplace", marketPlaceRoutes);
 app.use("/api/community", communityRoutes);
 app.use("/api/moderation", moderationRoutes);
-app.use("/api/account-deletion", require("./routes/accountDeletionRoutes").router);
+app.use(
+  "/api/account-deletion",
+  require("./routes/accountDeletionRoutes").router,
+);
 app.use("/api/terms", require("./routes/termsRoutes"));
 
 // Static files
-app.use("/uploads/community", jwtChecker, async (req, res, next) => {
-  res.set("Cache-Control", "private, no-store");
-  try {
-    const mediaUrl = `/uploads/community${req.path}`;
-    if (!await communityServices.isMediaVisible(req.user_id, mediaUrl)) return res.sendStatus(404);
-    next();
-  } catch (error) {
-    logger.error("Community media visibility check failed", error);
-    res.sendStatus(404);
-  }
-}, express.static(path.join(__dirname, "uploads/community"), { cacheControl: false }));
-app.use("/uploads/product_image", async (req, res, next) => {
-  try {
-    const imageUrl = `/uploads/product_image${req.path}`;
-    if (!await moderationServices.isProductImageVisible(imageUrl)) return res.sendStatus(404);
-    next();
-  } catch (error) {
-    logger.error("Product image visibility check failed", error);
-    res.sendStatus(404);
-  }
-}, express.static(path.join(__dirname, "uploads/product_image")));
-app.use("/uploads/profile_images", express.static(path.join(__dirname, "uploads/profile_images")));
-app.use("/uploads/shop_images", express.static(path.join(__dirname, "uploads/shop_images")));
+app.use(
+  "/uploads/community",
+  jwtChecker,
+  async (req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    try {
+      const mediaUrl = `/uploads/community${req.path}`;
+      if (!(await communityServices.isMediaVisible(req.user_id, mediaUrl)))
+        return res.sendStatus(404);
+      next();
+    } catch (error) {
+      logger.error("Community media visibility check failed", error);
+      res.sendStatus(404);
+    }
+  },
+  express.static(path.join(__dirname, "uploads/community"), {
+    cacheControl: false,
+  }),
+);
+app.use(
+  "/uploads/product_image",
+  async (req, res, next) => {
+    try {
+      const imageUrl = `/uploads/product_image${req.path}`;
+      if (!(await moderationServices.isProductImageVisible(imageUrl)))
+        return res.sendStatus(404);
+      next();
+    } catch (error) {
+      logger.error("Product image visibility check failed", error);
+      res.sendStatus(404);
+    }
+  },
+  express.static(path.join(__dirname, "uploads/product_image")),
+);
+app.use(
+  "/uploads/profile_images",
+  express.static(path.join(__dirname, "uploads/profile_images")),
+);
+app.use(
+  "/uploads/shop_images",
+  express.static(path.join(__dirname, "uploads/shop_images")),
+);
 const { diagnosisMediaRoutes } = require("./routes/diagnosisMediaRoutes");
-app.use("/uploads/images", diagnosisMediaRoutes(path.join(__dirname, "uploads/images")));
+app.use(
+  "/uploads/images",
+  diagnosisMediaRoutes(path.join(__dirname, "uploads/images")),
+);
 app.use("/models", express.static(path.join(__dirname, "models")));
 
 app.use("/api", (_req, res) => {
@@ -113,15 +138,21 @@ app.use("/api", (error, _req, res, next) => {
   if (res.headersSent) return next(error);
 
   const candidate = error.status ?? error.statusCode;
-  const status = Number.isInteger(candidate) && candidate >= 400 && candidate <= 599
-    ? candidate
-    : 500;
+  const status =
+    Number.isInteger(candidate) && candidate >= 400 && candidate <= 599
+      ? candidate
+      : 500;
   if (status >= 500) {
-    console.error("Unhandled API error", { status, name: error.name, code: error.code });
+    console.error("Unhandled API error", {
+      status,
+      name: error.name,
+      code: error.code,
+    });
   }
-  const message = status >= 500
-    ? "AGRHI could not complete this request. Please try again."
-    : STATUS_CODES[status] || "Invalid request.";
+  const message =
+    status >= 500
+      ? "AGRHI could not complete this request. Please try again."
+      : STATUS_CODES[status] || "Invalid request.";
   res.set("Cache-Control", "no-store");
   return res.status(status).json({ success: false, message });
 });
@@ -130,10 +161,20 @@ const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
   logger.server(`Server started on port ${PORT}`);
-  require("./services/accountDeletionWorker").startWorker(
-    to => emailService.sendAccountDeletionEmail(to),
-    () => logger.error('Account deletion worker could not process a step'),
-  );
+  require("./services/accountDeletionWorker").startWorker({
+    sendRequestNotice: (details) => emailService.sendAccountDeletionRequestedEmail(details),
+    sendCompletion: (to) => emailService.sendAccountDeletedEmail(to),
+    reportFailure: (operation, failure) => {
+      const code = failure?.code;
+      const suffix =
+        typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code)
+          ? ` (${code})`
+          : "";
+      logger.error(
+        `Account deletion worker failed during ${operation}${suffix}`,
+      );
+    },
+  });
   logger.server("All services initialized — ready to handle requests");
   void emailService.testConnection();
 });

@@ -8,7 +8,7 @@ import { AccountIntro, AccountNavigation, AccountSupport } from "./public/Accoun
 const deletionSteps = [
   ["Submit request", "Enter the email address associated with your AGRHI account."],
   ["Verify ownership", "Enter the code sent to the registered inbox, then confirm deletion."],
-  ["Account deletion", "Processing starts when the request is picked up. You can cancel while it is queued."],
+  ["Account deletion", "You have seven days after confirming to cancel before processing can start."],
 ];
 
 const deletedData = [
@@ -23,7 +23,7 @@ const deletedData = [
 const receiptKey = "agrhi.deletion.receipt";
 const deletionApi = "/api/account-deletion";
 const requestLabels = {
-  queued: "Queued. You can cancel until processing starts.",
+  queued: "Queued.",
   processing: "Processing. Account deletion has started.",
   cleanup: "Cleaning up. The account has been removed and file cleanup is in progress.",
   completed: "Completed. Your account deletion request has been fulfilled.",
@@ -179,6 +179,10 @@ export default function DeleteAccount() {
   }
 
   const activeStage = { start: 0, verify: 1, confirm: 1, status: request ? 2 : -1 }[step];
+  const cancelUntil = request?.cancelUntil && new Date(request.cancelUntil);
+  const cancellationDate = cancelUntil && !Number.isNaN(cancelUntil.getTime())
+    ? cancelUntil.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+    : null;
 
   return (
     <>
@@ -201,7 +205,7 @@ export default function DeleteAccount() {
               <Trash2 aria-hidden="true" />
               <div>
                 <h2 id="deletion-request-title">Request account deletion</h2>
-                <p>Submit the email address registered with your AGRHI account.</p>
+                <p>Submit the verified email address registered with your AGRHI account.</p>
               </div>
             </div>
             <ol className="deletion-steps">
@@ -243,7 +247,7 @@ export default function DeleteAccount() {
               {step === "confirm" && (
                 <label className="deletion-confirm">
                   <input ref={activeField} type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} required />
-                  <span>I confirm permanent deletion of my AGRHI account and associated data. Cancellation ends when processing starts.</span>
+                  <span>I confirm permanent deletion of my AGRHI account and associated data. I can cancel within seven days.</span>
                 </label>
               )}
               {step === "status" && (
@@ -259,6 +263,11 @@ export default function DeleteAccount() {
                   {request && (
                     <>
                       <p className="deletion-status" role="status">{requestLabels[request.state]} {request.needsAttention && request.state !== "completed" ? "Processing will be retried." : ""}</p>
+                      {request.state === "queued" && cancellationDate && (
+                        <p>{request.canCancel
+                          ? <>You can cancel until <time dateTime={cancelUntil.toISOString()}>{cancellationDate}</time>.</>
+                          : "The cancellation window has ended."}</p>
+                      )}
                       <div className="deletion-actions">
                         <button type="button" className="home-button home-button--secondary" onClick={async () => {
                           try {
