@@ -41,6 +41,12 @@ class FakeDownloads implements ModelDownloadService {
 }
 
 void main() {
+  test('production model URLs include the backend mount', () {
+    for (final model in ModelDownloadService.modelInfo.values) {
+      expect(model.url, 'https://farmlead.in/v1/models/${model.fileName}');
+    }
+  });
+
   test(
     'loading failure clears spinner and allows a successful retry',
     () async {

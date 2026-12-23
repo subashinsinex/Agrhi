@@ -2,7 +2,7 @@
 // local: http://10.21.79.141:5000
 
 export function resolveApiBase(value, production) {
-  if (!value) return production ? null : "https://www.farmlead.in/v1";
+  if (!value) return production ? null : "http://10.21.79.141:5000";
   try {
     const url = new URL(value);
     if ((url.protocol !== "https:" && (production || url.protocol !== "http:")) ||

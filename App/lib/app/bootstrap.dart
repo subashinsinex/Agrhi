@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'dart:async';
 import 'package:agrhi/services/notification_service.dart';
+import 'package:agrhi/services/visitor_analytics.dart';
 import 'package:agrhi/data/database/database_helper.dart';
 import 'package:agrhi/core/utils/system_ui.dart';
 import 'package:agrhi/core/errors/error_reporter.dart';
@@ -24,12 +25,15 @@ Future<void> bootstrap() async {
       controller: recovery,
       builder: (_) => StartupGate(
         initialize: _initialize,
-        afterFirstAppFrame: () => unawaited(
-          ErrorReporter.background(
-            'notifications',
-            NotificationService.initialize,
-          ),
-        ),
+        afterFirstAppFrame: () {
+          VisitorAnalytics.instance.start();
+          unawaited(
+            ErrorReporter.background(
+              'notifications',
+              NotificationService.initialize,
+            ),
+          );
+        },
         builder: (payload) => MyApp(initialNotificationPayload: payload),
       ),
     ),

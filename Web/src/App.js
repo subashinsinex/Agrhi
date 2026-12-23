@@ -3,10 +3,12 @@ import { matchPath, Routes, Route, useLocation } from "react-router-dom";
 import { ADMIN_MODULES } from "./data/adminModules";
 import ProtectedRoute from "./components/protectedRoute";
 import { DELETE_ACCOUNT_PATH, PRIVACY_PATH, PROJECT_PAGES } from "./data/publicPages";
+import useWebsiteAnalytics from "./hooks/useWebsiteAnalytics";
 
 const AdminWorkspace = lazy(() => import("./components/admin/AdminWorkspace"));
 const LoginForm = lazy(() => import("./components/LoginForm"));
 const Dashboard = lazy(() => import("./components/dashboard"));
+const VisitorAnalytics = lazy(() => import("./components/admin/VisitorAnalytics"));
 const UserManage = lazy(() => import("./components/userManage"));
 const Subsidies = lazy(() => import("./components/subsidies"));
 const FarmCrop = lazy(() => import("./components/farmCrop"));
@@ -27,8 +29,11 @@ const ProjectPage = lazy(() => import("./components/agrhi/IntegratedAgrhiStory")
 const AgrhiBackground = lazy(() => import("./parts/background"));
 const NotFound = lazy(() => import("./components/public/NotFound"));
 
+const LOGIN_PATH = "/login";
+
 const adminComponents = {
   "/dashboard": Dashboard,
+  "/visitor-analytics": VisitorAnalytics,
   "/userManage": UserManage,
   "/farmcrop": FarmCrop,
   "/subsidies": Subsidies,
@@ -48,6 +53,7 @@ function App() {
     matchPath(PRIVACY_PATH, location.pathname) || matchPath(DELETE_ACCOUNT_PATH, location.pathname) ||
     PROJECT_PAGES.some(({ path }) => matchPath(path, location.pathname));
   const isAdmin = ADMIN_MODULES.some(({ path }) => matchPath(path, location.pathname));
+  useWebsiteAnalytics(location.pathname, !isAdmin);
   const ContentElement = isPublicSite || isAdmin ? "div" : "main";
   const isResetPasswordPage = location.pathname.startsWith("/reset-password");
 
@@ -69,7 +75,7 @@ function App() {
               <Route path={PRIVACY_PATH} element={<Privacy />} />
               <Route path={DELETE_ACCOUNT_PATH} element={<DeleteAccount />} />
             </Route>
-            <Route path="/login" element={<LoginForm />} />
+            <Route path={LOGIN_PATH} element={<LoginForm />} />
             <Route path="/reset-password" element={<ResetPassword />} />
 
             <Route element={<ProtectedRoute><AdminWorkspace /></ProtectedRoute>}>

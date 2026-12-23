@@ -4,15 +4,21 @@ import ImageIO
 import UserNotifications
 
 @main
-@objc class AppDelegate: FlutterAppDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     UNUserNotificationCenter.current().delegate = self as? UNUserNotificationCenterDelegate
-    GeneratedPluginRegistrant.register(with: self)
-    let registrar = registrar(forPlugin: "AgrhiNative")!
-    let channel = FlutterMethodChannel(name: "app.agrhi.com/native", binaryMessenger: registrar.messenger())
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    let channel = FlutterMethodChannel(
+      name: "app.agrhi.com/native",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
     channel.setMethodCallHandler { call, result in
       switch call.method {
       case "packageInfo":
@@ -55,6 +61,5 @@ import UserNotifications
         result(FlutterMethodNotImplemented)
       }
     }
-    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 }

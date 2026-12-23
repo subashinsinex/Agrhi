@@ -397,7 +397,12 @@ class AboutScreen extends StatelessWidget {
                           'Limited application, device, SDK, model-download, '
                           'performance, and diagnostic information may be '
                           'processed by integrated technologies used to operate '
-                          'and maintain AGRHI.',
+                          'and maintain AGRHI.\n\n'
+                          'App open analytics\n'
+                          'AGRHI uses a random ID saved on this installation to '
+                          'estimate repeat use. AGRHI stores a hash of the ID '
+                          'with daily app open counts for up to 90 days, '
+                          'separately from account records.',
                     ),
 
                     _legalSection(

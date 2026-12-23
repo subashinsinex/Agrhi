@@ -31,6 +31,10 @@ class AppConstants {
     return uri.replace(path: uri.path.replaceFirst(RegExp(r'/+$'), ''));
   }
 
+  // Files are served beside /api under the same backend mount.
+  static String backendPath(Uri api) =>
+      api.path.replaceFirst(RegExp(r'/api/?$'), '');
+
   static const String appVersion = '1.1.3';
 
   // Validation Constants

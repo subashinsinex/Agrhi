@@ -236,93 +236,128 @@ class ProfileSyncService {
     }
   }
 
-  /// Sync profile if server updated_at is newer than local
+  /// Refresh profile fields and reconcile the photo confirmed by the server.
   Future<void> refreshStoredProfile() async {
     try {
       if (await ProfileEdits.hasPendingData() ||
           await ProfileEdits.hasPendingPhoto()) {
         return;
       }
-      // 2. Get user id
       final userId = await _storage.read(key: 'user_id');
-      if (userId == null) {
-        debugPrint('⚠️ Profile sync skipped: user_id missing');
-        return;
-      }
+      if (userId == null) return;
 
-      // 3. Call profile details endpoint
+      final initialProfile = await _storage.read(key: ProfileEdits.profile);
       final response = await ApiService.instance.get(
         '/profile/getUserDetails/$userId',
         requiresAuth: true,
         timeout: const Duration(seconds: 30),
       );
-
-      debugPrint('📡 Profile sync response: ${response.statusCode}');
-
-      if (!(response.isSuccess || response.statusCode == 200)) {
-        debugPrint('⚠️ Profile sync failed: ${response.error}');
-        return;
-      }
-
       final data = response.data;
-      if (data is! Map<String, dynamic>) return;
-      final serverUpdatedAt = data['updated_at']?.toString();
+      if (!response.isSuccess || data is! Map<String, dynamic>) return;
 
-      if (serverUpdatedAt == null) {
-        debugPrint('⚠️ Profile sync: server updated_at missing');
-        return;
-      }
-
-      await ProfileEdits.withStorage(() async {
+      final accepted = await ProfileEdits.withStorage(() async {
         if (await ProfileEdits.hasPendingData() ||
             await ProfileEdits.hasPendingPhoto()) {
-          return;
+          return false;
         }
         final profileJson = await _storage.read(key: ProfileEdits.profile);
-        final localUpdatedAt = profileJson == null
+        if (profileJson != initialProfile) return false;
+
+        final local = profileJson == null
             ? null
-            : DateTime.tryParse(
-                (jsonDecode(profileJson) as Map<String, dynamic>)['updated_at']
-                        ?.toString() ??
-                    '',
-              );
-        final remote = DateTime.tryParse(serverUpdatedAt);
-        if (remote != null &&
-            (localUpdatedAt == null || remote.isAfter(localUpdatedAt))) {
+            : jsonDecode(profileJson) as Map<String, dynamic>;
+        final localUpdatedAt = DateTime.tryParse(
+          local?['updated_at']?.toString() ?? '',
+        );
+        final remoteUpdatedAt = DateTime.tryParse(
+          data['updated_at']?.toString() ?? '',
+        );
+        if (local == null ||
+            (remoteUpdatedAt != null &&
+                (localUpdatedAt == null ||
+                    remoteUpdatedAt.isAfter(localUpdatedAt)))) {
           await _storage.write(
             key: ProfileEdits.profile,
             value: jsonEncode(data),
           );
+        } else if (data.containsKey('pic_url')) {
+          // Local profile edits use the device clock. Reconcile the server photo
+          // even when that clock makes the cached profile timestamp newer.
+          local['pic_url'] = data['pic_url'];
+          await _storage.write(
+            key: ProfileEdits.profile,
+            value: jsonEncode(local),
+          );
         }
+        return data.containsKey('pic_url');
       });
+      if (accepted) await syncCachedProfilePhoto();
     } catch (e) {
       debugPrint('⚠️ Profile sync error (${e.runtimeType})');
     }
   }
 
-  Future<void> cacheSignInPhoto(String picUrl) async {
+  static const _cachedPhotoUrlKey = 'profile_image_server_url';
+
+  Future<String?> _storedPhotoUrl() async {
+    final profileJson = await _storage.read(key: ProfileEdits.profile);
+    if (profileJson == null) return null;
+    final profile = jsonDecode(profileJson) as Map<String, dynamic>;
+    if (!profile.containsKey('pic_url')) return null;
+    final url = profile['pic_url'];
+    if (url == null) return 'no-image';
+    return url is String && url.isNotEmpty ? url : null;
+  }
+
+  Future<void> syncCachedProfilePhoto() async {
     try {
       await SessionCoordinator.instance.run(() async {
-        if (await ProfileEdits.hasPendingPhoto()) return;
-        final previousUrl = await _storage.read(
-          key: 'profile_image_server_url',
-        );
-        final previousPath = await _storage.read(key: ProfileEdits.photoPath);
-        if (previousUrl == picUrl &&
-            previousPath != null &&
-            await File(previousPath).exists()) {
-          return;
-        }
+        final pendingDownload = await ProfileEdits.withStorage(() async {
+          if (await ProfileEdits.hasPendingPhoto()) return null;
+          final url = await _storedPhotoUrl();
+          if (url == null) return null;
+
+          final previousPath = await _storage.read(key: ProfileEdits.photoPath);
+          if (url == 'no-image') {
+            await _storage.delete(key: ProfileEdits.photoPath);
+            await _storage.delete(key: _cachedPhotoUrlKey);
+            await _storage.delete(key: 'profile_image_id');
+            if (previousPath != null) {
+              final directory = await getApplicationDocumentsDirectory();
+              if (previousPath.startsWith(
+                '${directory.path}/profile_pictures/',
+              )) {
+                await removeSupersededProfilePhoto(previousPath);
+              }
+            }
+            return null;
+          }
+
+          if (await _storage.read(key: _cachedPhotoUrlKey) == url &&
+              previousPath != null &&
+              await File(previousPath).exists()) {
+            return null;
+          }
+          return (url: url, previousPath: previousPath);
+        });
+        if (pendingDownload == null) return;
+
         final token = await _storage.read(key: 'access_token');
         if (token == null || token.isEmpty) return;
-        final response = await MediaDownloadService.get(picUrl, token);
-        if (response.statusCode != 200) return;
+        final response = await MediaDownloadService.get(
+          pendingDownload.url,
+          token,
+        );
+        if (response.statusCode != 200 || response.bodyBytes.isEmpty) return;
 
         await ProfileEdits.withStorage(() async {
-          // A local edit made while the download was in flight owns the photo.
-          if (await ProfileEdits.hasPendingPhoto()) return;
-          final currentPath = await _storage.read(key: ProfileEdits.photoPath);
-          if (currentPath != previousPath) return;
+          // A local edit or a newer server profile can supersede this download.
+          if (await ProfileEdits.hasPendingPhoto() ||
+              await _storedPhotoUrl() != pendingDownload.url ||
+              await _storage.read(key: ProfileEdits.photoPath) !=
+                  pendingDownload.previousPath) {
+            return;
+          }
           final directory = await getApplicationDocumentsDirectory();
           final profileDir = await Directory(
             '${directory.path}/profile_pictures',
@@ -331,16 +366,19 @@ class ProfileSyncService {
           final file = File('${profileDir.path}/profile_$timestamp');
           await file.writeAsBytes(response.bodyBytes);
           await _storage.write(key: ProfileEdits.photoPath, value: file.path);
-          await _storage.write(key: 'profile_image_server_url', value: picUrl);
+          await _storage.write(
+            key: _cachedPhotoUrlKey,
+            value: pendingDownload.url,
+          );
+          final previousPath = pendingDownload.previousPath;
           if (previousPath != null &&
               previousPath.startsWith('${profileDir.path}/')) {
-            final previous = File(previousPath);
-            if (await previous.exists()) await previous.delete();
+            await removeSupersededProfilePhoto(previousPath);
           }
         });
       });
     } catch (error) {
-      debugPrint('Profile picture download failed (${error.runtimeType})');
+      debugPrint('Profile picture sync failed (${error.runtimeType})');
     }
   }
 }

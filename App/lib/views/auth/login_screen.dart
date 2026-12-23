@@ -232,12 +232,10 @@ class _LoginScreenState extends State<LoginScreen> {
         }
         if (!mounted) return;
 
-        final picUrl = profileData?['pic_url'];
         // Schedule optional work after navigation has been requested. These
         // futures are observed by the dashboard and owned by the session.
-        final hasPhoto =
-            picUrl is String && picUrl.isNotEmpty && picUrl != 'no-image';
-        final profileRefresh = hasPhoto || profileData == null
+        final hasPhotoStatus = profileData?.containsKey('pic_url') ?? false;
+        final profileRefresh = hasPhotoStatus || profileData == null
             ? Completer<void>()
             : null;
         TextInput.finishAutofillContext();
@@ -251,9 +249,9 @@ class _LoginScreenState extends State<LoginScreen> {
         final sync = widget.backgroundSync(
           profileAlreadyFetched: profileData != null,
         );
-        if (hasPhoto) {
+        if (hasPhotoStatus) {
           profileRefresh!.complete(
-            ProfileSyncService.instance.cacheSignInPhoto(picUrl),
+            ProfileSyncService.instance.syncCachedProfilePhoto(),
           );
         } else if (profileData == null) {
           profileRefresh!.complete(sync);

@@ -17,7 +17,12 @@ class ModelDownloadService {
     required this._validator,
   });
 
-  static final String serverUrl = Uri.parse(AppConstants.baseUrl).origin;
+  static final String serverUrl = _modelServerUrl();
+
+  static String _modelServerUrl() {
+    final api = Uri.parse(AppConstants.baseUrl);
+    return api.replace(path: AppConstants.backendPath(api)).toString();
+  }
 
   final Dio _dio;
   final Future<String> Function(String)? _pathResolver;

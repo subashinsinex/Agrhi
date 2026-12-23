@@ -216,6 +216,15 @@ const policySections = [
             <strong>Usage Data:</strong> App interactions, feature usage
             patterns, crash logs, and diagnostic data used to improve the app.
           </li>
+          <li>
+            <strong>Visitor analytics:</strong> AGRHI counts website visits,
+            page views, and mobile app opens. A random ID saved in browser or app
+            storage helps estimate repeat use. On the website, a visit starts
+            when you open a page for the first time or after 30 minutes without
+            a page view. AGRHI stores a hash of the ID with daily counts for up
+            to 90 days, separately from account records. Website analytics
+            respects Global Privacy Control and Do Not Track signals.
+          </li>
         </ul>
       </>
     ),

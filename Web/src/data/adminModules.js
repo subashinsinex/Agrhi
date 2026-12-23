@@ -29,6 +29,7 @@ export const ADMIN_GROUPS = [
     title: "Reports & support",
     modules: [
       { path: "/reports", title: "Detection Reports", icon: BarChart3, description: "View and analyse crop detection reports." },
+      { path: "/visitor-analytics", title: "Visitor Analytics", icon: BarChart3, description: "See how often people visit the AGRHI website and open the mobile app." },
       { path: "/content-moderation", title: "Content Moderation", icon: ShieldAlert, description: "Review reported content and accounts." },
       { path: "/feedback", title: "Feedback & Requests", icon: MessageSquare, description: "Review messages and support requests." },
     ],

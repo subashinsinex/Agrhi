@@ -51,6 +51,7 @@ const productImageRoutes = require("./routes/productImageRoutes");
 const aiChatRoutes = require("./routes/aiChatRoutes");
 const communityRoutes = require("./routes/communityRoutes");
 const moderationRoutes = require("./routes/moderationRoutes");
+const visitorAnalytics = require("./routes/visitorAnalyticsRoutes");
 
 // AI Chatbot route
 app.use("/api/chatbot", aiChatRoutes);
@@ -73,6 +74,7 @@ app.use("/api/retail", retailManagementRoutes);
 app.use("/api/marketplace", marketPlaceRoutes);
 app.use("/api/community", communityRoutes);
 app.use("/api/moderation", moderationRoutes);
+app.use("/api/analytics", visitorAnalytics.router);
 app.use(
   "/api/account-deletion",
   require("./routes/accountDeletionRoutes").router,
@@ -161,6 +163,7 @@ const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, () => {
   logger.server(`Server started on port ${PORT}`);
+  visitorAnalytics.startRetention();
   require("./services/accountDeletionWorker").startWorker({
     sendRequestNotice: (details) => emailService.sendAccountDeletionRequestedEmail(details),
     sendCompletion: (to) => emailService.sendAccountDeletedEmail(to),

@@ -25,7 +25,17 @@ class MediaDownloadService {
     String url,
     String accessToken,
   ) async {
-    var target = api.resolve('/').resolve(url);
+    final reference = Uri.parse(url);
+    final uploadPath = reference.path.startsWith('/')
+        ? reference.path
+        : '/${reference.path}';
+    final backendPath = AppConstants.backendPath(api);
+    var target =
+        !reference.hasScheme &&
+            !reference.hasAuthority &&
+            uploadPath.startsWith('/uploads/')
+        ? api.resolveUri(reference.replace(path: '$backendPath$uploadPath'))
+        : api.resolve('/').resolveUri(reference);
     var maySendToken = true;
     for (var redirects = 0; redirects <= 5; redirects++) {
       final sameOrigin =
