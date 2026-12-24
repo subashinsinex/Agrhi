@@ -1126,6 +1126,18 @@ class AboutScreen extends StatelessWidget {
 
           _buildDivider(),
 
+          const ListTile(
+            leading: Icon(Icons.map_outlined),
+            title: Text('Map credits'),
+            subtitle: Text(
+              'OpenFreeMap · © OpenMapTiles\n'
+              '© OpenStreetMap contributors (ODbL)\n'
+              'openstreetmap.org/copyright',
+            ),
+          ),
+
+          _buildDivider(),
+
           _buildLegalTile(
             context: context,
             icon: Icons.delete_outline_rounded,

@@ -5,6 +5,7 @@ const _mapInk = Color(0xFF183B2B);
 const _mapMuted = Color(0xFF465649);
 const _mapBorder = Color(0xFFDCE4D8);
 const _mapTint = Color(0xFFE9F0E5);
+const _locationBlue = Color(0xFF1A73E8);
 const _radiusOptions = [1.0, 5.0, 10.0, 20.0, 30.0, 40.0, 50.0];
 
 String _km(double distance) => '${distance.toStringAsFixed(0)} km';
@@ -46,7 +47,7 @@ extension _StoreMapLayout on _MapScreenState {
                     FlutterMap(
                       mapController: _map,
                       options: MapOptions(
-                        backgroundColor: const Color(0xFFE4EBDF),
+                        backgroundColor: const Color(0xFFF2F3F2),
                         initialCenter:
                             location ?? _MapScreenState._defaultCenter,
                         initialZoom: _zoom,
@@ -63,18 +64,24 @@ extension _StoreMapLayout on _MapScreenState {
                         onPositionChanged: _onPositionChanged,
                       ),
                       children: [
-                        TileLayer(
-                          urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'app.agrhi.com',
-                          maxZoom: _MapScreenState._maxZoom,
-                          tileProvider: _tileProvider,
-                        ),
+                        if (_basemap case final style?)
+                          vector.VectorTileLayer(
+                            theme: style.theme,
+                            tileProviders: style.providers,
+                            tileOffset: vector.TileOffset.mapbox,
+                          )
+                        else if (!_loadingStyle)
+                          TileLayer(
+                            urlTemplate:
+                                'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                            userAgentPackageName: 'app.agrhi.com',
+                            maxZoom: _MapScreenState._maxZoom,
+                            tileProvider: _tileProvider,
+                          ),
                         MarkerLayer(
                           markers: [
                             ..._storeMarkers,
-                            if (location != null)
-                              _userMarker(location, _profileImagePath),
+                            if (location != null) _userMarker(location),
                           ],
                         ),
                       ],
@@ -106,10 +113,12 @@ extension _StoreMapLayout on _MapScreenState {
                 ),
               ),
             ),
-            if (results.loading)
-              const LinearProgressIndicator(
+            if (results.loading || _loadingStyle)
+              LinearProgressIndicator(
                 minHeight: 2,
-                semanticsLabel: 'Loading stores',
+                semanticsLabel: _loadingStyle
+                    ? 'Loading map'
+                    : 'Loading stores',
               ),
             _StoreDock(results: results, onTap: _browseStores),
           ],
@@ -196,11 +205,7 @@ extension _StoreMapLayout on _MapScreenState {
       color: Colors.white,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => launchUrl(
-          Uri.https('www.openstreetmap.org', '/copyright'),
-          mode: LaunchMode.externalApplication,
-        ),
+      child: AbsorbPointer(
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
           child: Column(
@@ -248,7 +253,10 @@ extension _StoreMapLayout on _MapScreenState {
         icon: const Icon(Icons.my_location_outlined),
         selectedIcon: const Icon(Icons.my_location_rounded),
         style: IconButton.styleFrom(
-          backgroundColor: _position != null && _following ? _mapTint : null,
+          foregroundColor: _locationBlue,
+          backgroundColor: _position != null && _following
+              ? const Color(0xFFE8F0FE)
+              : null,
         ),
       ),
     ];
@@ -348,7 +356,8 @@ class _StoreDock extends StatelessWidget {
         'Could not load stores',
       (loadFailed: true, entries: _, radius: _, loading: _) =>
         'Showing last results',
-      _ when radius != null => '$count within ${_km(radius)}',
+      _ when radius != null && radius.isFinite =>
+        '$count within ${_km(radius)}',
       _ when count == 0 => 'No stores available',
       _ => '$count available',
     };
@@ -508,17 +517,14 @@ class _StoreBrowserState extends State<_StoreBrowser> {
                       _BrowserNotice(
                         message: query.isNotEmpty
                             ? 'No stores match this search.'
-                            : radius == null
+                            : radius == null || radius.isInfinite
                             ? 'No store locations are available.'
                             : 'No stores found within ${_km(radius)}.',
                         action:
-                            query.isEmpty &&
-                                radius != null &&
-                                radius < _radiusOptions.last
-                            ? 'Expand to 50 km'
+                            query.isEmpty && radius != null && radius.isFinite
+                            ? 'Show all stores'
                             : null,
-                        onTap: () =>
-                            widget.onRadiusChanged(_radiusOptions.last),
+                        onTap: () => widget.onRadiusChanged(double.infinity),
                       ),
                   ],
                 ),
@@ -591,9 +597,11 @@ class _RadiusChoices extends StatelessWidget {
       Wrap(
         spacing: 6,
         children: [
-          for (final distance in _radiusOptions)
+          for (final distance in const [..._radiusOptions, double.infinity])
             ChoiceChip(
-              label: Text(_km(distance)),
+              label: distance.isInfinite
+                  ? const SmartReTranslator(text: 'All')
+                  : Text(_km(distance)),
               labelStyle: TextStyle(
                 color: distance == radius ? AppColors.primaryWhite : _mapInk,
               ),
@@ -880,6 +888,8 @@ IconData _storeIcon(LocationType type) => switch (type) {
 
 Marker _storeMarker(LocationData store, VoidCallback onTap) => Marker(
   point: store.position,
+  alignment: Alignment.topCenter,
+  rotate: true,
   width: 48,
   height: 48,
   child: Semantics(
@@ -919,41 +929,29 @@ Marker _storeMarker(LocationData store, VoidCallback onTap) => Marker(
   ),
 );
 
-Marker _userMarker(LatLng position, String? profilePath) => Marker(
+Marker _userMarker(LatLng position) => Marker(
   point: position,
-  width: 38,
-  height: 38,
-  child: Semantics(
-    label: 'Your location',
-    child: IgnorePointer(
-      child: DecoratedBox(
-        decoration: const BoxDecoration(
-          color: Color(0x66246332),
+  width: 44,
+  height: 44,
+  child: IgnorePointer(
+    child: Semantics(
+      label: 'Your location',
+      child: const DecoratedBox(
+        decoration: BoxDecoration(
+          color: Color(0x301A73E8),
           shape: BoxShape.circle,
         ),
         child: Center(
           child: DecoratedBox(
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: _locationBlue,
               shape: BoxShape.circle,
-              border: Border.all(color: AppColors.primaryGreen, width: 2),
-              image: profilePath == null
-                  ? null
-                  : DecorationImage(
-                      image: FileImage(File(profilePath)),
-                      fit: BoxFit.cover,
-                    ),
+              border: Border.fromBorderSide(
+                BorderSide(color: Colors.white, width: 3),
+              ),
+              boxShadow: [BoxShadow(color: Color(0x40000000), blurRadius: 4)],
             ),
-            child: SizedBox.square(
-              dimension: 28,
-              child: profilePath == null
-                  ? const Icon(
-                      Icons.person_rounded,
-                      color: AppColors.primaryGreen,
-                      size: 16,
-                    )
-                  : null,
-            ),
+            child: SizedBox.square(dimension: 22),
           ),
         ),
       ),

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:agrhi/core/errors/app_failure.dart';
 import 'package:agrhi/core/errors/error_reporter.dart';
 import 'package:agrhi/views/shared/app_error_screen.dart';
+import 'package:agrhi/views/shared/startup_view.dart';
 
 class StartupGate extends StatefulWidget {
   const StartupGate({
@@ -47,7 +48,7 @@ class _StartupGateState extends State<StartupGate> {
       if (snapshot.connectionState != ConnectionState.done) {
         return const MaterialApp(
           debugShowCheckedModeBanner: false,
-          home: Scaffold(body: Center(child: CircularProgressIndicator())),
+          home: StartupView(message: 'Starting AGRHI…'),
         );
       }
       if (snapshot.hasError) {

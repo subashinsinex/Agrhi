@@ -1,19 +1,20 @@
 import 'dart:async';
-import 'dart:io';
+import 'dart:convert';
 
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/core/utils/system_ui.dart';
 import 'package:agrhi/services/api_service.dart';
+import 'package:agrhi/views/features/store_map_theme.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_map/flutter_map.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:url_launcher/url_launcher.dart';
+import 'package:vector_map_tiles/vector_map_tiles.dart' as vector;
 
 part 'store_map_layout.dart';
 
@@ -60,13 +61,6 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   static const _minZoom = 5.0;
   static const _maxZoom = 19.0;
   static const _locationZoom = 15.0;
-  static const _storage = FlutterSecureStorage(
-    aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(
-      accessibility: KeychainAccessibility.first_unlock,
-      synchronizable: false,
-    ),
-  );
   static final _tileCache = CacheManager(
     Config(
       'mapTileCache',
@@ -78,6 +72,8 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   );
 
   final _map = MapController();
+  vector.Style? _basemap;
+  bool _loadingStyle = false;
   final _results = ValueNotifier<_StoreResults>((
     entries: [],
     radius: null,
@@ -93,7 +89,6 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   _LocationAccess _locationAccess = _LocationAccess.checking;
   LatLng? _position;
-  String? _profileImagePath;
   StreamSubscription<Position>? _positionUpdates;
   Timer? _locationUpdateTimer;
   bool _ready = false;
@@ -112,9 +107,40 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.tileProvider == null) {
+      _loadingStyle = true;
+      unawaited(_loadBasemap());
+    }
     unawaited(_loadStores());
-    unawaited(_loadProfileImage());
     unawaited(_locate());
+  }
+
+  Future<void> _loadBasemap() async {
+    try {
+      const headers = {'User-Agent': 'app.agrhi.com'};
+      final file = await _tileCache
+          .getSingleFile(
+            'https://tiles.openfreemap.org/planet',
+            headers: headers,
+          )
+          .timeout(const Duration(seconds: 5));
+      final source =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      _basemap = vector.Style(
+        theme: storeMapTheme(),
+        providers: vector.TileProviders({
+          'openmaptiles': vector.NetworkVectorTileProvider(
+            urlTemplate: (source['tiles'] as List).first as String,
+            maximumZoom: source['maxzoom'] as int? ?? 14,
+            httpHeaders: headers,
+          ),
+        }),
+      );
+    } catch (error) {
+      debugPrint('Using cached raster map provider: $error');
+    } finally {
+      if (mounted) setState(() => _loadingStyle = false);
+    }
   }
 
   @override
@@ -132,18 +158,6 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed && _returningFromSettings) {
       _returningFromSettings = false;
       unawaited(_locate());
-    }
-  }
-
-  Future<void> _loadProfileImage() async {
-    try {
-      final path = await _storage.read(key: 'profile_image_local_path');
-      if (path == null || path.isEmpty) return;
-      if (await File(path).exists() && mounted) {
-        setState(() => _profileImagePath = path);
-      }
-    } catch (_) {
-      // Fall back to the location dot when a profile photo is unavailable.
     }
   }
 
@@ -235,7 +249,13 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (previous == null && _following) _zoom = _locationZoom;
     _position = point;
     _updateStores();
-    if (_ready && _following) _map.move(point, _zoom);
+    if (_ready && _following) {
+      if (previous == null && _entries.isNotEmpty) {
+        _fitStores();
+      } else {
+        _map.move(point, _zoom);
+      }
+    }
   }
 
   Future<List<LocationData>> _fetchStores() async {
@@ -270,6 +290,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       if (mounted) {
         _loadingStores = false;
         _updateStores();
+        if (_following && !_storeLoadFailed) _fitStores();
       }
     }
   }
@@ -314,12 +335,35 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (radius == _radius) return;
     _radius = radius;
     _updateStores();
+    _fitStores();
+  }
+
+  void _fitStores() {
+    if (!_ready || _entries.isEmpty) return;
+    final size = _map.camera.nonRotatedSize;
+    final compact = size.height < 260 || size.width <= 230;
+    _map.fitCamera(
+      CameraFit.coordinates(
+        coordinates: [
+          ?_position,
+          for (final entry in _entries) entry.location.position,
+        ],
+        padding: EdgeInsets.fromLTRB(
+          32,
+          _position == null && size.height >= 320 ? 140 : 56,
+          compact ? 32 : 88,
+          compact ? 80 : 60,
+        ),
+        maxZoom: _locationZoom,
+      ),
+    );
+    setState(() => _zoom = _map.camera.zoom);
   }
 
   void _onMapReady() {
     if (!mounted) return;
     setState(() => _ready = true);
-    if (_position case final point?) _map.move(point, _zoom);
+    _fitStores();
   }
 
   void _onPositionChanged(MapCamera camera, bool gesture) {
@@ -341,7 +385,10 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     if (_locating) return;
     if (_position case final point?) {
       if (!_ready) return;
-      setState(() => _following = true);
+      setState(() {
+        _following = true;
+        if (_zoom < _locationZoom) _zoom = _locationZoom;
+      });
       _map.move(point, _zoom);
       return;
     }

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:agrhi/controllers/language_controller.dart';
 import 'package:agrhi/views/features/map.dart';
+import 'package:agrhi/views/features/store_map_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -9,8 +10,99 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vector_tile_renderer/vector_tile_renderer.dart'
+    show ThemeLayerType;
 
 void main() {
+  test('street labels are the only map text and appear by zoom level', () {
+    final theme = storeMapTheme();
+    Iterable<String> labels(double zoom) => theme
+        .atZoom(zoom)
+        .layers
+        .where((layer) => layer.type == ThemeLayerType.symbol)
+        .map((layer) => layer.id);
+
+    expect(labels(11), isEmpty);
+    expect(labels(13), ['main-road-names']);
+    expect(labels(17), ['main-road-names', 'local-road-names']);
+  });
+
+  testWidgets(
+    'location dot stays visible at a shop and recenters after panning',
+    (tester) async {
+      _mockLocation(tester);
+      await tester.pumpWidget(
+        _app(
+          load: () async => [
+            LocationData(
+              id: 'here',
+              name: 'Local Seeds',
+              position: const LatLng(13.0827, 80.2707),
+              description: 'Seeds',
+              type: LocationType.retailer,
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      final dot = find.bySemanticsLabel('Your location');
+      expect(dot, findsNothing);
+      await tester.tap(find.byTooltip('Use my location'));
+      await tester.pumpAndSettle();
+      final map = find.byType(FlutterMap);
+      await tester.drag(map, const Offset(110, 60));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Center on my location'));
+      await tester.pumpAndSettle();
+      expect(
+        (tester.getCenter(dot) - tester.getCenter(map)).distance,
+        lessThan(1),
+      );
+      final shop = find.bySemanticsLabel('Local Seeds').hitTestable();
+      expect(tester.getCenter(shop).dy, lessThan(tester.getCenter(dot).dy));
+      await tester.tap(shop);
+      await tester.pumpAndSettle();
+      expect(find.text('Get directions'), findsOneWidget);
+    },
+  );
+
+  testWidgets('a store outside the default city is visible and tappable', (
+    tester,
+  ) async {
+    _mockLocation(tester);
+    await tester.pumpWidget(
+      _app(
+        load: () async => [
+          LocationData(
+            id: 'remote',
+            name: 'Valley Seeds',
+            position: const LatLng(11.0168, 76.9558),
+            description: 'Seeds',
+            type: LocationType.retailer,
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    final pin = find.bySemanticsLabel('Valley Seeds').hitTestable();
+    expect(pin, findsOneWidget);
+    await tester.tap(pin);
+    await tester.pumpAndSettle();
+    expect(find.text('Get directions'), findsOneWidget);
+    Navigator.of(tester.element(find.text('Get directions'))).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Use my location'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 within 10 km'), findsOneWidget);
+    await tester.tap(find.text('Browse stores'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close store browser'));
+    await tester.pumpAndSettle();
+    expect(pin, findsOneWidget);
+  });
+
   testWidgets('browse and find stores without granting location access', (
     tester,
   ) async {
@@ -71,7 +163,7 @@ void main() {
     expect(find.text('Meadow Seeds'), findsNothing);
 
     final radius = find.widgetWithText(ChoiceChip, '20 km');
-    expect(find.byType(ChoiceChip), findsNWidgets(7));
+    expect(find.byType(ChoiceChip), findsNWidgets(8));
     expect(radius.hitTestable(), findsOneWidget);
     await tester.tap(radius);
     await tester.pumpAndSettle();
@@ -81,6 +173,11 @@ void main() {
     await tester.tap(find.byTooltip('Close store browser'));
     await tester.pumpAndSettle();
     expect(find.text('2 within 20 km'), findsOneWidget);
+    expect(find.bySemanticsLabel('Meadow Seeds').hitTestable(), findsOneWidget);
+    expect(
+      find.bySemanticsLabel('Harvest Supply').hitTestable(),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
