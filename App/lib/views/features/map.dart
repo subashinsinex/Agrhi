@@ -58,7 +58,8 @@ class MapScreen extends StatefulWidget {
 
 class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   static const _defaultCenter = LatLng(13.0827, 80.2707);
-  static const _minZoom = 5.0;
+  // Allow All to fit stores across regions on a compact screen.
+  static const _minZoom = 2.0;
   static const _maxZoom = 19.0;
   static const _locationZoom = 15.0;
   static final _tileCache = CacheManager(
@@ -88,13 +89,30 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       );
 
   _LocationAccess _locationAccess = _LocationAccess.checking;
+  static const _freshAge = Duration(seconds: 30);
+  static const _cacheAge = Duration(minutes: 2);
+  static const _maxAccuracyMeters = 100.0;
+  static const _distance = Distance(roundResult: false);
   LatLng? _position;
+  DateTime? _fixTime;
+  bool get _recentFix {
+    final time = _fixTime;
+    if (time == null || _provisional) return false;
+    final age = DateTime.now().difference(time);
+    return !age.isNegative && age <= _freshAge;
+  }
+
+  bool _provisional = false;
+  StreamSubscription<ServiceStatus>? _serviceUpdates;
   StreamSubscription<Position>? _positionUpdates;
-  Timer? _locationUpdateTimer;
+  Timer? _retryTimer;
+  int _retryCount = 0;
+  int _generation = 0;
+  bool _foreground = true;
   bool _ready = false;
   bool _following = true;
+  bool _autoFit = true;
   bool _locating = false;
-  bool _returningFromSettings = false;
   bool _loadingStores = false;
   bool _storeLoadFailed = false;
   double _zoom = 11;
@@ -112,6 +130,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       unawaited(_loadBasemap());
     }
     unawaited(_loadStores());
+    _watchService();
     unawaited(_locate());
   }
 
@@ -146,8 +165,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _locationUpdateTimer?.cancel();
-    _positionUpdates?.cancel();
+    _stopMonitoring();
     _results.dispose();
     _map.dispose();
     super.dispose();
@@ -155,72 +173,153 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && _returningFromSettings) {
-      _returningFromSettings = false;
+    if (state == AppLifecycleState.resumed) {
+      if (!_foreground) _retryCount = 0;
+      _foreground = true;
+      _watchService();
       unawaited(_locate());
+    } else if (state != AppLifecycleState.inactive && _foreground) {
+      // A permission dialog can briefly make the app inactive.
+      _stopMonitoring();
     }
   }
 
+  void _stopMonitoring() {
+    _foreground = false;
+    _serviceUpdates?.cancel();
+    _serviceUpdates = null;
+    _stopPosition();
+  }
+
+  void _stopPosition() {
+    _generation++;
+    _locating = false;
+    _retryTimer?.cancel();
+    _positionUpdates?.cancel();
+    _positionUpdates = null;
+  }
+
+  void _watchService() {
+    _serviceUpdates ??= Geolocator.getServiceStatusStream().listen(
+      (status) {
+        if (!mounted || !_foreground) return;
+        if (status == ServiceStatus.disabled) {
+          _unavailable(_LocationAccess.disabled);
+        } else if (_locationAccess != _LocationAccess.ready) {
+          unawaited(_locate());
+        }
+      },
+      onError: (Object _) => _serviceUpdates = null,
+      onDone: () => _serviceUpdates = null,
+      cancelOnError: true,
+    );
+  }
+
+  void _unavailable(_LocationAccess access) {
+    if (access != _LocationAccess.unavailable) {
+      _stopPosition();
+      _retryCount = 0;
+    }
+    _locationAccess = access;
+    if (_position == null) {
+      setState(() {});
+      return;
+    }
+    _position = null;
+    _fixTime = null;
+    _provisional = false;
+    _updateStores();
+    if (_following) _fitStores();
+  }
+
+  void _retryLocation() {
+    // A working stream can still supply the first fix. Limit additional GPS
+    // requests, but keep recovering a broken subscription with backoff.
+    if (_retryCount >= 2 && _positionUpdates != null) return;
+    const delays = [5, 15, 30, 60];
+    final delay = delays[_retryCount.clamp(0, delays.length - 1)];
+    _retryCount++;
+    _retryTimer?.cancel();
+    _retryTimer = Timer(Duration(seconds: delay), () => _locate());
+  }
+
   Future<void> _locate({bool requestPermission = false}) async {
-    if (_locating) return;
+    if (!_foreground || _locating) return;
+    _retryTimer?.cancel();
+    if (_position != null && !_recentFix) {
+      _unavailable(_LocationAccess.unavailable);
+    }
+    final generation = _generation;
+    bool active() => mounted && _foreground && generation == _generation;
     setState(() {
       _locating = true;
       _locationAccess = _LocationAccess.checking;
     });
-    var access = _LocationAccess.unavailable;
     try {
-      if (!await Geolocator.isLocationServiceEnabled()) {
-        access = _LocationAccess.disabled;
-        return;
-      }
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!active()) return;
+      if (!enabled) return _unavailable(_LocationAccess.disabled);
       var permission = await Geolocator.checkPermission();
-      if (!mounted) return;
+      if (!active()) return;
       if (permission == LocationPermission.denied && requestPermission) {
         permission = await Geolocator.requestPermission();
       }
-      if (!mounted) return;
-      switch (permission) {
-        case LocationPermission.deniedForever:
-          access = _LocationAccess.blocked;
-          return;
-        case LocationPermission.denied || LocationPermission.unableToDetermine:
-          access = _LocationAccess.permission;
-          return;
-        case LocationPermission.always || LocationPermission.whileInUse:
-          break;
+      if (!active()) return;
+      if (permission == LocationPermission.deniedForever) {
+        return _unavailable(_LocationAccess.blocked);
+      }
+      if (permission != LocationPermission.always &&
+          permission != LocationPermission.whileInUse) {
+        return _unavailable(_LocationAccess.permission);
       }
 
-      // Show a last known position while the device acquires a current fix.
+      if (_position == null && _retryCount == 0 && _positionUpdates == null) {
+        try {
+          final last = await Geolocator.getLastKnownPosition().timeout(
+            const Duration(seconds: 2),
+          );
+          if (!active()) return;
+          if (last != null) _acceptPosition(last, cached: true);
+        } catch (_) {
+          // Last-known positions are optional.
+        }
+      }
+      if (!active()) return;
       try {
-        final last = await Geolocator.getLastKnownPosition();
-        if (last != null && mounted) _acceptPosition(last);
+        final current = await Geolocator.getCurrentPosition(
+          desiredAccuracy: LocationAccuracy.high,
+          timeLimit: const Duration(seconds: 10),
+        );
+        if (!active()) return;
+        _acceptPosition(current);
       } catch (_) {
-        // A missing last known fix should not prevent a current request.
+        // Keep listening even if the one-shot request times out.
       }
-      if (!mounted) return;
-      final current = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.high,
-        timeLimit: const Duration(seconds: 10),
-      );
-      if (!mounted) return;
-      _acceptPosition(current);
+      if (!active()) return;
       _listenForPosition();
-      access = _LocationAccess.ready;
-    } catch (_) {
-      if (_position != null) access = _LocationAccess.ready;
-    } finally {
-      if (mounted) {
-        setState(() {
-          _locating = false;
-          _locationAccess = access;
-        });
+      if (_locationAccess != _LocationAccess.ready) {
+        _unavailable(_LocationAccess.unavailable);
+        _retryLocation();
       }
+    } catch (_) {
+      if (!active()) return;
+      _unavailable(_LocationAccess.unavailable);
+      _retryLocation();
+    } finally {
+      if (active()) setState(() => _locating = false);
     }
   }
 
   void _listenForPosition() {
-    _positionUpdates?.cancel();
-    _positionUpdates =
+    final generation = _generation;
+    void interrupted() {
+      if (!mounted || generation != _generation) return;
+      _stopPosition();
+      _unavailable(_LocationAccess.unavailable);
+      _retryLocation();
+    }
+
+    _positionUpdates ??=
         Geolocator.getPositionStream(
           locationSettings: const LocationSettings(
             accuracy: LocationAccuracy.high,
@@ -228,29 +327,50 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
           ),
         ).listen(
           (position) {
-            _locationUpdateTimer?.cancel();
-            _locationUpdateTimer = Timer(const Duration(milliseconds: 300), () {
-              if (mounted) _acceptPosition(position);
-            });
+            if (mounted && generation == _generation) {
+              _acceptPosition(position, fromStream: true);
+            }
           },
-          onError: (Object _) {
-            // Keep the last position when live updates are interrupted.
-          },
+          onError: (Object _) => interrupted(),
+          onDone: interrupted,
+          cancelOnError: true,
         );
   }
 
-  void _acceptPosition(Position update) {
-    final point = LatLng(update.latitude, update.longitude);
-    final previous = _position;
-    if (previous != null &&
-        const Distance().as(LengthUnit.Meter, previous, point) <= 10) {
+  void _acceptPosition(
+    Position update, {
+    bool cached = false,
+    bool fromStream = false,
+  }) {
+    final age = DateTime.now().difference(update.timestamp);
+    if (age.isNegative ||
+        age > (cached ? _cacheAge : _freshAge) ||
+        !update.accuracy.isFinite ||
+        update.accuracy <= 0 ||
+        update.accuracy > _maxAccuracyMeters ||
+        !update.latitude.isFinite ||
+        update.latitude.abs() > 90 ||
+        !update.longitude.isFinite ||
+        update.longitude.abs() > 180 ||
+        (_fixTime != null && update.timestamp.isBefore(_fixTime!))) {
       return;
     }
-    if (previous == null && _following) _zoom = _locationZoom;
+    final previous = _position;
+    final firstLive = _provisional && !cached;
+    final point = LatLng(update.latitude, update.longitude);
     _position = point;
+    _fixTime = update.timestamp;
+    _provisional = cached;
+    if (!cached) {
+      _retryTimer?.cancel();
+      if (fromStream) _retryCount = 0;
+      _locationAccess = _LocationAccess.ready;
+    }
+    if (previous == point && !firstLive) return;
+    if (previous == null && _following) _zoom = _locationZoom;
     _updateStores();
     if (_ready && _following) {
-      if (previous == null && _entries.isNotEmpty) {
+      if (_autoFit && _entries.isNotEmpty) {
         _fitStores();
       } else {
         _map.move(point, _zoom);
@@ -299,7 +419,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
     final position = _position;
     return position == null
         ? null
-        : const Distance().as(LengthUnit.Kilometer, position, destination);
+        : _distance.as(LengthUnit.Kilometer, position, destination);
   }
 
   void _publishResults() {
@@ -334,6 +454,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
   void _changeRadius(double radius) {
     if (radius == _radius) return;
     _radius = radius;
+    _autoFit = true;
     _updateStores();
     _fitStores();
   }
@@ -376,6 +497,7 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   void _zoomBy(double amount) {
     if (!_ready) return;
+    _autoFit = false;
     final zoom = (_map.camera.zoom + amount).clamp(_minZoom, _maxZoom);
     _map.move(_map.camera.center, zoom);
     setState(() => _zoom = zoom);
@@ -383,18 +505,21 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
 
   Future<void> _locationAction() async {
     if (_locating) return;
-    if (_position case final point?) {
+    if (_position case final point? when _recentFix) {
       if (!_ready) return;
+      final recentering = !_following;
+      _autoFit = false;
       setState(() {
         _following = true;
         if (_zoom < _locationZoom) _zoom = _locationZoom;
       });
       _map.move(point, _zoom);
-      return;
+      // A recent fix is enough to recenter after a pan. Tapping while
+      // already following explicitly refreshes the GPS position.
+      if (recentering && _positionUpdates != null) return;
     }
     if (_locationAccess == _LocationAccess.disabled ||
         _locationAccess == _LocationAccess.blocked) {
-      _returningFromSettings = true;
       try {
         final opened = _locationAccess == _LocationAccess.disabled
             ? await Geolocator.openLocationSettings()
@@ -403,10 +528,10 @@ class _MapScreenState extends State<MapScreen> with WidgetsBindingObserver {
       } catch (_) {
         // Some platforms cannot launch a specific settings screen.
       }
-      _returningFromSettings = false;
       if (mounted) _notice('Open device settings to enable location.');
       return;
     }
+    _retryCount = 0;
     setState(() => _following = true);
     await _locate(requestPermission: true);
   }

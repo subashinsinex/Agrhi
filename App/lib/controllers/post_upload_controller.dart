@@ -47,16 +47,68 @@ class PostUploadController extends ChangeNotifier {
     return null;
   }
 
-  // ── Real compression — returns compressed File or original on failure ──────
+  static const _imageLimit = 20 * 1024 * 1024;
+
+  static Future<void> _discardImage(File file) async {
+    try {
+      if (await file.exists()) await file.delete();
+    } on FileSystemException {
+      debugPrint('Could not remove temporary Community image');
+    }
+  }
+
+  static Future<File> _prepareImage(File original, String taskId) async {
+    final ext = original.path.split('.').last.toLowerCase();
+    final bytes = await original.length();
+    final jpeg = ext == 'jpg' || ext == 'jpeg';
+    final preserveAlpha = ext == 'png' || ext == 'webp';
+    final canSendOriginal =
+        (jpeg || preserveAlpha) && bytes > 0 && bytes <= _imageLimit;
+    if (canSendOriginal && (preserveAlpha || bytes <= 512 * 1024)) {
+      return original;
+    }
+    // Native compression produces JPEG. Keep PNG/WebP alpha for Sharp.
+    if (!preserveAlpha) {
+      File? output;
+      try {
+        final dir = await getTemporaryDirectory();
+        output = File(
+          '${dir.path}/community_${taskId}_${DateTime.now().microsecondsSinceEpoch}.jpg',
+        );
+        final compressed = await NativeAppService.compressImage(
+          original.path,
+          output.path,
+        );
+        final size = await compressed.length();
+        if (compressed.path == output.path &&
+            size <= _imageLimit &&
+            (!canSendOriginal || size < bytes)) {
+          return compressed;
+        }
+      } catch (error) {
+        debugPrint('Community image compression failed (${error.runtimeType})');
+      }
+      if (output != null) await _discardImage(output);
+    }
+    if (canSendOriginal) return original;
+    throw const AppFailure(
+      'Image unavailable',
+      'Select a JPEG, PNG or WebP image up to 20 MB and try again.',
+    );
+  }
+
   static Future<File> _compress(
     PostUploadTask task,
     File original,
     void Function() notify,
   ) async {
-    final mediaType = task.mediaType ?? _detectMediaType(original);
-
-    try {
-      if (mediaType == 'video') {
+    if (task.mediaType == 'image') {
+      task.compressProgress = 0.2;
+      notify();
+      return _prepareImage(original, task.tempId);
+    }
+    if (task.mediaType == 'video') {
+      try {
         return await VideoProcessingService.process(
           original,
           onProgress: (progress) {
@@ -64,34 +116,11 @@ class PostUploadController extends ChangeNotifier {
             notify();
           },
         );
-      } else if (mediaType == 'image') {
-        // ── Image compression via native codecs ────────────────────
-        task.compressProgress = 0.2;
-        notify();
-
-        final outDir = await getTemporaryDirectory();
-        final outPath =
-            '${outDir.path}/compressed_${DateTime.now().millisecondsSinceEpoch}.jpg';
-
-        task.compressProgress = 0.5;
-        notify();
-
-        final result = await NativeAppService.compressImage(
-          original.path,
-          outPath,
-        );
-
-        task.compressProgress = 0.9;
-        notify();
-
-        return result;
+      } catch (error) {
+        debugPrint('Video compression failed (${error.runtimeType})');
       }
-    } catch (e) {
-      // Compression failed — fall back to original file, upload continues
-      debugPrint('[PostUploadController] Compression error (${e.runtimeType})');
     }
-
-    return original; // fallback
+    return original;
   }
 
   // ── Submit a new post ─────────────────────────────────────────────────────
@@ -144,8 +173,8 @@ class PostUploadController extends ChangeNotifier {
     void Function(Object) onError,
   ) async {
     final Map<String, dynamic> post;
+    var media = task.mediaFile;
     try {
-      var media = task.mediaFile;
       if (media != null) {
         task.phase = UploadPhase.compressing;
         _notify();
@@ -172,6 +201,12 @@ class PostUploadController extends ChangeNotifier {
       _notify();
       onError(error);
       return;
+    } finally {
+      if (task.mediaType == 'image' &&
+          media != null &&
+          media.path != task.mediaFile?.path) {
+        await _discardImage(media);
+      }
     }
 
     task.phase = UploadPhase.done;

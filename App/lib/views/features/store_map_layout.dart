@@ -320,9 +320,12 @@ extension _StoreMapLayout on _MapScreenState {
       useSafeArea: true,
       showDragHandle: true,
       backgroundColor: _mapSurface,
-      builder: (context) => _StoreDetails(
-        location: location,
-        distance: _distanceTo(location.position),
+      builder: (context) => ValueListenableBuilder(
+        valueListenable: _results,
+        builder: (context, _, _) => _StoreDetails(
+          location: location,
+          distance: _distanceTo(location.position),
+        ),
       ),
     );
     if (!mounted) return;

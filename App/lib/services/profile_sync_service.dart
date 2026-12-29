@@ -12,9 +12,13 @@ import 'package:path_provider/path_provider.dart';
 
 /// Remote profile refresh and pending edit delivery for the active session.
 class ProfileSyncService {
-  ProfileSyncService._();
+  ProfileSyncService._(this._api);
 
-  static final instance = ProfileSyncService._();
+  static final instance = ProfileSyncService._(ApiService.instance);
+  final ApiService _api;
+
+  @visibleForTesting
+  ProfileSyncService.withApi(ApiService api) : this._(api);
 
   bool _isSyncingProfileData = false;
   bool _isUploadingProfilePicture = false;
@@ -110,7 +114,7 @@ class ProfileSyncService {
       }
 
       // Send updates to server
-      final response = await ApiService.instance.put(
+      final response = await _api.put(
         '/profile/updateUser/$userId',
         body: updates,
         requiresAuth: true,
@@ -167,7 +171,7 @@ class ProfileSyncService {
       final file = File(imageLocalPath);
 
       // ✅ Upload using ApiService (no additionalFields - user_id from JWT)
-      final response = await ApiService.instance.uploadFile(
+      final response = await _api.uploadFile(
         endpoint: '/profile/upload-photo',
         file: file,
         fieldName: 'image',
@@ -180,10 +184,18 @@ class ProfileSyncService {
         }
         final picUrl = data['pic_url'] as String?;
 
-        if (picUrl != null) {
-          await ProfileEdits.acknowledgePhoto(imageLocalPath, picUrl);
-          return {'success': true, 'pic_url': picUrl};
+        if (data['success'] != true ||
+            picUrl == null ||
+            !RegExp(
+              r'^/uploads/profile_images/[a-zA-Z0-9_-]+\.(?:jpe?g|png|webp)$',
+              caseSensitive: false,
+            ).hasMatch(picUrl)) {
+          throw const FormatException('Invalid profile photo confirmation');
         }
+        if (!await ProfileEdits.acknowledgePhoto(imageLocalPath, picUrl)) {
+          return {'success': false, 'skipped': true};
+        }
+        return {'success': true, 'pic_url': picUrl};
       }
 
       debugPrint('❌ Profile picture upload failed: ${response.error}');
@@ -247,7 +259,7 @@ class ProfileSyncService {
       if (userId == null) return;
 
       final initialProfile = await _storage.read(key: ProfileEdits.profile);
-      final response = await ApiService.instance.get(
+      final response = await _api.get(
         '/profile/getUserDetails/$userId',
         requiresAuth: true,
         timeout: const Duration(seconds: 30),

@@ -1,15 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
-import 'package:sqflite/sqflite.dart';
-import 'package:path/path.dart' show join;
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/services/sync_service.dart';
 import 'package:agrhi/services/crop_care_sync_service.dart';
 import 'package:agrhi/services/auth_service.dart';
 import 'package:agrhi/services/app_config_service.dart';
 import 'package:agrhi/services/pending_work_service.dart';
-import 'package:agrhi/data/database/database_helper.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 
 class UpdateScreen extends StatefulWidget {
@@ -163,26 +160,7 @@ class _UpdateScreenState extends State<UpdateScreen>
   }
 
   void _skipSync() {
-    setState(() => _phase = UpdatePhase.dataLossWarning);
-  }
-
-  Future<void> _proceedWithoutSync() async {
-    try {
-      // Drop database without syncing
-      await DatabaseHelper.instance.close();
-      final dbPath = await getDatabasesPath();
-      final path = join(dbPath, 'agrhi_offline.db');
-      await deleteDatabase(path);
-
-      if (mounted) {
-        setState(() => _phase = UpdatePhase.readyToUpdate);
-      }
-    } catch (e) {
-      debugPrint('❌ Error dropping database: $e');
-      if (mounted) {
-        setState(() => _phase = UpdatePhase.readyToUpdate);
-      }
-    }
+    setState(() => _phase = UpdatePhase.readyToUpdate);
   }
 
   @override
@@ -230,8 +208,6 @@ class _UpdateScreenState extends State<UpdateScreen>
         return _buildSyncCompleteState();
       case UpdatePhase.syncFailed:
         return _buildSyncFailedState();
-      case UpdatePhase.dataLossWarning:
-        return _buildDataLossWarningState();
       case UpdatePhase.readyToUpdate:
         return _buildReadyToUpdateState();
     }
@@ -278,7 +254,7 @@ class _UpdateScreenState extends State<UpdateScreen>
               Expanded(
                 child: SmartReTranslator(
                   text:
-                      'You have offline data that needs to be synced before updating.',
+                      'Sync now or keep your offline data on this device and sync after updating.',
                   style: TextStyle(
                     fontSize: 14,
                     color: AppColors.textSecondary,
@@ -474,79 +450,6 @@ class _UpdateScreenState extends State<UpdateScreen>
     );
   }
 
-  Widget _buildDataLossWarningState() {
-    return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Container(
-          width: 120,
-          height: 120,
-          decoration: BoxDecoration(
-            color: AppColors.warningColor.withOpacity(0.1),
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            Icons.warning_amber_rounded,
-            size: 64,
-            color: AppColors.warningColor,
-          ),
-        ),
-        const SizedBox(height: 32),
-        const SmartReTranslator(
-          text: 'Data Loss Warning',
-          style: TextStyle(
-            fontSize: 28,
-            fontWeight: FontWeight.bold,
-            color: AppColors.errorColor,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: AppColors.errorColor.withOpacity(0.05),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: AppColors.errorColor.withOpacity(0.3),
-              width: 2,
-            ),
-          ),
-          child: const Column(
-            children: [
-              Icon(
-                Icons.delete_forever_rounded,
-                size: 40,
-                color: AppColors.errorColor,
-              ),
-              SizedBox(height: 12),
-              SmartReTranslator(
-                text:
-                    'Updating without syncing will permanently delete all offline data.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 15,
-                  color: AppColors.errorColor,
-                  fontWeight: FontWeight.w600,
-                  height: 1.5,
-                ),
-              ),
-              SizedBox(height: 8),
-              SmartReTranslator(
-                text: 'This action cannot be undone.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 13,
-                  color: AppColors.textSecondary,
-                  fontStyle: FontStyle.italic,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
   Widget _buildReadyToUpdateState() {
     return Column(
       mainAxisAlignment: MainAxisAlignment.center,
@@ -625,7 +528,7 @@ class _UpdateScreenState extends State<UpdateScreen>
             TextButton(
               onPressed: _skipSync,
               child: const SmartReTranslator(
-                text: 'Skip Sync (Not Recommended)',
+                text: 'Keep Data & Continue',
                 style: TextStyle(color: AppColors.textSecondary, fontSize: 14),
               ),
             ),
@@ -660,51 +563,8 @@ class _UpdateScreenState extends State<UpdateScreen>
             TextButton(
               onPressed: _skipSync,
               child: const SmartReTranslator(
-                text: 'Continue Without Syncing',
+                text: 'Keep Data & Continue',
                 style: TextStyle(color: AppColors.errorColor, fontSize: 14),
-              ),
-            ),
-          ],
-        );
-
-      case UpdatePhase.dataLossWarning:
-        return Column(
-          children: [
-            SizedBox(
-              width: double.infinity,
-              height: 56,
-              child: ElevatedButton(
-                onPressed: _performSync,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryGreen,
-                  foregroundColor: AppColors.primaryWhite,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-                child: const SmartReTranslator(
-                  text: 'Go Back & Sync',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                ),
-              ),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              height: 56,
-              child: OutlinedButton(
-                onPressed: _proceedWithoutSync,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.errorColor,
-                  side: const BorderSide(color: AppColors.errorColor, width: 2),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                  ),
-                ),
-                child: const SmartReTranslator(
-                  text: 'Delete Data & Update',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
-                ),
               ),
             ),
           ],
@@ -743,6 +603,5 @@ enum UpdatePhase {
   syncing,
   syncComplete,
   syncFailed,
-  dataLossWarning,
   readyToUpdate,
 }

@@ -21,6 +21,7 @@ const safelyLogged = new Set([
   "unsupported_media",
   "unverified_storage",
   "unverified_inventory",
+  "worker_permissions",
 ]);
 const inventory = {
   users_auth: [
@@ -143,26 +144,74 @@ async function removeLocalFile(root, key) {
       throw new Error("Unsafe media location");
     await fs.unlink(real);
   } catch (failure) {
-    if (failure.code !== "ENOENT") throw failure;
+    // Only a missing leaf is a successful replay. A missing mount or parent
+    // directory cannot establish that its contents were actually removed.
+    if (failure.code !== "ENOENT" || target !== path.join(canonicalRoot, key)) throw failure;
   }
 }
 
-async function claim(client, id, userId, root) {
-  await assertInventory(client);
-  let validRoot = false;
-  if (typeof root === "string" && path.isAbsolute(root)) {
-    const check = await fs.lstat(root).catch(() => null);
-    validRoot = check?.isDirectory() && !check.isSymbolicLink();
+// Check destructive privileges and RLS visibility before ending account access.
+// The API role can update a queue row without being able to erase its contents.
+async function checkWorkerAccess(client) {
+  const deletes = [
+    "users_auth", "user_details", "community_posts", "post_comments", "post_likes",
+    "content_reports", "chat_messages", "chat_sessions", "retailer_products",
+    "farms_soil_types", "farm_irrigation", "farms_water_src", "farms", "user_crops",
+    "farmer_products", "farmer_shop_place", "retailers", "disease_analysis_results",
+    "images", "feedback", "password_reset_tokens", "email_otp_verifications",
+    "account_deletion_media",
+  ];
+  const updates = {
+    users_auth: ["deletion_started_at"],
+    community_posts: ["user_id", "content", "media_url", "media_type", "video_thumbnail",
+      "video_duration", "is_processing", "comments_count", "likes_count"],
+    post_comments: ["parent_comment_id"],
+    content_moderation: ["admin_remarks", "report_count"],
+    moderation_actions: ["remarks"],
+    user_moderation_actions: ["reason", "member_message", "read_at"],
+  };
+  const denied = await client.query(
+    `SELECT 1 FROM unnest($1::text[] || ARRAY(SELECT jsonb_object_keys($2::jsonb))) AS t(name)
+     CROSS JOIN LATERAL (SELECT to_regclass('public.'||name) AS rel) r
+     WHERE rel IS NULL OR row_security_active(rel) OR NOT has_table_privilege(rel,'SELECT')
+        OR (name=ANY($1) AND NOT has_table_privilege(rel,'DELETE'))
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements_text($2::jsonb->name) AS cols(col)
+                   WHERE NOT has_column_privilege(rel,col,'UPDATE'))
+        OR (name='images' AND NOT has_any_column_privilege(rel,'UPDATE'))
+        OR (name='account_deletion_media' AND NOT has_table_privilege(rel,'INSERT'))
+     LIMIT 1`,
+    [deletes, JSON.stringify(updates)],
+  );
+  if (denied.rowCount) {
+    throw Object.assign(new Error("Deletion role unavailable"), { code: "worker_permissions" });
   }
-  if (!validRoot)
-    throw Object.assign(new Error("Upload root unavailable"), {
-      code: "unverified_storage",
-    });
+}
+
+async function claim(client, id, userId) {
+  await checkWorkerAccess(client);
+  await assertInventory(client);
+  const guards = await client.query(
+    `SELECT count(*)::int AS installed FROM pg_catalog.pg_trigger
+     WHERE tgname='account_deletion_parent_guard' AND tgenabled IN ('O','A')
+       AND tgrelid IN ('public.user_crops'::regclass, 'public.farm_irrigation'::regclass,
+                       'public.farms_soil_types'::regclass, 'public.farms_water_src'::regclass,
+                       'public.chat_messages'::regclass)`,
+  );
+  if (guards.rows[0].installed !== 5) {
+    throw Object.assign(new Error("Missing deletion write guards"), { code: "unverified_inventory" });
+  }
   const identity = await client.query(
     "SELECT user_id FROM users_auth WHERE user_id=$1 AND deletion_started_at IS NULL FOR UPDATE SKIP LOCKED",
     [userId],
   );
-  if (!identity.rowCount) return;
+  if (!identity.rowCount) {
+    // A still-running upload holds the account lock. Let other due jobs run.
+    await client.query(
+      "UPDATE account_deletion_requests SET next_attempt_at=now()+interval '5 seconds' WHERE id=$1",
+      [id],
+    );
+    return;
+  }
   await client.query(
     "UPDATE users_auth SET deletion_started_at=now() WHERE user_id=$1",
     [userId],
@@ -397,8 +446,9 @@ async function processNext({ root, sendCompletion, pool }) {
     try {
       // Fail a step if the worker role would silently miss rows because of RLS.
       await client.query("SET LOCAL row_security = off");
+      if (request.state !== "completed") await deletion.verifyStorage(root);
       if (request.state === "queued")
-        await claim(client, request.id, request.user_id, root);
+        await claim(client, request.id, request.user_id);
       if (request.state === "processing") await removeRecords(client, request);
       if (request.state === "cleanup") await cleanup(client, request, root);
       if (request.state === "completed") {
@@ -464,7 +514,12 @@ async function processRequestNotice(sendRequestNotice, pool) {
 }
 
 function startWorker({ sendRequestNotice, sendCompletion, reportFailure }) {
-  if (!deletion.workerConfigured()) return;
+  if (!deletion.workerConfigured()) {
+    if (process.env.AGRHI_DELETION_WORKER === "enabled") {
+      reportFailure("configuration", new Error("Invalid deletion worker configuration"));
+    }
+    return;
+  }
   const root = process.env.AGRHI_DELETION_UPLOAD_ROOT;
   const connectionString = process.env.AGRHI_DELETION_WORKER_DATABASE_URL;
   const pool = connectionString
@@ -504,4 +559,4 @@ function startWorker({ sendRequestNotice, sendCompletion, reportFailure }) {
   tick.unref();
 }
 
-module.exports = { processNext, startWorker, storageKey };
+module.exports = { processNext, processRequestNotice, startWorker, storageKey };

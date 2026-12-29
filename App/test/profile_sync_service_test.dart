@@ -1,5 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:agrhi/models/api_response.dart';
+import 'package:agrhi/services/api_service.dart';
 import 'package:agrhi/services/profile_edits.dart';
 import 'package:agrhi/services/profile_sync_service.dart';
 import 'package:flutter/services.dart';
@@ -31,6 +34,94 @@ void main() {
     messenger.setMockMethodCallHandler(paths, null);
     await documents.delete(recursive: true);
   });
+
+  void queuePhoto() {
+    FlutterSecureStorage.setMockInitialValues({
+      'user_id': 'user',
+      'access_token': 'test-token',
+      ProfileEdits.profile:
+          '{"name":"Local","pic_url":"/uploads/profile_images/old.jpg"}',
+      ProfileEdits.photoPath: photo.path,
+      ProfileEdits.photoPayload: photo.path,
+      ProfileEdits.photoPending: 'true',
+    });
+  }
+
+  test(
+    'offline photo survives refresh and is retried before downloading the confirmed image',
+    () async {
+      queuePhoto();
+      final api = _ProfileApi();
+      final sync = ProfileSyncService.withApi(api);
+      expect((await sync.syncPendingUpdates())['success'], isFalse);
+      await sync.refreshStoredProfile();
+      expect(api.refreshes, 0);
+      expect(await ProfileEdits.pendingPhotoPath(), photo.path);
+      expect(await photo.exists(), isTrue);
+
+      api.upload = () async =>
+          ApiResponse.success({'success': true, 'pic_url': _newUrl}, 200);
+      expect((await sync.syncPendingUpdates())['success'], isTrue);
+      expect(api.uploads, [photo.path, photo.path]);
+      expect(await ProfileEdits.hasPendingPhoto(), isFalse);
+      expect(
+        jsonDecode((await storage.read(key: ProfileEdits.profile))!)['pic_url'],
+        _newUrl,
+      );
+      await http.runWithClient(
+        sync.refreshStoredProfile,
+        () => MockClient((request) async {
+          expect(request.url.path, endsWith(_newUrl));
+          return http.Response.bytes([7, 8], 200);
+        }),
+      );
+      expect(api.refreshes, 1);
+      expect(await storage.read(key: serverUrlKey), _newUrl);
+      expect(await photo.exists(), isFalse);
+    },
+  );
+
+  test('invalid confirmation cannot discard a queued upload', () async {
+    queuePhoto();
+    final api = _ProfileApi()
+      ..upload = () async =>
+          ApiResponse.success({'success': false, 'pic_url': 'no-image'}, 200);
+    final result = await ProfileSyncService.withApi(api).syncPendingUpdates();
+    expect(result['success'], isFalse);
+    expect(await ProfileEdits.pendingPhotoPath(), photo.path);
+    expect(await photo.exists(), isTrue);
+  });
+
+  test(
+    'a late upload response cannot clear a newer photo or pending fields',
+    () async {
+      queuePhoto();
+      final newer = await photo.copy(
+        '${documents.path}/profile_pictures/new.jpg',
+      );
+      final api = _ProfileApi()
+        ..upload = () async {
+          await ProfileEdits.saveData({'name': 'New'});
+          await storage.write(
+            key: ProfileEdits.photoPayload,
+            value: newer.path,
+          );
+          await storage.write(key: ProfileEdits.photoPath, value: newer.path);
+          return ApiResponse.success({
+            'success': true,
+            'pic_url': _newUrl,
+          }, 200);
+        };
+      final sync = ProfileSyncService.withApi(api);
+      await sync.syncPendingUpdates();
+      await sync.refreshStoredProfile();
+      expect(await ProfileEdits.pendingPhotoPath(), newer.path);
+      expect(await ProfileEdits.hasPendingData(), isTrue);
+      expect(await newer.exists(), isTrue);
+      expect(await photo.exists(), isFalse);
+      expect(api.refreshes, 0);
+    },
+  );
 
   test('clears the cached photo after server-confirmed removal', () async {
     FlutterSecureStorage.setMockInitialValues({
@@ -106,4 +197,43 @@ void main() {
     expect(await storage.read(key: ProfileEdits.photoPath), photo.path);
     expect(await photo.exists(), isTrue);
   });
+}
+
+const _newUrl = '/uploads/profile_images/new.jpg';
+
+class _ProfileApi extends Fake implements ApiService {
+  final uploads = <String>[];
+  int refreshes = 0;
+  Future<ApiResponse> Function() upload = () async => ApiResponse.offline();
+
+  @override
+  Future<ApiResponse> uploadFile({
+    required String endpoint,
+    required File file,
+    required String fieldName,
+    Map<String, String>? additionalFields,
+    Map<String, String>? headers,
+    Duration? timeout,
+    Object? contentType,
+    String? filename,
+    bool retryTerms = true,
+  }) {
+    expect(endpoint, '/profile/upload-photo');
+    expect(fieldName, 'image');
+    uploads.add(file.path);
+    return upload();
+  }
+
+  @override
+  Future<ApiResponse> get(
+    String endpoint, {
+    Map<String, String>? headers,
+    Map<String, dynamic>? queryParams,
+    Duration? timeout,
+    bool requiresAuth = true,
+  }) async {
+    expect(endpoint, '/profile/getUserDetails/user');
+    refreshes++;
+    return ApiResponse.success({'pic_url': _newUrl}, 200);
+  }
 }

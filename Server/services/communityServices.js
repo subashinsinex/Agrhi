@@ -5,21 +5,16 @@ const ffmpegPath = require("ffmpeg-static");
 const ffprobePath = require("ffprobe-static").path;
 const { query, basePool } = require("../db/database");
 const userSafety = require("./userSafetyServices");
+const media = require("./communityMedia");
 
 ffmpeg.setFfmpegPath(ffmpegPath);
 ffmpeg.setFfprobePath(ffprobePath);
 
 // ─── Ensure Upload Folders ────────────────────────────────────────
 
-const DIRS = [
-  "uploads/community/images",
-  "uploads/community/videos/raw",
-  "uploads/community/videos/compressed",
-  "uploads/community/thumbnails",
-];
-DIRS.forEach((dir) => {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-});
+for (const dir of ["images", "videos/raw", "videos/compressed", "thumbnails"]) {
+  fs.mkdirSync(path.join(media.root, dir), { recursive: true });
+}
 
 // ─── Row Normalizer ───────────────────────────────────────────────
 // Ensures booleans and integers are always the correct JS type
@@ -38,34 +33,16 @@ const normalizePost = (row) => ({
 
 // ─── Video Helpers ────────────────────────────────────────────────
 
-const moveToCompressed = (inputPath, outputFilename) => {
-  return new Promise((resolve, reject) => {
-    const outputPath = `uploads/community/videos/compressed/${outputFilename}`;
-    try {
-      fs.renameSync(inputPath, outputPath);
-      resolve(outputPath);
-    } catch (err) {
-      try {
-        fs.copyFileSync(inputPath, outputPath);
-        fs.unlinkSync(inputPath);
-        resolve(outputPath);
-      } catch (copyErr) {
-        reject(copyErr);
-      }
-    }
-  });
-};
-
 const generateThumbnail = (videoPath, thumbFilename) => {
   return new Promise((resolve, reject) => {
     ffmpeg(videoPath)
       .screenshots({
         timestamps: ["00:00:01"],
         filename: thumbFilename,
-        folder: "uploads/community/thumbnails",
+        folder: path.join(media.root, "thumbnails"),
         size: "480x?",
       })
-      .on("end", () => resolve(`uploads/community/thumbnails/${thumbFilename}`))
+      .on("end", resolve)
       .on("error", reject);
   });
 };
@@ -82,6 +59,12 @@ const getVideoDuration = (videoPath) => {
 // ─── Background Video Processor ──────────────────────────────────
 
 const _processVideoInBackground = async (postId, file, userId) => {
+  const name = path.parse(file.filename).name;
+  const rawUrl = media.prefix + "videos/raw/" + file.filename;
+  const compressed = "videos/compressed/compressed_" + name + ".mp4";
+  const thumbnail = "thumb_" + name + ".jpg";
+  const videoUrl = media.prefix + compressed;
+  const thumbUrl = media.prefix + "thumbnails/" + thumbnail;
   let workerClient;
   try {
     if (process.env.AGRHI_DELETION_SECRET) {
@@ -93,49 +76,29 @@ const _processVideoInBackground = async (postId, file, userId) => {
       );
       if (!active.rowCount) return;
     }
-    const baseName = path.basename(file.path, path.extname(file.path));
-    const compressedFilename = `compressed_${baseName}.mp4`;
-    const thumbFilename = `thumb_${Date.now()}.jpg`;
+    const compressedPath = path.join(media.root, compressed);
+    await fs.promises.rename(file.path, compressedPath);
+    const duration = await getVideoDuration(compressedPath);
+    if (!Number.isFinite(duration) || duration > 35) throw new Error("Invalid video duration");
+    await generateThumbnail(compressedPath, thumbnail);
 
-    const compressedPath = await moveToCompressed(
-      file.path,
-      compressedFilename,
-    );
-
-    const [, duration] = await Promise.all([
-      generateThumbnail(compressedPath, thumbFilename),
-      getVideoDuration(compressedPath),
-    ]);
-
-    if (duration > 35) {
-      fs.unlinkSync(compressedPath);
-      throw new Error("Video exceeds 30 second limit");
-    }
-
-    await query(
+    const updated = await query(
       `UPDATE community_posts
-       SET media_url       = $1,
-           video_thumbnail = $2,
-           video_duration  = $3,
-           is_processing   = false
-       WHERE id = $4`,
-      [
-        `/${compressedPath}`,
-        `/uploads/community/thumbnails/${thumbFilename}`,
-        duration,
-        postId,
-      ],
+       SET media_url=$1, video_thumbnail=$2, video_duration=$3, is_processing=false
+       WHERE id=$4 AND media_url=$5 AND is_processing`,
+      [videoUrl, thumbUrl, duration, postId, rawUrl],
     );
-
-    console.log(`✅ Video processed for post ${postId} (${duration}s)`);
+    if (!updated.rowCount) await Promise.all([videoUrl, thumbUrl].map(media.removeRetired));
   } catch (err) {
-    console.error(`❌ Video processing failed for post ${postId}:`, err);
+    console.error("Community video processing failed", { postId, code: err.code });
+    // A lost success response must never reset an already published video.
     await query(
       `UPDATE community_posts
        SET is_processing = false, media_url = NULL, media_type = 'none'
-       WHERE id = $1`,
-      [postId],
-    ).catch(() => {});
+       WHERE id=$1 AND media_url=$2 AND is_processing`,
+      [postId, rawUrl],
+    );
+    await Promise.all([rawUrl, videoUrl, thumbUrl].map(media.removeRetired));
   } finally {
     if (workerClient) {
       try { await workerClient.query('ROLLBACK'); workerClient.release(); }
@@ -299,35 +262,57 @@ const setMemberFollow = (viewer, postId, following) => userSafety.transaction(as
 });
 
 const createPost = async (userId, content, category, file) => {
-  const isVideo = file?.mimetype.startsWith("video/");
-
-  const mediaType = file ? (isVideo ? "video" : "image") : "none";
-  const mediaUrl = file
-    ? isVideo
-      ? `/uploads/community/videos/raw/${file.filename}`
-      : `/uploads/community/images/${file.filename}`
-    : null;
-
-  const result = await userSafety.transaction(async client => {
-    await userSafety.requireCommunityParticipation(client, userId);
-    return client.query(
-    `INSERT INTO community_posts
-      (user_id, content, category, media_url, media_type,
-       video_thumbnail, video_duration, is_processing)
-     VALUES ($1::uuid, $2, $3, $4, $5, NULL, NULL, $6)
-     RETURNING *`,
-      [userId, content, category || "general", mediaUrl, mediaType, !!isVideo],
-    );
-  });
-
-  const post = result.rows[0];
-
+  // CPU work stays outside the safety lock and database transaction.
+  const prepared = file ? await media.prepare(file) : null;
+  const mediaUrl = prepared ? media.prefix + prepared.relative : null;
+  const finalPath = prepared && path.join(media.root, prepared.relative);
+  const isVideo = prepared?.type === "video";
+  let published = false;
+  let post;
+  try {
+    await userSafety.transaction(async client => {
+      await userSafety.requireCommunityParticipation(client, userId);
+      if (file) {
+        await fs.promises.rename(file.path, finalPath);
+        published = true;
+      }
+      const result = await client.query(
+        `INSERT INTO community_posts
+           (user_id, content, category, media_url, media_type,
+            video_thumbnail, video_duration, is_processing)
+         VALUES ($1::uuid, $2, $3, $4, $5, NULL, NULL, $6)
+         RETURNING *`,
+        [userId, content, category || "general", mediaUrl, prepared?.type ?? "none", isVideo],
+      );
+      post = result.rows[0];
+      if (!post) throw new Error("Post was not created");
+    });
+  } catch (error) {
+    if (!published) throw error;
+    if (!post) {
+      await media.cleanup(finalPath);
+      throw error;
+    }
+    // INSERT returned but COMMIT did not. Reacquire the same transaction lock
+    // before reading on a new transaction. An unavailable DB must leave files intact.
+    const confirmed = await userSafety.transaction(async client => {
+      await userSafety.lockAccount(client, userId);
+      const result = await client.query(
+        "SELECT 1 FROM community_posts WHERE id=$1 AND user_id=$2 AND media_url=$3",
+        [post.id, userId, mediaUrl],
+      );
+      return result.rowCount > 0;
+    });
+    if (!confirmed) {
+      await media.cleanup(finalPath);
+      throw error;
+    }
+  }
   if (isVideo) {
-    _processVideoInBackground(post.id, file, userId).catch((err) =>
+    _processVideoInBackground(post.id, { ...file, path: finalPath }, userId).catch((err) =>
       console.error("Unhandled bg video error:", err),
     );
   }
-
   return normalizePost(post);
 };
 
@@ -343,14 +328,7 @@ const deletePost = async (userId, postId) => {
     throw new Error("Not authorized or post not found");
 
   const { media_url, video_thumbnail } = result.rows[0];
-  [media_url, video_thumbnail].forEach((filePath) => {
-    if (!filePath) return;
-    const abs = path.join(__dirname, "..", filePath);
-    try {
-      if (fs.existsSync(abs)) fs.unlinkSync(abs);
-    } catch (_) {}
-  });
-
+  await Promise.all([media_url, video_thumbnail].map(media.removeRetired));
   return result.rows[0];
 };
 
@@ -570,9 +548,10 @@ const updatePost = async (userId, postId, content) => {
 };
 
 const isMediaVisible = async (viewer, mediaUrl) => {
+  if (!viewer || !media.publicPath.test(mediaUrl)) return false;
   const result = await query(
     `SELECT 1 FROM public.community_posts
-     WHERE (media_url = $2 OR video_thumbnail = $2)
+     WHERE (media_url = $2 OR video_thumbnail = $2) AND is_processing IS NOT TRUE
        AND content_is_publicly_visible('community_post', id::text)
        AND NOT user_pair_blocked($1::uuid, user_id)
      LIMIT 1`,

@@ -11,7 +11,7 @@ const generic = {
 const invalid = { success: false, message: "Invalid or expired reset token" };
 const validToken = (token) => typeof token === "string" && /^[a-f0-9]{64}$/.test(token);
 const digest = token => createHash("sha256").update(token).digest("hex");
-const activeAccount = () => process.env.AGRHI_DELETION_SECRET ? "AND u.deletion_started_at IS NULL" : "";
+const activeAccount = "AND (to_jsonb(u)->>'deletion_started_at') IS NULL";
 
 async function transaction(work) {
   const client = await basePool.connect();
@@ -35,7 +35,7 @@ async function requestPasswordReset({ mobile, ipAddress, userAgent }) {
     const { rows: [account] } = await client.query(
       `SELECT u.user_id, u.email, d.name FROM users_auth u
        LEFT JOIN user_details d USING (user_id)
-       WHERE u.phone_number=$1 ${activeAccount()} FOR UPDATE OF u`,
+       WHERE u.phone_number=$1 ${activeAccount} FOR UPDATE OF u`,
       [mobile],
     );
     if (!account?.email) return null;
@@ -65,7 +65,7 @@ async function verifyResetToken(token) {
   if (!validToken(token)) return invalid;
   const { rowCount } = await basePool.query(
     `SELECT 1 FROM password_reset_tokens p JOIN users_auth u USING (user_id)
-     WHERE p.token_hash=$1 AND p.used=false AND p.expires_at > now() ${activeAccount()}`,
+     WHERE p.token_hash=$1 AND p.used=false AND p.expires_at > now() ${activeAccount}`,
     [digest(token)],
   );
   return rowCount === 1 ? { success: true, message: "Token is valid" } : invalid;
@@ -85,7 +85,7 @@ async function resetPassword({ token, newPassword, ipAddress }) {
   const account = await transaction(async (client) => {
     const { rows: [owner] } = await client.query(
       `SELECT u.user_id, u.email, d.name FROM users_auth u
-       LEFT JOIN user_details d USING (user_id) WHERE u.user_id=$1 ${activeAccount()} FOR UPDATE OF u`,
+       LEFT JOIN user_details d USING (user_id) WHERE u.user_id=$1 ${activeAccount} FOR UPDATE OF u`,
       [request.user_id],
     );
     if (!owner) return null;

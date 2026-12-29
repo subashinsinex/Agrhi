@@ -155,7 +155,7 @@ class _SplashScreenState extends State<SplashScreen> {
 
         await Navigator.of(context).pushReplacement(
           smoothPageRoute(
-            UpdateScreen(config: config, hasUnsyncedData: false),
+            UpdateScreen(config: config, hasUnsyncedData: true),
             settings: const RouteSettings(name: Routes.requiredUpdate),
           ),
         );

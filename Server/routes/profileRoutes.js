@@ -6,34 +6,24 @@ const { sendError: sendTermsError } = require("../services/termsServices");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
-const { compressImageInPlace } = require("../utils/imageCompressor");
+const { randomUUID } = require("node:crypto");
 const logger = require("../utils/logger");
 
-// Setup profile images upload directory
-const profileImagesDir = path.join(
-  __dirname,
-  "..",
-  "uploads",
-  "profile_images",
-);
-if (!fs.existsSync(profileImagesDir)) {
-  fs.mkdirSync(profileImagesDir, { recursive: true });
-  logger.server(`Created profile images directory: ${profileImagesDir}`);
-}
-
-// Multer disk storage config
+// Only publish the JPEG after validation. Neither staging nor .tmp is served.
+const stagingDir = path.join(__dirname, "..", "uploads", "profile_staging");
 const profileStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, profileImagesDir),
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`);
+  destination: stagingDir,
+  filename: (req, _file, cb) => {
+    const name = randomUUID() + ".jpg";
+    req.stagedPhoto = path.join(stagingDir, name);
+    cb(null, name);
   },
 });
 
 // Accept JPEG, PNG, WEBP files up to 20MB
 const profileUpload = multer({
   storage: profileStorage,
-  limits: { fileSize: 20 * 1024 * 1024 },
+  limits: { fileSize: 20 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) => {
     const allowed = ["image/jpeg", "image/jpg", "image/png", "image/webp"];
     const ok =
@@ -41,13 +31,23 @@ const profileUpload = multer({
       /\.(jpg|jpeg|png|webp)$/i.test(file.originalname.toLowerCase());
     cb(null, ok);
   },
-});
+}).single("image");
 
 // Upload or replace profile photo
 router.post(
   "/upload-photo",
   jwtChecker,
-  profileUpload.single("image"),
+  (req, res, next) => profileUpload(req, res, async error => {
+    if (!error) return next();
+    // A disk write can fail before Multer registers a completed file.
+    if (req.stagedPhoto) {
+      await fs.promises.unlink(req.stagedPhoto).catch(err => {
+        if (err.code !== "ENOENT") logger.warn("Partial photo cleanup failed");
+      });
+    }
+    const status = error.code === "LIMIT_FILE_SIZE" ? 413 : error instanceof multer.MulterError ? 400 : 500;
+    res.status(status).json({ success: false, message: "Profile photo upload failed" });
+  }),
   async (req, res) => {
     
     try {
@@ -59,59 +59,14 @@ router.post(
         });
       }
 
-      if (!req.user_id) {
-        return res
-          .status(401)
-          .json({ success: false, message: "User not authenticated" });
-      }
-
-      const userId = req.user_id;
-      const file = req.file;
-
-      // Delete old profile picture from disk if it exists
-      const oldPicUrl = await profileServices.getProfilePictureUrl(userId);
-      if (
-        oldPicUrl &&
-        oldPicUrl !== "no-image" &&
-        !oldPicUrl.includes("default")
-      ) {
-        try {
-          const oldFilePath = path.join(
-            __dirname,
-            "../uploads/profile_images",
-            path.basename(oldPicUrl),
-          );
-          if (fs.existsSync(oldFilePath)) fs.unlinkSync(oldFilePath);
-        } catch (deleteError) {
-          logger.error(
-            "POST /upload-photo - Failed to delete old picture:",
-            deleteError,
-          );
-        }
-      }
-
-      // Compress and save new image
-      const picUrl = `/uploads/profile_images/${file.filename}`;
-      await compressImageInPlace(path.join(__dirname, "..", picUrl), {
-        width: 512,
-        quality: 70,
-      });
-      await profileServices.updateProfilePictureUrl(userId, picUrl);
-
+      const picUrl = await profileServices.replaceProfilePicture(req.user_id, req.file);
       res.json({ success: true, pic_url: picUrl });
     } catch (error) {
-      logger.error("POST /upload-photo - Error:", error);
-
-      // Cleanup failed upload file
-      if (req.file) {
-        try {
-          fs.unlinkSync(req.file.path);
-        } catch (cleanupError) {
-          logger.error("POST /upload-photo - Cleanup failed:", cleanupError);
-        }
+      if ([400, 401, 404].includes(error.status)) {
+        return res.status(error.status).json({ success: false, message: error.message });
       }
-
-      res.status(500).json({ success: false, message: error.message });
+      logger.error("POST /upload-photo - Replacement failed", { code: error.code });
+      res.status(500).json({ success: false, message: "Profile photo upload failed" });
     }
   },
 );
@@ -212,27 +167,17 @@ router.delete(
           });
       }
 
-      const user = await profileServices.getUserById(userId);
-      if (!user) {
-        return res
-          .status(404)
-          .json({ success: false, message: "User not found" });
-      }
-
-      // Delete file from disk if it exists
-      if (user.pic_url && user.pic_url !== "no-image") {
-        const filePath = path.join(__dirname, "..", user.pic_url);
-        if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
-      }
-
-      await profileServices.updateProfilePictureUrl(userId, "no-image");
+      await profileServices.replaceProfilePicture(userId, null);
       res.json({ success: true, message: "Profile picture removed" });
     } catch (error) {
+      if (error.status === 404) {
+        return res.status(404).json({ success: false, message: error.message });
+      }
       logger.error("DELETE /remove-profile-picture - Error:", {
         userId: req.params.user_id,
         error,
       });
-      res.status(500).json({ success: false, message: error.message });
+      res.status(500).json({ success: false, message: "Profile picture removal failed" });
     }
   },
 );

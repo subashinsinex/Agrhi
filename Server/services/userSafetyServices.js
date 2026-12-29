@@ -28,6 +28,7 @@ function otherAccount(actor, value) {
 
 async function transaction(callback) {
   const client = await basePool.connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL ROLE agrhi_admin');
@@ -35,10 +36,10 @@ async function transaction(callback) {
     await client.query('COMMIT');
     return result;
   } catch (failure) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch(() => { discard = true; });
     throw failure;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -326,6 +327,6 @@ function readNotice(actor, noticeId) {
 }
 
 module.exports = {
-  action, block, caseReports, error, history, listBlocks, listCases, lockPairs, notices,
+  action, block, caseReports, error, history, listBlocks, listCases, lockAccount, lockPairs, notices,
   readNotice, requireCommunityParticipation, submitReport, transaction, unblock,
 };

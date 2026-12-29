@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:agrhi/controllers/language_controller.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart' show ServiceStatus;
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,6 +24,10 @@ void main() {
         .where((layer) => layer.type == ThemeLayerType.symbol)
         .map((layer) => layer.id);
 
+    expect(
+      theme.atZoom(17).layers.map((layer) => layer.id),
+      containsAll(['park', 'water', 'main-road', 'local-road']),
+    );
     expect(labels(11), isEmpty);
     expect(labels(13), ['main-road-names']);
     expect(labels(17), ['main-road-names', 'local-road-names']);
@@ -69,14 +75,14 @@ void main() {
   testWidgets('a store outside the default city is visible and tappable', (
     tester,
   ) async {
-    _mockLocation(tester);
+    final gps = _mockLocation(tester);
     await tester.pumpWidget(
       _app(
         load: () async => [
           LocationData(
             id: 'remote',
             name: 'Valley Seeds',
-            position: const LatLng(11.0168, 76.9558),
+            position: const LatLng(30.7333, 76.7794),
             description: 'Seeds',
             type: LocationType.retailer,
           ),
@@ -100,6 +106,8 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Close store browser'));
     await tester.pumpAndSettle();
+    expect(pin, findsOneWidget);
+    await gps.emit(tester, _point(latitude: 13.09));
     expect(pin, findsOneWidget);
   });
 
@@ -181,6 +189,263 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'GPS off restores all stores and re-enabling restarts one stream',
+    (tester) async {
+      final gps = _mockLocation(tester)..permission = 2;
+      var loads = 0;
+      await tester.pumpWidget(
+        _app(
+          load: () async {
+            loads++;
+            return _stores;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('1 within 10 km'), findsOneWidget);
+      await gps.emit(tester, ServiceStatus.disabled);
+      expect(find.text('Device location is turned off.'), findsOneWidget);
+      expect(find.text('2 available'), findsOneWidget);
+      expect(find.bySemanticsLabel('Your location'), findsNothing);
+      expect(gps.cancels, 1);
+      await gps.emit(tester, ServiceStatus.enabled);
+      await gps.emit(tester, ServiceStatus.enabled);
+      expect(find.text('1 within 10 km'), findsOneWidget);
+      expect(gps.requests, 2);
+      expect(gps.listens, 2);
+      expect(loads, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(gps.cancels, gps.listens);
+      expect(gps.serviceCancels, gps.serviceListens);
+    },
+  );
+
+  testWidgets('permission denial, grant on resume, revocation and cleanup', (
+    tester,
+  ) async {
+    final gps = _mockLocation(tester)..grant = 0;
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Use my location'));
+    await tester.pumpAndSettle();
+    expect(gps.requests, 0);
+    expect(find.text('2 available'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    gps.permission = 2;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(gps.permissionRequests, 1);
+    expect(gps.listens, 1);
+    expect(find.text('1 within 10 km'), findsOneWidget);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump();
+    expect(gps.cancels, 1);
+    gps.permission = 1;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(find.text('App settings'), findsOneWidget);
+    expect(find.text('2 available'), findsOneWidget);
+    expect(gps.requests, 1);
+  });
+
+  testWidgets(
+    'stale cache, GPS timeout and automatic retry without resubscribing',
+    (tester) async {
+      final timeout = Completer<Map<String, dynamic>>();
+      final gps = _mockLocation(tester)
+        ..permission = 2
+        ..cached = _point(age: 600)
+        ..current = () => timeout.future;
+      await tester.pumpWidget(_app());
+      await tester.pump();
+      expect(find.bySemanticsLabel('Your location'), findsNothing);
+      expect(find.text('2 available'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 11));
+      await tester.pumpAndSettle();
+      expect(find.text('Try again'), findsOneWidget);
+      expect(gps.listens, 1);
+      gps.current = () async => _point(latitude: 13.20);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(gps.requests, 2);
+      expect(gps.listens, 1);
+      expect(find.bySemanticsLabel('Meadow Seeds'), findsOneWidget);
+      timeout.complete(_point());
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Harvest Supply'), findsNothing);
+    },
+  );
+
+  testWidgets('a recent cache is provisional and manual refresh replaces it', (
+    tester,
+  ) async {
+    final request = Completer<Map<String, dynamic>>();
+    final gps = _mockLocation(tester)
+      ..permission = 2
+      ..cached = _point(age: 60)
+      ..current = () => request.future;
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    expect(find.text('1 within 10 km'), findsOneWidget);
+    request.complete(_point(age: 120));
+    await tester.pumpAndSettle();
+    expect(find.text('2 available'), findsOneWidget);
+    gps.current = () async => _point(latitude: 13.20);
+    await tester.tap(find.byTooltip('Use my location'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Meadow Seeds'), findsOneWidget);
+    gps.current = () async => _point();
+    await tester.tap(find.byTooltip('Center on my location'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('Harvest Supply'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 20));
+    expect(gps.requests, 3);
+    expect(gps.listens, 1);
+  });
+
+  testWidgets(
+    'inaccurate cache is ignored and background fixes cannot overwrite resume',
+    (tester) async {
+      final old = Completer<Map<String, dynamic>>();
+      final gps = _mockLocation(tester)
+        ..permission = 2
+        ..cached = _point(accuracy: 900)
+        ..current = () => old.future;
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      expect(find.text('2 available'), findsOneWidget);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      gps.current = () async => _point(latitude: 13.20);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      old.complete(_point());
+      await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('Meadow Seeds'), findsOneWidget);
+      expect(gps.listens, 1);
+    },
+  );
+
+  testWidgets('movement updates an open list and a stream error recovers', (
+    tester,
+  ) async {
+    final gps = _mockLocation(tester)..permission = 2;
+    await tester.pumpWidget(_app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Browse stores'));
+    await tester.pumpAndSettle();
+    expect(find.text('Harvest Supply'), findsOneWidget);
+    await gps.emit(tester, _point(latitude: 13.20));
+    expect(find.text('Harvest Supply'), findsNothing);
+    expect(find.text('Meadow Seeds'), findsOneWidget);
+    expect(find.text('0.1 km'), findsOneWidget);
+    await gps.emit(tester, _point(age: 10));
+    expect(find.text('Meadow Seeds'), findsOneWidget);
+    await gps.emit(tester, Exception());
+    expect(
+      find.text('Turn on location to filter by distance.'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(gps.listens, 2);
+    expect(gps.cancels, 1);
+    expect(find.text('Harvest Supply'), findsOneWidget);
+    await gps.emit(tester, _point(latitude: 13.20));
+    expect(find.text('Meadow Seeds'), findsOneWidget);
+  });
+
+  testWidgets(
+    'all radius boundaries use unrounded distances and All includes every store',
+    (tester) async {
+      final gps = _mockLocation(tester)..permission = 2;
+      const radii = [1, 5, 10, 20, 30, 40, 50];
+      final stores = [
+        for (final km in radii)
+          for (final metres in [km * 1000 - 20, km * 1000 + 20])
+            LocationData(
+              id: '$metres',
+              name: 'Store $metres',
+              position: const Distance(
+                roundResult: false,
+              ).offset(const LatLng(13.0827, 80.2707), metres.toDouble(), 0),
+              description: 'Seeds',
+              type: LocationType.retailer,
+            ),
+      ];
+      var loads = 0;
+      await tester.pumpWidget(
+        _app(
+          load: () async {
+            loads++;
+            return stores;
+          },
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Browse stores'));
+      await tester.pumpAndSettle();
+      for (final (index, km) in radii.indexed) {
+        await tester.tap(find.widgetWithText(ChoiceChip, '$km km'));
+        await tester.pumpAndSettle();
+        expect(find.text('${index * 2 + 1} within $km km'), findsOneWidget);
+      }
+      await tester.tap(find.text('All'));
+      await tester.pumpAndSettle();
+      expect(find.text('14 available'), findsOneWidget);
+      await gps.emit(tester, _point(latitude: 13.20));
+      expect(find.text('14 available'), findsOneWidget);
+      expect(loads, 1);
+      expect(gps.requests, 1);
+    },
+  );
+
+  testWidgets(
+    'repeated GPS failures stop polling and the live stream still recovers',
+    (tester) async {
+      final gps = _mockLocation(tester)
+        ..permission = 2
+        ..cached = _point(age: -60)
+        ..current = () async => _point(accuracy: 500);
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      expect(find.text('2 available'), findsOneWidget);
+      for (final seconds in [5, 15, 60]) {
+        await tester.pump(Duration(seconds: seconds));
+        await tester.pumpAndSettle();
+      }
+      expect(gps.requests, 3);
+      expect(gps.listens, 1);
+      await gps.emit(tester, _point());
+      expect(find.text('1 within 10 km'), findsOneWidget);
+      expect(find.bySemanticsLabel('Your location'), findsOneWidget);
+      await gps.emit(tester, Exception());
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(minutes: 1));
+      expect(gps.requests, 3);
+      expect(gps.cancels, gps.listens);
+    },
+  );
+
+  testWidgets(
+    'open details update on movement and hide distance when GPS stops',
+    (tester) async {
+      final gps = _mockLocation(tester)..permission = 2;
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      expect(find.text('© OpenStreetMap'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Harvest Supply'));
+      await tester.pumpAndSettle();
+      expect(find.text('1.0 km from you'), findsOneWidget);
+      await gps.emit(tester, _point(latitude: 13.091));
+      expect(find.text('0.2 km from you'), findsOneWidget);
+      await gps.emit(tester, ServiceStatus.disabled);
+      expect(find.textContaining('km from you'), findsNothing);
+      expect(find.text('Get directions'), findsOneWidget);
+    },
+  );
+
   testWidgets('failed store refresh can be retried inside the browser', (
     tester,
   ) async {
@@ -247,35 +512,89 @@ Widget _app({
   );
 }
 
+Map<String, dynamic> _point({
+  double latitude = 13.0827,
+  int age = 0,
+  double accuracy = 5,
+}) => {
+  'latitude': latitude,
+  'longitude': 80.2707,
+  'accuracy': accuracy,
+  'timestamp': DateTime.now()
+      .subtract(Duration(seconds: age))
+      .millisecondsSinceEpoch,
+};
+
+const _updates = MethodChannel('flutter.baseflow.com/geolocator_updates');
+const _services = MethodChannel(
+  'flutter.baseflow.com/geolocator_service_updates',
+);
+
 class _MockLocation {
   int permissionRequests = 0;
+  int permission = 0;
+  int grant = 2;
+  bool enabled = true;
+  int requests = 0;
+  int listens = 0;
+  int cancels = 0;
+  int serviceListens = 0;
+  int serviceCancels = 0;
+  Map<String, dynamic>? cached;
+  Future<Map<String, dynamic>> Function() current = () async => _point();
+
+  Future<void> emit(WidgetTester tester, Object event) async {
+    const codec = StandardMethodCodec();
+    if (event is ServiceStatus) enabled = event == ServiceStatus.enabled;
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      event is ServiceStatus ? _services.name : _updates.name,
+      event is Exception
+          ? codec.encodeErrorEnvelope(code: 'INTERRUPTED')
+          : codec.encodeSuccessEnvelope(
+              event is ServiceStatus ? event.index : event,
+            ),
+      (_) {},
+    );
+    await tester.pumpAndSettle();
+  }
 }
 
 _MockLocation _mockLocation(WidgetTester tester) {
   final location = _MockLocation();
   const channel = MethodChannel('flutter.baseflow.com/geolocator');
-  const updates = MethodChannel('flutter.baseflow.com/geolocator_updates');
   final messenger = tester.binding.defaultBinaryMessenger;
   messenger.setMockMethodCallHandler(channel, (call) async {
     switch (call.method) {
       case 'isLocationServiceEnabled':
-        return true;
+        return location.enabled;
       case 'checkPermission':
-        return 0;
+        return location.permission;
       case 'requestPermission':
         location.permissionRequests++;
-        return 2;
+        return location.permission = location.grant;
       case 'getLastKnownPosition':
+        return location.cached;
       case 'getCurrentPosition':
-        return {'latitude': 13.0827, 'longitude': 80.2707};
+        location.requests++;
+        return location.current();
       default:
         throw MissingPluginException();
     }
   });
-  messenger.setMockMethodCallHandler(updates, (_) async => null);
+  messenger.setMockMethodCallHandler(_updates, (call) async {
+    if (call.method == 'listen') location.listens++;
+    if (call.method == 'cancel') location.cancels++;
+    return null;
+  });
+  messenger.setMockMethodCallHandler(_services, (call) async {
+    if (call.method == 'listen') location.serviceListens++;
+    if (call.method == 'cancel') location.serviceCancels++;
+    return null;
+  });
   addTearDown(() {
     messenger.setMockMethodCallHandler(channel, null);
-    messenger.setMockMethodCallHandler(updates, null);
+    messenger.setMockMethodCallHandler(_updates, null);
+    messenger.setMockMethodCallHandler(_services, null);
   });
   return location;
 }

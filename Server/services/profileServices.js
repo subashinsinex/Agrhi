@@ -1,3 +1,7 @@
+const fs = require("node:fs/promises");
+const path = require("node:path");
+const sharp = require("sharp");
+const { compressImageInPlace } = require("../utils/imageCompressor");
 const { basePool } = require("../db/database");
 const bcrypt = require("bcrypt");
 const { v4: uuidv4 } = require("uuid");
@@ -65,32 +69,6 @@ async function getUserById(userId) {
     return result.rows[0];
   } catch (error) {
     logger.error("Error fetching user by ID", { userId, error });
-    throw error;
-  }
-}
-
-// Get profile picture URL for a user
-async function getProfilePictureUrl(userId) {
-  logger.info("Fetching profile picture URL", { userId });
-
-  try {
-    const result = await pool.query(
-      `SELECT pic_url FROM user_details WHERE user_id = $1`,
-      [userId],
-    );
-
-    if (result.rows.length === 0) {
-      logger.warn("No user found for pic_url fetch", { userId });
-      return null;
-    }
-
-    logger.info("Profile picture URL fetched", {
-      userId,
-      pic_url: result.rows[0].pic_url,
-    });
-    return result.rows[0].pic_url;
-  } catch (error) {
-    logger.error("Error getting profile picture URL", { userId, error });
     throw error;
   }
 }
@@ -231,40 +209,105 @@ async function updateUser(user_id, updatedUser) {
   }
 }
 
-// Update profile picture URL
-async function updateProfilePictureUrl(userId, picUrl) {
-  const client = await pool.connect();
-  logger.info("Updating profile picture URL", { userId, picUrl });
+const profileDir = path.join(__dirname, "..", "uploads", "profile_images");
+const prefix = "/uploads/profile_images/";
 
+async function unlink(file) {
   try {
-    await client.query("BEGIN");
-
-    const result = await client.query(
-      "UPDATE user_details SET pic_url = $1, updated_at = NOW() WHERE user_id = $2 RETURNING user_id, pic_url",
-      [picUrl, userId],
-    );
-
-    if (result.rowCount === 0) {
-      logger.error("User not found for profile picture update", { userId });
-      throw new Error("User not found");
-    }
-
-    await client.query("COMMIT");
-    logger.info("Profile picture updated successfully", { userId, picUrl });
-    return result.rows[0];
+    await fs.unlink(file);
   } catch (error) {
-    logger.error("Error updating profile picture", { userId, error });
-    await client.query("ROLLBACK");
+    if (error.code !== "ENOENT") logger.warn("Profile photo cleanup failed", { code: error.code });
+  }
+}
+
+async function removeRetiredPhoto(url) {
+  const name = url?.startsWith(prefix) ? url.slice(prefix.length) : null;
+  if (!name || /default/i.test(name) || !/^[a-z0-9_-]+\.(?:jpe?g|png|webp)$/i.test(name)) return;
+  try {
+    const used = await pool.query(
+      "SELECT 1 FROM user_details WHERE lower(pic_url)=lower($1) LIMIT 1", [url],
+    );
+    if (!used.rowCount) await unlink(path.join(profileDir, name));
+  } catch {
+    logger.warn("Could not verify retired profile photo references");
+  }
+}
+
+async function prepareProfilePhoto(file) {
+  // Sharp can retain file handles on Windows, even after a failed decode.
+  // Read the size-limited upload once for both validation and compression.
+  const image = sharp(await fs.readFile(file.path), { limitInputPixels: 40_000_000 });
+  const metadata = await image.metadata().catch(() => null);
+  if (!["jpeg", "png", "webp"].includes(metadata?.format)) {
+    throw Object.assign(new Error("Use a valid JPEG, PNG or WebP image"), { status: 400 });
+  }
+  await compressImageInPlace(file.path, { image, width: 512, quality: 70 });
+  await fs.mkdir(profileDir, { recursive: true });
+}
+
+// null is an explicit removal. Both operations serialize on the same profile.
+async function replaceProfilePicture(userId, file) {
+  const url = file === null ? "no-image" : prefix + file.filename;
+  const finalPath = file && path.join(profileDir, file.filename);
+  let client;
+  let previous;
+  let published = false;
+  let committing = false;
+  let discard = false;
+  try {
+    if (!userId) throw Object.assign(new Error("User not authenticated"), { status: 401 });
+    if (file) await prepareProfilePhoto(file);
+
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const { rows: [profile] } = await client.query(
+      "SELECT pic_url FROM user_details WHERE user_id=$1 FOR UPDATE", [userId],
+    );
+    if (!profile) throw Object.assign(new Error("User not found"), { status: 404 });
+    previous = profile.pic_url;
+    if (file) {
+      await fs.rename(file.path, finalPath);
+      published = true;
+    }
+    const updated = await client.query(
+      "UPDATE user_details SET pic_url=$1, updated_at=clock_timestamp() WHERE user_id=$2",
+      [url, userId],
+    );
+    if (updated.rowCount !== 1) throw new Error("Profile picture was not updated");
+    committing = true;
+    await client.query("COMMIT");
+  } catch (error) {
+    if (client) {
+      try { await client.query("ROLLBACK"); }
+      catch { discard = true; }
+    }
+    if (!committing) {
+      if (file) await unlink(published ? finalPath : file.path);
+    } else {
+      // A lost COMMIT reply does not prove rollback. Wait for the original
+      // row lock to settle before checking either file on a fresh connection.
+      client.release(true);
+      client = null;
+      try {
+        await pool.query("SELECT 1 FROM user_details WHERE user_id=$1 FOR UPDATE", [userId]);
+        await removeRetiredPhoto(url);
+        await removeRetiredPhoto(previous);
+      } catch {
+        logger.warn("Profile photo commit outcome unknown; retaining both files");
+      }
+    }
     throw error;
   } finally {
-    client.release();
+    client?.release(discard);
   }
+
+  if (previous !== url) await removeRetiredPhoto(previous);
+  return url;
 }
 
 module.exports = {
   getUserById,
-  getProfilePictureUrl,
   createUser,
   updateUser,
-  updateProfilePictureUrl,
+  replaceProfilePicture,
 };

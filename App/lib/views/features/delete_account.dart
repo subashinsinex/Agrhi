@@ -18,7 +18,17 @@ import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 
 class DeleteAccountScreen extends StatefulWidget {
-  const DeleteAccountScreen({super.key});
+  const DeleteAccountScreen({super.key}) : api = null, hasPendingWork = null;
+
+  @visibleForTesting
+  const DeleteAccountScreen.withServices({
+    super.key,
+    required this.api,
+    required this.hasPendingWork,
+  });
+
+  final ApiService? api;
+  final Future<bool> Function()? hasPendingWork;
 
   static Route<bool> route() =>
       smoothPageRoute<bool>(const DeleteAccountScreen());
@@ -28,6 +38,10 @@ class DeleteAccountScreen extends StatefulWidget {
 }
 
 class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
+  ApiService get _api => widget.api ?? ApiService.instance;
+  Future<bool> _hasPendingWork() =>
+      (widget.hasPendingWork ?? PendingWorkService.hasPendingWork)();
+
   static const _receiptKey = 'account_deletion_receipt';
   final _storage = const FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -164,6 +178,10 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final decoded = jsonDecode(response.body);
 
       if (decoded is Map<String, dynamic>) {
+        if (response.statusCode == 410 &&
+            decoded['code'] == 'ACCOUNT_REMOVAL') {
+          SessionCoordinator.instance.signalAccountRemoval(_accountGeneration);
+        }
         return decoded;
       }
     } catch (_) {}
@@ -182,7 +200,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final response = await ApiService.instance.sendAccountRequest(
+      final response = await _api.sendAccountRequest(
         'POST',
         '/account-deletion/send-otp',
         token,
@@ -242,7 +260,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final response = await ApiService.instance.sendAccountRequest(
+      final response = await _api.sendAccountRequest(
         'POST',
         '/account-deletion/resend-otp',
         token,
@@ -309,7 +327,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      final response = await ApiService.instance.sendAccountRequest(
+      final response = await _api.sendAccountRequest(
         'POST',
         '/account-deletion/verify-otp',
         token,
@@ -372,7 +390,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     if (!_otpVerified || _isSubmittingRequest) return;
 
     try {
-      if (await PendingWorkService.hasPendingWork()) {
+      if (await _hasPendingWork()) {
         _showError(
           'Sync your saved changes and retry pending uploads before requesting deletion.',
         );
@@ -473,7 +491,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
       final token = await _readToken();
       if (token == null) return;
 
-      if (await PendingWorkService.hasPendingWork()) {
+      if (await _hasPendingWork()) {
         _showError('Sync your saved changes before requesting deletion.');
         return;
       }
@@ -485,7 +503,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
         body['verificationToken'] = _deletionVerificationToken;
       }
 
-      final response = await ApiService.instance.sendAccountRequest(
+      final response = await _api.sendAccountRequest(
         'POST',
         '/account-deletion/request',
         token,
@@ -512,7 +530,9 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
           _receipt = data['receipt'] as String;
           _deletionState = data['state']?.toString() ?? 'queued';
           _canCancel = data['canCancel'] == true;
-          _cancelUntil = DateTime.tryParse(data['cancelUntil']?.toString() ?? '');
+          _cancelUntil = DateTime.tryParse(
+            data['cancelUntil']?.toString() ?? '',
+          );
           _deletionVerificationToken = null;
         });
 
@@ -570,7 +590,7 @@ class _DeleteAccountScreenState extends State<DeleteAccountScreen> {
     }
     setState(() => _checkingRequest = true);
     try {
-      final result = await ApiService.instance.post(
+      final result = await _api.post(
         'account-deletion/${cancel ? 'cancel' : 'status'}',
         body: {'receipt': receipt},
         requiresAuth: false,

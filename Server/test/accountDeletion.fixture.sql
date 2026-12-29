@@ -1,0 +1,31 @@
+-- Bare legacy tables for the disposable PostgreSQL integration test only.
+CREATE ROLE agrhi_app_user;
+CREATE ROLE agrhi_admin;
+CREATE ROLE agrhi_consumer;
+CREATE ROLE agrhi_expert;
+CREATE ROLE agrhi_farmer;
+CREATE ROLE agrhi_retailer;
+CREATE ROLE deletion_test_worker BYPASSRLS;
+CREATE TABLE app_config(id integer PRIMARY KEY, latest_build_number integer, latest_version text,
+  update_message text, url text, updated_at timestamptz DEFAULT now());
+INSERT INTO app_config VALUES (1, 20, '1.1.3', 'Update', 'https://play.google.com/store/apps/details?id=app.agrhi.com');
+GRANT SELECT, UPDATE ON app_config TO agrhi_app_user;
+CREATE TABLE users_auth(user_id uuid PRIMARY KEY, email text, email_verified boolean, password text, phone_number text);
+CREATE TABLE user_details(user_id uuid PRIMARY KEY REFERENCES users_auth, pic_url text, category_id uuid);
+CREATE TABLE images(image_id uuid PRIMARY KEY, image_url text);
+CREATE TABLE farmer_products(product_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), farmer_id uuid REFERENCES users_auth, image_id uuid REFERENCES images, is_available boolean DEFAULT false);
+CREATE TABLE retailers(retailer_id uuid PRIMARY KEY, user_id uuid REFERENCES users_auth, image_id uuid REFERENCES images);
+CREATE TABLE retailer_products(product_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), retailer_id uuid REFERENCES retailers, image_id uuid REFERENCES images, is_active boolean DEFAULT false);
+CREATE TABLE farmer_shop_place(farmer_id uuid REFERENCES users_auth);
+CREATE TABLE farms(farm_id uuid PRIMARY KEY, user_id uuid REFERENCES users_auth);
+CREATE TABLE user_crops(farm_id uuid REFERENCES farms);
+CREATE TABLE farm_irrigation(farm_id uuid REFERENCES farms);
+CREATE TABLE farms_soil_types(farm_id uuid REFERENCES farms);
+CREATE TABLE farms_water_src(farm_id uuid REFERENCES farms);
+CREATE TABLE disease_analysis_results(user_id uuid REFERENCES users_auth, image_id uuid REFERENCES images);
+CREATE TABLE feedback(user_id uuid REFERENCES users_auth);
+CREATE TABLE password_reset_tokens(user_id uuid REFERENCES users_auth, token_hash text, used boolean DEFAULT false, expires_at timestamptz);
+GRANT SELECT ON password_reset_tokens TO agrhi_app_user;
+CREATE TABLE email_otp_verifications(user_id uuid REFERENCES users_auth);
+GRANT SELECT, UPDATE ON users_auth TO agrhi_app_user;
+GRANT SELECT ON user_details TO agrhi_app_user;

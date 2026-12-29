@@ -213,9 +213,6 @@ class _CreatePostScreenState extends State<CreatePostScreen>
     try {
       final picked = await _picker.pickImage(
         source: ImageSource.camera,
-        maxWidth: 1080,
-        maxHeight: 1080,
-        imageQuality: 85,
         preferredCameraDevice: CameraDevice.rear,
       );
       if (picked != null && mounted) {
@@ -285,11 +282,7 @@ class _CreatePostScreenState extends State<CreatePostScreen>
 
     if (!mounted) return;
     if (choice == 'image') {
-      final picked = await _picker.pickImage(
-        source: ImageSource.gallery,
-        maxWidth: 1080,
-        imageQuality: 85,
-      );
+      final picked = await _picker.pickImage(source: ImageSource.gallery);
       if (picked != null && mounted) {
         HapticFeedback.selectionClick();
         _mediaEnterAnim.forward(from: 0);
@@ -1195,6 +1188,7 @@ class _CreatePostScreenState extends State<CreatePostScreen>
                     )
                   : Image.file(
                       _selectedMedia!,
+                      cacheWidth: 1080,
                       width: double.infinity,
                       fit: BoxFit.cover,
                     ),

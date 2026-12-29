@@ -10,32 +10,34 @@ const communityServices = require("../services/communityServices");
 
 // ─── Multer Setup ─────────────────────────────────────────────────
 
+const { randomUUID } = require("node:crypto");
+const { stagingDir, cleanup } = require("../services/communityMedia");
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    const dest = file.mimetype.startsWith("video/")
-      ? "uploads/community/videos/raw/"
-      : "uploads/community/images/";
-    cb(null, dest);
-  },
-  filename: (req, file, cb) => {
-    const unique = `${Date.now()}_${Math.round(Math.random() * 1e6)}${path.extname(file.originalname)}`;
-    cb(null, unique);
+  destination: stagingDir,
+  filename(req, file, cb) {
+    const name = randomUUID() + path.extname(file.originalname).toLowerCase();
+    req.stagedMedia = path.join(stagingDir, name);
+    cb(null, name);
   },
 });
-
-const fileFilter = (req, file, cb) => {
-  const allowed = /jpeg|jpg|png|webp|mp4|mov|avi|mkv|webm/;
-  const ext = path.extname(file.originalname).toLowerCase().replace(".", "");
-  allowed.test(ext)
-    ? cb(null, true)
-    : cb(new Error("Only images and videos allowed"), false);
-};
 
 const upload = multer({
   storage,
-  fileFilter,
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
-});
+  fileFilter(req, file, cb) {
+    const ext = path.extname(file.originalname).toLowerCase().slice(1);
+    const video = ["mp4", "mov", "avi", "mkv", "webm"].includes(ext);
+    const format = ext === "jpg" ? "jpeg" : ext;
+    const mime = file.mimetype.toLowerCase();
+    if ((!video && !["jpeg", "png", "webp"].includes(format)) ||
+        (mime !== "application/octet-stream" &&
+          !(video ? mime.startsWith("video/") : mime.replace("image/jpg", "image/jpeg") === "image/" + format))) {
+      return cb(Object.assign(new Error("Unsupported media type"), { status: 400 }));
+    }
+    file.format = video ? "video" : format;
+    cb(null, true);
+  },
+  limits: { fileSize: 50 * 1024 * 1024, files: 1, fields: 8, parts: 10 },
+}).single("media");
 
 // ─── Feed ─────────────────────────────────────────────────────────
 
@@ -82,31 +84,32 @@ router.post(
   "/createPost",
   jwtChecker,
   requireTerms,
-  upload.single("media"),
-  async (req, res) => {
-    await asyncLocalStorage.run({ userId: req.user_id }, async () => {
+  (req, res) => upload(req, res, error =>
+    asyncLocalStorage.run({ userId: req.user_id }, async () => {
       try {
-        const { content, category } = req.body;
-        if (!content || content.trim() === "") {
+        if (error) throw error;
+        const { content, category } = req.body ?? {};
+        if (typeof content !== "string" || !content.trim()) {
           return res.status(400).json({ message: "Content cannot be empty" });
         }
         const post = await communityServices.createPost(
-          req.user_id,
-          content.trim(),
-          category,
-          req.file,
+          req.user_id, content.trim(), category, req.file,
         );
         res.status(201).json(post);
-      } catch (error) {
-        if (error.status === 403) {
-          if (req.file?.path) await fs.promises.unlink(req.file.path).catch(() => {});
-          return res.status(403).json({ message: error.message });
+      } catch (failure) {
+        if (failure instanceof multer.MulterError) {
+          const status = failure.code === "LIMIT_FILE_SIZE" ? 413 : 400;
+          return res.status(status).json({ message: "Invalid media upload" });
         }
-        console.error("Route createPost error:", error);
+        if (failure.status) return res.status(failure.status).json({ message: failure.message });
+        console.error("Community post creation failed", { code: failure.code });
         res.status(500).json({ message: "Error creating post" });
+      } finally {
+        // Only the private input is owned by the request, never a published file.
+        if (req.stagedMedia) await cleanup(req.stagedMedia);
       }
-    });
-  },
+    }),
+  ),
 );
 
 // ─── Delete Post ──────────────────────────────────────────────────

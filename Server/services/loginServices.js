@@ -19,7 +19,7 @@ async function login(phone_number, password, platform) {
     // Fetch user by phone number
     const userAuthQuery = await pool.query(
       `SELECT u.user_id, u.password FROM users_auth u WHERE u.phone_number = $1
-       ${process.env.AGRHI_DELETION_SECRET ? 'AND u.deletion_started_at IS NULL' : ''}`,
+       AND (to_jsonb(u)->>'deletion_started_at') IS NULL`,
       [phone_number],
     );
 
@@ -98,17 +98,14 @@ async function refreshToken(req, res) {
 
     // Validate user still exists
     const user = await pool.query(
-      `SELECT user_id, password FROM users_auth WHERE user_id = $1
-       ${process.env.AGRHI_DELETION_SECRET ? 'AND deletion_started_at IS NULL' : ''}`,
+      `SELECT user_id, password FROM users_auth u WHERE user_id = $1
+       AND (to_jsonb(u)->>'deletion_started_at') IS NULL`,
       [user_id],
     );
 
     if (user.rows.length === 0) {
       logger.error("Token refresh - User not found", { user_id });
-      if (process.env.AGRHI_DELETION_SECRET) {
-        return res.status(410).json({ code: 'ACCOUNT_REMOVAL', message: 'Account access has ended' });
-      }
-      return res.status(403).json({ error: "Invalid refresh token" });
+      return res.status(410).json({ code: 'ACCOUNT_REMOVAL', message: 'Account access has ended' });
     }
 
     if (!validBinding(decoded, user.rows[0].password, REFRESH_KEY, "refresh")) {

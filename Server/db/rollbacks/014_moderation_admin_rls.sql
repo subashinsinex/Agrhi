@@ -1,0 +1,13 @@
+BEGIN;
+DROP POLICY moderation_post_read ON public.community_posts;
+DROP POLICY moderation_comment_read ON public.post_comments;
+DROP POLICY moderation_report_read ON public.content_reports;
+DROP POLICY moderation_report_insert ON public.content_reports;
+DROP POLICY moderation_case_read ON public.content_moderation;
+DROP POLICY moderation_case_insert ON public.content_moderation;
+DROP POLICY moderation_case_update ON public.content_moderation;
+DROP POLICY moderation_action_read ON public.moderation_actions;
+DROP POLICY moderation_action_insert ON public.moderation_actions;
+DROP POLICY moderation_settings_read ON public.moderation_settings;
+DROP POLICY moderation_settings_update ON public.moderation_settings;
+COMMIT;

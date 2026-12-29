@@ -1,3 +1,5 @@
+const fs = require('node:fs/promises');
+const path = require('node:path');
 const crypto = require('node:crypto');
 const { basePool } = require('../db/database');
 
@@ -45,16 +47,17 @@ function unseal(value) {
 
 async function transaction(run, pool = basePool) {
   const client = await pool.connect();
+  let discard = false;
   try {
     await client.query('BEGIN');
     const result = await run(client);
     await client.query('COMMIT');
     return result;
   } catch (failure) {
-    await client.query('ROLLBACK').catch(() => {});
+    await client.query('ROLLBACK').catch(() => { discard = true; });
     throw failure;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -92,10 +95,7 @@ function binding(purpose, value) {
 }
 
 async function start({ purpose, userId, email, session, ip, deliver }) {
-  configuration();
-  if (purpose === 'web' && !workerConfigured()) {
-    throw error(503, 'Account deletion processing is temporarily unavailable');
-  }
+  await requireWorker();
   const identity = purpose === 'app' ? userId : normalizeAddress(email);
   const result = await transaction(async client => {
     // Limit the trusted peer before allocating per-identifier state.
@@ -157,7 +157,29 @@ async function verify({ purpose, userId, email, session, otp, ip }) {
 
 function workerConfigured() {
   return process.env.AGRHI_DELETION_WORKER === 'enabled' &&
-    process.env.AGRHI_DELETION_INVENTORY === 'verified' && Boolean(process.env.AGRHI_DELETION_UPLOAD_ROOT);
+    process.env.AGRHI_DELETION_INVENTORY === 'verified' &&
+    secretToken.test(process.env.AGRHI_DELETION_SECRET || '') &&
+    path.isAbsolute(process.env.AGRHI_DELETION_UPLOAD_ROOT || '');
+}
+
+// Only the storage mounted by this server can prove that a missing file was removed.
+async function verifyStorage(root) {
+  try {
+    if (!path.isAbsolute(root)) throw new Error();
+    const info = await fs.lstat(root);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new Error();
+    const actual = await fs.realpath(root);
+    const served = await fs.realpath(path.join(__dirname, '..', 'uploads'));
+    if (path.relative(actual, served) !== '') throw new Error();
+    await fs.access(actual, fs.constants.R_OK | fs.constants.X_OK);
+  } catch {
+    throw Object.assign(error(503, 'Account deletion storage is unavailable'), { code: 'unverified_storage' });
+  }
+}
+
+async function requireWorker() {
+  if (!workerConfigured()) throw error(503, 'Account deletion processing is temporarily unavailable');
+  await verifyStorage(process.env.AGRHI_DELETION_UPLOAD_ROOT);
 }
 
 function publicState(row) {
@@ -185,7 +207,7 @@ async function queue(client, { user, channel, actor, receipt, confirmation }) {
 }
 
 async function confirm({ purpose, userId, session, grant, accepted }) {
-  if (!workerConfigured()) throw error(503, 'Account deletion processing is temporarily unavailable');
+  await requireWorker();
   if (accepted !== true || typeof grant !== 'string' || !secretToken.test(grant)) {
     throw error(400, 'A valid verification and final confirmation are required');
   }
@@ -221,7 +243,7 @@ async function confirm({ purpose, userId, session, grant, accepted }) {
 }
 
 async function administratorRequest(actor, target) {
-  if (!workerConfigured()) throw error(503, 'Account deletion processing is temporarily unavailable');
+  await requireWorker();
   if (!accountId.test(target) || actor.toLowerCase() === target.toLowerCase()) throw error(400, 'Select another account');
   return transaction(async client => {
     const authorization = await client.query('SELECT category_id FROM user_details WHERE user_id=$1', [actor]);
@@ -287,5 +309,5 @@ async function retry(id, actor) {
 
 module.exports = {
   administratorRequest, cancellationDeadline, confirm, error, operationalQueue, receiptForConfirmation, receiptOperation, retry, start,
-  transaction, unseal, verify, workerConfigured,
+  transaction, unseal, verify, verifyStorage, workerConfigured,
 };
