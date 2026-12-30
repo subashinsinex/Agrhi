@@ -133,7 +133,7 @@
 .retail-record-location svg { flex: none; margin-top: 2px; }
 .retail-record-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 5px 8px; }
 .retail-workspace .retail-edit { position: relative; z-index: 1; min-height: 34px; padding: 4px 8px; }
-.retail-tag { justify-self: end; padding: 4px 8px; border-radius: 6px; font-size: .72rem; font-weight: 650; line-height: 1.2; }
+.retail-tag { justify-self: end; padding: 4px 8px; border-radius: 6px; font-size: 0.75rem; font-weight: 650; line-height: 1.2; }
 .retail-tag.tag-positive { background: #e4efdc; color: #24523b; }
 .retail-tag.tag-pending { background: #f8ead2; color: #795013; }
 .retail-tag.tag-neutral { background: #edf0eb; color: #46564c; }
@@ -168,7 +168,7 @@
 .retail-back { display: inline-flex; align-items: center; justify-self: start; gap: 6px; min-height: 36px; padding: 4px; border: 0; border-radius: 5px; background: transparent; color: var(--ops-primary); font-size: .8rem; font-weight: 650; cursor: pointer; }
 .retail-back:hover { text-decoration: underline; text-underline-offset: 3px; }
 .retail-shop-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(115px, 100%), 1fr)); gap: 8px 14px; }
-.retail-shop-details dt { color: var(--ops-muted); font-size: .73rem; }
+.retail-shop-details dt { color: var(--ops-muted); font-size: 0.75rem; }
 .retail-shop-details dd { font-size: .83rem; font-weight: 600; }
 .retail-inventory, .retail-product-editor { padding: 15px 16px; }
 .retail-catalog-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -255,7 +255,7 @@
   .retail-metric { padding-inline: 8px; }
   .retail-metric:first-child { padding-inline-start: 0; }
   .retail-metric svg { display: none; }
-  .retail-metric dt { font-size: .71rem; }
+  .retail-metric dt { font-size: 0.75rem; }
   .retail-create-actions > button { flex: 1 1 auto; }
   .retail-product-editor .ag-form-grid { grid-template-columns: minmax(0, 1fr); }
   .retail-record-identity .admin-record-title { min-height: 32px; }

@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 
 import { SERVER_ADDR } from "../constant";
+import ModalDialog from "./ModalDialog";
 
 // --- CONFIGURATION & THEME HELPERS ---
 
@@ -317,7 +318,7 @@ const UserManage = () => {
     }
 
     .ag-wrapper {
-      min-height: 100vh;
+      min-height: 100dvh;
       background: transparent; /* Show Three.js background */
       font-family: var(--ops-font);
       padding: 30px;
@@ -416,7 +417,7 @@ const UserManage = () => {
       color: var(--ag-leaf);
     }
 
-    .ag-stat-info h4 { margin: 0; font-size: 0.85rem; color: var(--ag-sage); text-transform: uppercase; }
+    .ag-stat-info h4 { margin: 0; font-size: 0.8rem; font-weight: 600; color: var(--ag-sage); }
     .ag-stat-info h2 { margin: 0; font-size: 1.6rem; font-weight: 700; }
 
     .ag-user-dialog {
@@ -557,7 +558,7 @@ const UserManage = () => {
     }
 
     .ag-badge {
-      font-size: 0.7rem;
+      font-size: 0.75rem;
       padding: 4px 12px;
       border-radius: 50px;
       font-weight: 700;
@@ -594,7 +595,7 @@ const UserManage = () => {
 
     .btn-edit { background: var(--ag-sand); color: var(--ag-forest); }
     .btn-edit:hover { background: var(--ag-clay); }
-    .btn-delete { background: #FFF5F5; color: #E53E3E; }
+    .btn-delete { background: #FFF5F5; color: #b42318; }
     .btn-delete:hover { background: #FED7D7; }
 
     /* Modals */
@@ -684,7 +685,7 @@ const UserManage = () => {
           </div>
         </div>
         <div className="ag-stat-card">
-          <div className="ag-stat-icon" style={{ color: "#4CAF50" }}>
+          <div className="ag-stat-icon">
             <Leaf size={22} />
           </div>
           <div className="ag-stat-info">
@@ -693,7 +694,7 @@ const UserManage = () => {
           </div>
         </div>
         <div className="ag-stat-card">
-          <div className="ag-stat-icon" style={{ color: "#2E7D32" }}>
+          <div className="ag-stat-icon">
             <Sprout size={22} />
           </div>
           <div className="ag-stat-info">
@@ -702,7 +703,7 @@ const UserManage = () => {
           </div>
         </div>
         <div className="ag-stat-card">
-          <div className="ag-stat-icon" style={{ color: "#1B3C35" }}>
+          <div className="ag-stat-icon">
             <ShieldCheck size={22} />
           </div>
           <div className="ag-stat-info">
@@ -711,7 +712,7 @@ const UserManage = () => {
           </div>
         </div>
         <div className="ag-stat-card">
-          <div className="ag-stat-icon" style={{ color: "#7B1FA2" }}>
+          <div className="ag-stat-icon">
             <ShoppingBag size={22} />
           </div>
           <div className="ag-stat-info">
@@ -720,7 +721,7 @@ const UserManage = () => {
           </div>
         </div>
         <div className="ag-stat-card">
-          <div className="ag-stat-icon" style={{ color: "#FF9800" }}>
+          <div className="ag-stat-icon">
             <User size={22} />
           </div>
           <div className="ag-stat-info">
@@ -732,12 +733,12 @@ const UserManage = () => {
 
       {/* Feedback Messages */}
       {statusMsg && (
-        <div className="ag-alert success">
+        <div className="ag-alert success" role="status">
           <CheckCircle size={20} /> {statusMsg}
         </div>
       )}
       {errorMsg && (
-        <div className="ag-alert error">
+        <div className="ag-alert error" role="alert">
           <AlertCircle size={20} /> {errorMsg}
         </div>
       )}
@@ -914,12 +915,12 @@ const UserManage = () => {
 
       {/* Minimal Confirmation Modal */}
       {isConfirmOpen && (
-        <div className="ag-overlay">
+        <ModalDialog className="ag-overlay" aria-labelledby="user-delete-title" onClose={() => setIsConfirmOpen(false)}>
           <div className="ag-modal">
             <div
               style={{
                 background: "#FFF5F5",
-                color: "#E53E3E",
+                color: "#b42318",
                 width: "60px",
                 height: "60px",
                 borderRadius: "50%",
@@ -931,7 +932,7 @@ const UserManage = () => {
             >
               <AlertCircle size={30} />
             </div>
-            <h2 style={{ margin: "0 0 10px 0" }}>Remove Member?</h2>
+            <h2 id="user-delete-title" style={{ margin: "0 0 10px 0" }}>Remove Member?</h2>
             <p style={{ color: "#666", marginBottom: "30px" }}>
               Are you sure you want to delete{" "}
               <strong>{userToDelete?.name}</strong>? This will permanently
@@ -940,7 +941,7 @@ const UserManage = () => {
             <div style={{ display: "flex", gap: "12px" }}>
               <button
                 className="btn-ag"
-                style={{ flex: 1, background: "#E53E3E" }}
+                style={{ flex: 1, background: "#b42318" }}
                 onClick={async () => {
                   try {
                     const response = await axiosInstance.delete(
@@ -969,13 +970,14 @@ const UserManage = () => {
                   color: "#333",
                   boxShadow: "none",
                 }}
+                data-autofocus=""
                 onClick={() => setIsConfirmOpen(false)}
               >
                 Keep Profile
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

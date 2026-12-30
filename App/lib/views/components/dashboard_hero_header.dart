@@ -1,15 +1,14 @@
-import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:flutter/material.dart';
 
 class DashboardHeroHeader extends StatelessWidget {
   const DashboardHeroHeader({
     super.key,
-    required this.onMenuSelected,
+    required this.onOpenSettings,
     required this.profile,
   });
 
-  final ValueChanged<String>? onMenuSelected;
+  final VoidCallback? onOpenSettings;
   final Widget profile;
 
   @override
@@ -40,49 +39,11 @@ class DashboardHeroHeader extends StatelessWidget {
           ),
         ),
         profile,
-        _DashboardSettingsButton(onSelected: onMenuSelected),
-      ],
-    );
-  }
-}
-
-class _DashboardSettingsButton extends StatelessWidget {
-  final ValueChanged<String>? onSelected;
-
-  const _DashboardSettingsButton({required this.onSelected});
-
-  static const _actions = [
-    ('language', 'Language', Icons.language_outlined),
-    ('notifications', 'Notifications', Icons.notifications_outlined),
-    ('sync', 'Sync', Icons.sync_rounded),
-    ('feedback', 'Feedback', Icons.feedback_outlined),
-    ('about', 'About Us', Icons.info_outline_rounded),
-    ('my_reported_content', 'My reported content', Icons.flag_outlined),
-    ('logout', 'Logout', Icons.logout_rounded),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: 'Open dashboard menu',
-      color: Theme.of(context).colorScheme.surface,
-      constraints: const BoxConstraints(minWidth: 200, maxWidth: 280),
-      position: PopupMenuPosition.under,
-      enabled: onSelected != null,
-      onSelected: onSelected,
-      icon: const Icon(Icons.more_vert_rounded),
-      itemBuilder: (context) => [
-        for (final (value, title, icon) in _actions)
-          PopupMenuItem(
-            value: value,
-            child: Row(
-              children: [
-                Icon(icon, color: AppColors.primaryGreen),
-                const SizedBox(width: 12),
-                Expanded(child: SmartReTranslator(text: title)),
-              ],
-            ),
-          ),
+        IconButton(
+          tooltip: 'Settings',
+          onPressed: onOpenSettings,
+          icon: const Icon(Icons.settings_outlined),
+        ),
       ],
     );
   }

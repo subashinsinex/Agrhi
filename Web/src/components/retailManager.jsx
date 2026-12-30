@@ -703,7 +703,7 @@ const RetailManager = () => {
         authHeader,
       );
       setStatusMsg(
-        `✅ Retailer created! Retailer ID: ${res.data?.retailer_id} for user ${res.data?.phone_number}`,
+        `Retailer created! Retailer ID: ${res.data?.retailer_id} for user ${res.data?.phone_number}`,
       );
       resetAdminForm();
       fetchRetailers();
@@ -713,10 +713,10 @@ const RetailManager = () => {
       // Handle specific backend errors
       if (err?.response?.status === 404) {
         setErrorMsg(
-          `❌ No user found with phone number: ${adminForm.phone_number}`,
+          `No user found with phone number: ${adminForm.phone_number}`,
         );
       } else if (err?.response?.status === 409) {
-        setErrorMsg(`⚠️ A retailer already exists for this phone number.`);
+        setErrorMsg(`A retailer already exists for this phone number.`);
       } else {
         setErrorMsg(msg);
       }
@@ -779,7 +779,7 @@ const RetailManager = () => {
               productForm.stock_qty !== ""
                 ? parseFloat(productForm.stock_qty)
                 : null,
-            description: productForm.description || null,
+            description: productForm.description,
             is_active: productForm.is_active,
           },
           authHeader,

@@ -12,8 +12,8 @@ import {
   CheckCircle,
   AlertCircle,
   Layers,
-  Database,
 } from "lucide-react";
+import ModalDialog from "./ModalDialog";
 
 // API Base configuration
 const apiBase = `${SERVER_ADDR}/api/farmcrop`;
@@ -249,7 +249,7 @@ const Master = () => {
 
     .stat-pill label {
       display: block;
-      font-size: 0.7rem;
+      font-size: 0.75rem;
       text-transform: uppercase;
       font-weight: 700;
       color: var(--ag-sage);
@@ -267,7 +267,10 @@ const Master = () => {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
       gap: 25px;
+      align-items: start;
     }
+
+    .master-empty { margin: 0; padding: 18px 4px; color: var(--ag-sage); font-size: 0.9rem; }
 
     .master-card {
       background: var(--ag-white);
@@ -277,7 +280,7 @@ const Master = () => {
       border: 1px solid rgba(139, 168, 136, 0.1);
       display: flex;
       flex-direction: column;
-      height: 650px;
+      max-height: 650px;
       box-sizing: border-box; /* FIX: Critical for input containment */
       position: relative;
     }
@@ -340,7 +343,6 @@ const Master = () => {
 
     .btn-add:hover {
       background: var(--ag-leaf);
-      transform: translateY(-2px);
     }
 
     .btn-enroll {
@@ -398,7 +400,6 @@ const Master = () => {
 
     .list-item:hover {
       background: #EBE8DE;
-      transform: translateX(4px);
     }
 
     .item-info b {
@@ -414,11 +415,12 @@ const Master = () => {
     }
 
     .btn-delete {
-      color: #E74C3C;
-      background: rgba(231, 76, 60, 0.1);
+      color: #b42318;
+      background: #fdeeec;
       border: none;
-      width: 32px;
-      height: 32px;
+      flex: none;
+      width: 40px;
+      height: 40px;
       border-radius: 8px;
       display: flex;
       align-items: center;
@@ -428,7 +430,7 @@ const Master = () => {
     }
 
     .btn-delete:hover {
-      background: #E74C3C;
+      background: #b42318;
       color: white;
     }
 
@@ -483,7 +485,7 @@ const Master = () => {
           <span>{soilTypes.length}</span>
         </div>
         <div className="stat-pill">
-          <label>irrigation Methods</label>
+          <label>Irrigation methods</label>
           <span>{irrigations.length}</span>
         </div>
         <div className="stat-pill">
@@ -502,12 +504,12 @@ const Master = () => {
 
       {/* Status Messages */}
       {msg && (
-        <div className="ag-alert success">
+        <div className="ag-alert success" role="status">
           <CheckCircle size={20} /> {msg}
         </div>
       )}
       {errorMsg && (
-        <div className="ag-alert error">
+        <div className="ag-alert error" role="alert">
           <AlertCircle size={20} /> {errorMsg}
         </div>
       )}
@@ -517,21 +519,23 @@ const Master = () => {
         {/* SOIL TYPES CARD */}
         <div className="master-card">
           <div className="card-title">
-            <Zap size={22} color="#F1C40F" /> Soil Types
+            <Zap size={22} /> Soil Types
           </div>
-          <div className="master-form">
+          <form className="master-form" onSubmit={(event) => { event.preventDefault(); handleAdd("soil"); }}>
             <input
               className="master-input"
               name="soilType"
+              aria-label="New soil type"
               value={form.soilType}
               onChange={handleChange}
               placeholder="Alluvial, Black..."
             />
-            <button className="btn-add" onClick={() => handleAdd("soil")}>
+            <button className="btn-add" type="submit" aria-label="Add soil type" title="Add soil type">
               <Plus size={20} />
             </button>
-          </div>
+          </form>
           <div className="master-list">
+            {soilTypes.length === 0 && <p className="master-empty">No soil types yet. Add the first one above.</p>}
             {soilTypes.map((s) => (
               <div className="list-item" key={s.soil_type_id}>
                 <div className="item-info">
@@ -539,6 +543,9 @@ const Master = () => {
                 </div>
                 <button
                   className="btn-delete"
+                  type="button"
+                  aria-label={`Delete ${s.name}`}
+                  title="Delete"
                   onClick={() => openDeleteModal("soil", s.soil_type_id)}
                 >
                   <Trash2 size={16} />
@@ -551,21 +558,23 @@ const Master = () => {
         {/* IRRIGATION CARD */}
         <div className="master-card">
           <div className="card-title">
-            <Droplets size={22} color="#3498DB" /> Irrigation Methods
+            <Droplets size={22} /> Irrigation Methods
           </div>
-          <div className="master-form">
+          <form className="master-form" onSubmit={(event) => { event.preventDefault(); handleAdd("irrigation"); }}>
             <input
               className="master-input"
               name="irrigation"
+              aria-label="New irrigation method"
               value={form.irrigation}
               onChange={handleChange}
               placeholder="Drip, Sprinkler..."
             />
-            <button className="btn-add" onClick={() => handleAdd("irrigation")}>
+            <button className="btn-add" type="submit" aria-label="Add irrigation method" title="Add irrigation method">
               <Plus size={20} />
             </button>
-          </div>
+          </form>
           <div className="master-list">
+            {irrigations.length === 0 && <p className="master-empty">No irrigation methods yet. Add the first one above.</p>}
             {irrigations.map((i) => (
               <div className="list-item" key={i.irrigation_id}>
                 <div className="item-info">
@@ -573,6 +582,9 @@ const Master = () => {
                 </div>
                 <button
                   className="btn-delete"
+                  type="button"
+                  aria-label={`Delete ${i.method_name}`}
+                  title="Delete"
                   onClick={() => openDeleteModal("irrigation", i.irrigation_id)}
                 >
                   <Trash2 size={16} />
@@ -585,21 +597,23 @@ const Master = () => {
         {/* WATER SOURCES CARD */}
         <div className="master-card">
           <div className="card-title">
-            <Sun size={22} color="#E67E22" /> Water Sources
+            <Sun size={22} /> Water Sources
           </div>
-          <div className="master-form">
+          <form className="master-form" onSubmit={(event) => { event.preventDefault(); handleAdd("water"); }}>
             <input
               className="master-input"
               name="waterSource"
+              aria-label="New water source"
               value={form.waterSource}
               onChange={handleChange}
               placeholder="Well, Canal..."
             />
-            <button className="btn-add" onClick={() => handleAdd("water")}>
+            <button className="btn-add" type="submit" aria-label="Add water source" title="Add water source">
               <Plus size={20} />
             </button>
-          </div>
+          </form>
           <div className="master-list">
+            {waterSources.length === 0 && <p className="master-empty">No water sources yet. Add the first one above.</p>}
             {waterSources.map((w) => (
               <div className="list-item" key={w.water_src_id}>
                 <div className="item-info">
@@ -607,6 +621,9 @@ const Master = () => {
                 </div>
                 <button
                   className="btn-delete"
+                  type="button"
+                  aria-label={`Delete ${w.source}`}
+                  title="Delete"
                   onClick={() => openDeleteModal("water", w.water_src_id)}
                 >
                   <Trash2 size={16} />
@@ -619,21 +636,23 @@ const Master = () => {
         {/* CROP CATEGORIES CARD */}
         <div className="master-card">
           <div className="card-title">
-            <Layers size={22} color="#27AE60" /> Crop Categories
+            <Layers size={22} /> Crop Categories
           </div>
-          <div className="master-form">
+          <form className="master-form" onSubmit={(event) => { event.preventDefault(); handleAdd("crop"); }}>
             <input
               className="master-input"
               name="cropType"
+              aria-label="New crop category"
               value={form.cropType}
               onChange={handleChange}
               placeholder="Cereals, Fruits..."
             />
-            <button className="btn-add" onClick={() => handleAdd("crop")}>
+            <button className="btn-add" type="submit" aria-label="Add crop category" title="Add crop category">
               <Plus size={20} />
             </button>
-          </div>
+          </form>
           <div className="master-list">
+            {cropTypes.length === 0 && <p className="master-empty">No crop categories yet. Add the first one above.</p>}
             {cropTypes.map((c) => (
               <div className="list-item" key={c.crop_type_id}>
                 <div className="item-info">
@@ -641,6 +660,9 @@ const Master = () => {
                 </div>
                 <button
                   className="btn-delete"
+                  type="button"
+                  aria-label={`Delete ${c.name}`}
+                  title="Delete"
                   onClick={() => openDeleteModal("crop", c.crop_type_id)}
                 >
                   <Trash2 size={16} />
@@ -653,29 +675,32 @@ const Master = () => {
         {/* PLANT CATALOG CARD (FIXED) */}
         <div className="master-card">
           <div className="card-title">
-            <Sprout size={22} color="#1B3C35" /> Plant Catalog
+            <Sprout size={22} /> Plant Catalog
           </div>
 
-          <div
+          <form
             className="master-form"
+            onSubmit={(event) => { event.preventDefault(); handleAdd("plant"); }}
             style={{ flexDirection: "column", gap: "8px" }}
           >
             <input
               className="master-input"
               name="plantName"
+              aria-label="Plant name"
               value={form.plantName}
               onChange={handleChange}
-              placeholder="Plant Name (e.g. Wheat)"
+              placeholder="Plant name, e.g. Wheat"
             />
 
             <div style={{ display: "flex", gap: "8px", width: "100%" }}>
               <select
                 className="master-input"
                 name="plantCropType"
+                aria-label="Plant category"
                 value={form.plantCropType}
                 onChange={handleChange}
               >
-                <option value="">Select Category</option>
+                <option value="">Select category</option>
                 {cropTypes.map((ct) => (
                   <option key={ct.crop_type_id} value={ct.crop_type_id}>
                     {ct.name}
@@ -686,10 +711,11 @@ const Master = () => {
               <select
                 className="master-input"
                 name="plantWaterReq"
+                aria-label="Water requirement"
                 value={form.plantWaterReq}
                 onChange={handleChange}
               >
-                <option value="">Water Req</option>
+                <option value="">Water need</option>
                 {["Low", "Medium", "High"].map((r) => (
                   <option key={r} value={r}>
                     {r}
@@ -698,10 +724,10 @@ const Master = () => {
               </select>
             </div>
 
-            <button className="btn-enroll" onClick={() => handleAdd("plant")}>
+            <button className="btn-enroll" type="submit">
               Add plant
             </button>
-          </div>
+          </form>
 
           <div className="master-list">
             {plants.length > 0 ? (
@@ -715,6 +741,9 @@ const Master = () => {
                   </div>
                   <button
                     className="btn-delete"
+                    type="button"
+                    aria-label={`Delete ${p.plant_name}`}
+                    title="Delete"
                     onClick={() => openDeleteModal("plant", p.plant_id)}
                   >
                     <Trash2 size={16} />
@@ -722,19 +751,7 @@ const Master = () => {
                 </div>
               ))
             ) : (
-              <div
-                style={{
-                  textAlign: "center",
-                  marginTop: "40px",
-                  color: "#AAA",
-                }}
-              >
-                <Database
-                  size={40}
-                  style={{ opacity: 0.3, marginBottom: "10px" }}
-                />
-                <p>No plants discovered</p>
-              </div>
+              <p className="master-empty">No plants yet. Add the first one above.</p>
             )}
           </div>
         </div>
@@ -742,26 +759,26 @@ const Master = () => {
 
       {/* DELETION MODAL */}
       {isConfirmOpen && (
-        <div className="modal-overlay">
+        <ModalDialog className="modal-overlay" aria-labelledby="master-delete-title" onClose={() => setIsConfirmOpen(false)}>
           <div className="modal-box">
             <div
               style={{
                 background: "#FDECEA",
-                color: "#E74C3C",
+                color: "#b42318",
                 width: "60px",
                 height: "60px",
                 borderRadius: "50%",
                 display: "flex",
                 alignItems: "center",
-                justifycontent: "center",
+                justifyContent: "center",
                 margin: "0 auto 20px",
               }}
             >
               <AlertCircle size={32} />
             </div>
-            <h3 style={{ margin: "0 0 10px 0", fontSize: "1.5rem" }}>
-              delete Record?
-            </h3>
+            <h2 id="master-delete-title" style={{ margin: "0 0 10px 0", fontSize: "1.5rem" }}>
+              Delete record?
+            </h2>
             <p style={{ color: "#666", marginBottom: "30px" }}>
               This action will permanently remove this entry from the master
               database. This cannot be undone.
@@ -769,7 +786,7 @@ const Master = () => {
             <div style={{ display: "flex", gap: "12px" }}>
               <button
                 className="btn-enroll"
-                style={{ background: "#E74C3C", margin: 0 }}
+                style={{ background: "#b42318", margin: 0 }}
                 onClick={confirmDelete}
               >
                 Confirm Delete
@@ -777,13 +794,14 @@ const Master = () => {
               <button
                 className="btn-enroll"
                 style={{ background: "#F0F0F0", color: "#333", margin: 0 }}
+                data-autofocus=""
                 onClick={() => setIsConfirmOpen(false)}
               >
                 Cancel
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

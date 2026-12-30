@@ -461,7 +461,9 @@ class _SubsidyScreenState extends State<SubsidyScreen> {
                 height: 18,
                 child: CircularProgressIndicator(
                   strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                    AppColors.primaryGreen,
+                  ),
                 ),
               ),
             ),
@@ -503,14 +505,7 @@ class SubsidySearchSection extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white.withOpacity(0.96),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withOpacity(0.55)),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primaryGreen.withOpacity(0.07),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
+        border: Border.all(color: AppColors.outline),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -638,9 +633,10 @@ class SubsidyCard extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 12),
       child: Material(
         color: Colors.white.withOpacity(0.96),
-        elevation: 1.5,
-        shadowColor: Colors.black.withOpacity(0.06),
-        borderRadius: BorderRadius.circular(20),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: AppColors.outline),
+        ),
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(20),
@@ -728,12 +724,12 @@ class SubsidyCard extends StatelessWidget {
                                 color: Colors.orange.withOpacity(0.10),
                                 borderRadius: BorderRadius.circular(999),
                               ),
-                              child: const Text(
-                                'Official link',
+                              child: const SmartReTranslator(
+                                text: 'Official link',
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 12.5,
                                   fontWeight: FontWeight.w700,
-                                  color: Colors.orange,
+                                  color: AppColors.warningText,
                                 ),
                               ),
                             ),
@@ -899,14 +895,7 @@ class SubsidyErrorView extends StatelessWidget {
           decoration: BoxDecoration(
             color: Colors.white.withOpacity(0.96),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: Colors.white.withOpacity(0.55)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.05),
-                blurRadius: 18,
-                offset: const Offset(0, 8),
-              ),
-            ],
+            border: Border.all(color: AppColors.outline),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1000,14 +989,7 @@ class SubsidyEmptyView extends StatelessWidget {
           decoration: BoxDecoration(
             color: Colors.white.withOpacity(0.96),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: Colors.white.withOpacity(0.55)),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.04),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
+            border: Border.all(color: AppColors.outline),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1118,11 +1100,7 @@ Future<void> _openOfficialLink(BuildContext context, String url) async {
           ),
           content: const SmartReTranslator(
             text: 'Do you want to open the link in your browser?',
-            style: TextStyle(
-              fontSize: 15,
-              height: 1.45,
-              color: Colors.black87,
-            ),
+            style: TextStyle(fontSize: 15, height: 1.45, color: Colors.black87),
           ),
           actions: [
             TextButton(
@@ -1164,9 +1142,7 @@ Future<void> _openOfficialLink(BuildContext context, String url) async {
         ),
         backgroundColor: Colors.red[700],
         behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(10),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
       ),
     );
   }
@@ -1307,13 +1283,6 @@ class _DetailHeader extends StatelessWidget {
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: AppColors.primaryGreen.withOpacity(0.18),
-            blurRadius: 22,
-            offset: const Offset(0, 10),
-          ),
-        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1363,14 +1332,7 @@ class _DetailSectionCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: Colors.white.withOpacity(0.96),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withOpacity(0.55)),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
+        border: Border.all(color: AppColors.outline),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

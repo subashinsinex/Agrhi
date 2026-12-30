@@ -3,10 +3,10 @@ import 'package:agrhi/core/utils/constants.dart';
 import 'package:flutter/material.dart';
 
 abstract final class MarketplaceStyle {
-  static const canvas = Color(0xFFF3F5EF);
+  static const canvas = AppColors.canvas;
   static const ink = Color(0xFF183B2B);
-  static const muted = Color(0xFF465649);
-  static const border = Color(0xFFDCE4D8);
+  static const muted = AppColors.textMuted;
+  static const border = AppColors.outline;
   static const tint = Color(0xFFE9F0E5);
 
   static const panelShape = RoundedRectangleBorder(

@@ -42,8 +42,6 @@
 .admin-view-toggle button[aria-pressed="true"] { border-color: var(--ops-primary, #23593f); background: var(--ops-primary, #23593f); color: #fff; }
 .admin-view-toggle button svg { width: 15px; height: 15px; flex: none; }
 
-.admin-dashboard-hero + .admin-record-toolbar { margin-top: 24px; }
-.admin-main .admin-dashboard-groups.admin-records { margin-top: 0; }
 .admin-records:not(table) { container-type: inline-size; min-width: 0; }
 .admin-records:not(table)[data-view="list"] { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .admin-records > :is(.ag-card, .report-card, .farm-card, .subsidy-card, .disease-card, .feedback-row, .cm-card, .master-card) {
@@ -59,7 +57,8 @@
 
 .admin-record-title {
   display: inline;
-  padding: 0;
+  margin: -9px 0; /* Offsets the padding, which only enlarges the tap area. */
+  padding: 9px 0;
   border: 0;
   background: transparent;
   color: inherit;

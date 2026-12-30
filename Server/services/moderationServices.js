@@ -70,7 +70,15 @@ async function submitReport({ reporterId, contentType, contentId, reason, descri
     const settings = (await client.query('SELECT * FROM moderation_settings WHERE setting_key=$1', ['default'])).rows[0];
     const count = Number((await client.query('SELECT count(DISTINCT reporter_id)::int AS count FROM content_reports WHERE content_type=$1 AND content_id=$2', [contentType,String(contentId)])).rows[0].count);
     const priority = count >= settings.critical_threshold ? 'critical' : count >= settings.high_priority_threshold ? 'high' : 'normal';
-    const status = count >= settings.auto_hide_threshold ? 'hidden' : 'visible';
+    // Reports an administrator already weighed when restoring do not count again.
+    await client.query('SELECT 1 FROM content_moderation WHERE content_type=$1 AND content_id=$2 FOR UPDATE',[contentType,String(contentId)]);
+    const unreviewed = Number((await client.query(
+      `SELECT count(DISTINCT reporter_id)::int AS count FROM content_reports
+       WHERE content_type=$1 AND content_id=$2 AND created_at > COALESCE((
+         SELECT max(a.created_at) FROM moderation_actions a JOIN content_moderation m ON m.id=a.moderation_id
+         WHERE m.content_type=$1 AND m.content_id=$2 AND a.action='restore'), '-infinity')`,
+      [contentType,String(contentId)])).rows[0].count);
+    const status = unreviewed >= settings.auto_hide_threshold ? 'hidden' : 'visible';
     const mod = await client.query(
       `INSERT INTO content_moderation(content_type,content_id,content_owner_id,status,priority,report_count)
        VALUES($1,$2,$3::uuid,$4,$5,$6)
@@ -80,7 +88,7 @@ async function submitReport({ reporterId, contentType, contentId, reason, descri
          reviewed_by=NULL,
          reviewed_at=NULL,
          priority=CASE WHEN content_moderation.status='visible' OR content_moderation.status='hidden' THEN EXCLUDED.priority ELSE content_moderation.priority END,
-         status=CASE WHEN content_moderation.status IN ('visible','hidden') THEN EXCLUDED.status ELSE content_moderation.status END,
+         status=CASE WHEN content_moderation.status='visible' THEN EXCLUDED.status ELSE content_moderation.status END,
          updated_at=NOW() RETURNING status,priority,report_count`,
       [contentType,String(contentId),target.owner_id,status,priority,count],
     );
@@ -193,9 +201,19 @@ async function updateSettings({ adminId, highPriorityThreshold, autoHideThreshol
       `UPDATE content_moderation m SET
          report_count=c.report_count,
          priority=CASE WHEN c.report_count >= $3 THEN 'critical' WHEN c.report_count >= $1 THEN 'high' ELSE 'normal' END,
-         status=CASE WHEN c.report_count >= $2 THEN 'hidden' ELSE 'visible' END,
+         status=CASE WHEN c.decision='hide' OR c.unreviewed >= $2 THEN 'hidden' ELSE 'visible' END,
          updated_at=NOW()
-       FROM (SELECT content_type,content_id,count(DISTINCT reporter_id)::int AS report_count FROM content_reports GROUP BY content_type,content_id) c
+       FROM (
+         SELECT r.content_type,r.content_id,d.action AS decision,count(DISTINCT r.reporter_id)::int AS report_count,
+           (count(DISTINCT r.reporter_id) FILTER (WHERE d.action IS DISTINCT FROM 'restore' OR r.created_at > d.created_at))::int AS unreviewed
+         FROM content_reports r
+         JOIN content_moderation cm ON cm.content_type=r.content_type AND cm.content_id=r.content_id
+         LEFT JOIN LATERAL (
+           SELECT action,created_at FROM moderation_actions
+           WHERE moderation_id=cm.id AND action IN ('hide','restore') ORDER BY created_at DESC LIMIT 1
+         ) d ON TRUE
+         GROUP BY r.content_type,r.content_id,d.action
+       ) c
        WHERE m.content_type=c.content_type AND m.content_id=c.content_id AND m.status IN ('visible','hidden')`, values);
     await client.query('COMMIT'); return result.rows[0];
   } catch(e){await client.query('ROLLBACK');throw e} finally{client.release()}

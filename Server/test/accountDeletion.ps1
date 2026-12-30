@@ -20,7 +20,7 @@ try {
     }
     foreach($file in 'services/accountDeletionWorker.js','services/accountDeletionServices.js','services/loginServices.js',
       'services/accountRoles.js','services/credentialBinding.js','services/forgotPasswordService.js','middleware/jwtChecker.js','middleware/adminChecker.js',
-      'services/developerServices.js','services/userSafetyServices.js','services/moderationServices.js','routes/visitorAnalyticsRoutes.js',
+      'services/developerServices.js','services/userSafetyServices.js','services/moderationServices.js','services/retailManagementServices.js','services/termsServices.js','routes/visitorAnalyticsRoutes.js',
       'routes/accountDeletionRoutes.js','test/accountDeletion.test.js','test/accountDeletion.fixture.sql') {
       Copy-Item -LiteralPath (Join-Path $source $file) -Destination (Join-Path $server $file)
     }

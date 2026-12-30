@@ -18,6 +18,7 @@ import {
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
 import "./feedback.css";
+import ModalDialog from "./ModalDialog";
 
 const apiBase = `${SERVER_ADDR}/api/feedback`;
 const STATUS_OPTIONS = ["not viewed", "viewed", "responsed", "solved"];
@@ -156,6 +157,8 @@ function Feedback() {
     }
   };
 
+  const toastMessage = toast && <div className={`feedback-toast ${toast.type === "error" ? "error" : ""}`} role="status">{toast.type === "error" ? <AlertCircle size={17} /> : <CheckCircle2 size={17} />}{toast.text}</div>;
+
   return (
     <section className="feedback-page">
       <header className="feedback-header">
@@ -253,8 +256,8 @@ function Feedback() {
       )}
 
       {selected && (
-        <div className="feedback-overlay" onMouseDown={(event) => event.target === event.currentTarget && setSelected(null)}>
-          <section className="feedback-dialog" role="dialog" aria-modal="true" aria-labelledby="feedback-dialog-title">
+        <ModalDialog className="feedback-overlay" aria-labelledby="feedback-dialog-title" dismissOnBackdrop onClose={() => setSelected(null)}>
+          <section className="feedback-dialog">
             <header className="feedback-dialog-header">
               <div><p className="feedback-eyebrow">MESSAGE DETAILS</p><h2 id="feedback-dialog-title">{moderationReference(selected.message) ? "Moderation review request" : "User feedback"}</h2></div>
               <button className="feedback-icon-button" aria-label="Close" onClick={() => setSelected(null)}><X size={20} /></button>
@@ -294,12 +297,13 @@ function Feedback() {
               </form>
             </div>
           </section>
-        </div>
+          {toastMessage}
+        </ModalDialog>
       )}
 
       {deleting && (
-        <div className="feedback-overlay" onMouseDown={(event) => event.target === event.currentTarget && setDeleting(null)}>
-          <section className="feedback-confirm" role="alertdialog" aria-modal="true" aria-labelledby="delete-feedback-title">
+        <ModalDialog className="feedback-overlay" role="alertdialog" aria-labelledby="delete-feedback-title" dismissOnBackdrop onClose={() => setDeleting(null)}>
+          <section className="feedback-confirm">
             <span className="feedback-confirm-icon"><Trash2 size={22} /></span>
             <h2 id="delete-feedback-title">Delete this message?</h2>
             <p>This will permanently remove the feedback and its reply history.</p>
@@ -308,10 +312,12 @@ function Feedback() {
               <button className="feedback-button delete" onClick={deleteFeedback}>Delete message</button>
             </div>
           </section>
-        </div>
+          {toastMessage}
+        </ModalDialog>
       )}
 
-      {toast && <div className={`feedback-toast ${toast.type === "error" ? "error" : ""}`} role="status">{toast.type === "error" ? <AlertCircle size={17} /> : <CheckCircle2 size={17} />}{toast.text}</div>}
+      {/* An open dialog covers the page, so the toast moves inside it. */}
+      {!selected && !deleting && toastMessage}
     </section>
   );
 }

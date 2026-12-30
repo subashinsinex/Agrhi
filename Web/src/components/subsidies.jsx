@@ -5,6 +5,7 @@ import { Search, Plus, Trash2, Edit, ExternalLink, MapPin } from "lucide-react";
 
 // NOTE: This constant is assumed to be defined externally, keeping it here for context.
 import { SERVER_ADDR } from "../constant";
+import ModalDialog from "./ModalDialog";
 
 const apiBase = `${SERVER_ADDR}/api/subsidies`;
 const emptyForm = {
@@ -242,7 +243,7 @@ const Subsidies = () => {
       font-family: var(--ops-font);
       padding: 30px;
       background: transparent; /* Transparent to show Three.js background */
-      min-height: 100vh;
+      min-height: 100dvh;
     }
 
     /* Header & Controls */
@@ -390,10 +391,7 @@ const Subsidies = () => {
     /* Form & Detail Modals */
     .modal-overlay, .delete-modal-overlay {
       position: fixed;
-      top: 0;
-      left: 0;
-      width: 100vw;
-      height: 100vh;
+      inset: 0;
       background: rgba(0, 0, 0, 0.5);
       display: flex;
       align-items: center;
@@ -408,6 +406,8 @@ const Subsidies = () => {
       box-shadow: 0 5px 25px rgba(0,0,0,0.4);
       max-width: 600px;
       width: 90%;
+      max-height: 90dvh;
+      overflow-y: auto;
       animation: fadeIn 0.3s;
       position: relative;
     }
@@ -441,7 +441,7 @@ const Subsidies = () => {
       font-size: 1.5rem;
       font-weight: 700;
       color: #1a202c;
-      margin-bottom: 20px;
+      margin: 0 0 20px;
     }
     .form-group {
       margin-bottom: 15px;
@@ -515,7 +515,7 @@ const Subsidies = () => {
     }
 
     /* Delete Modal Specifics */
-    .delete-modal-content h3 {
+    .delete-modal-content h2 {
       font-size: 1.5rem;
       color: #ef4444;
       margin-top: 0;
@@ -556,12 +556,10 @@ const Subsidies = () => {
     }
   `;
 
-  // --- Detail Modal Component ---
-  // Updated to receive and use 'subsidy.name' directly
-  const DetailModal = ({ subsidy, onClose, onEdit, onDelete }) => (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal detail-modal" onClick={(e) => e.stopPropagation()}>
-        <div className="modal-title">{subsidy.title}</div>
+  const renderDetailModal = ({ subsidy, onClose, onEdit, onDelete }) => (
+    <ModalDialog className="modal-overlay" aria-labelledby="subsidy-detail-title" dismissOnBackdrop onClose={onClose}>
+      <div className="modal detail-modal">
+        <h2 id="subsidy-detail-title" className="modal-title">{subsidy.title}</h2>
 
         <div className="detail-modal-info">
           <div className="info-block">
@@ -636,7 +634,7 @@ const Subsidies = () => {
           </div>
         </div>
       </div>
-    </div>
+    </ModalDialog>
   );
 
   return (
@@ -663,8 +661,8 @@ const Subsidies = () => {
       </div>
 
       {/* Status Messages */}
-      {msg && <div className="status-msg">{msg}</div>}
-      {errorMsg && <div className="error-msg">{errorMsg}</div>}
+      {msg && <div className="status-msg" role="status">{msg}</div>}
+      {errorMsg && <div className="error-msg" role="alert">{errorMsg}</div>}
 
       <RecordViewBar title="Subsidy programmes" count={filteredSubs.length} view={view} onChange={setView}>
         <label className="admin-product-sort">
@@ -730,23 +728,20 @@ const Subsidies = () => {
       </div>
 
       {/* Detail Modal */}
-      {selectedSubsidy && (
-        <DetailModal
-          subsidy={selectedSubsidy}
-          onClose={closeDetailModal}
-          onEdit={openEditForm}
-          onDelete={handleDeleteClick}
-          // Removed getStateName prop
-        />
-      )}
+      {selectedSubsidy && renderDetailModal({
+        subsidy: selectedSubsidy,
+        onClose: closeDetailModal,
+        onEdit: openEditForm,
+        onDelete: handleDeleteClick,
+      })}
 
       {/* Add/Edit Subsidy Modal */}
       {showForm && (
-        <div className="modal-overlay">
+        <ModalDialog className="modal-overlay" aria-labelledby="subsidy-form-title" onClose={() => resetForm(false)}>
           <div className="modal">
-            <div className="modal-title">
+            <h2 id="subsidy-form-title" className="modal-title">
               {formEdit ? "Edit Subsidy" : "Add New Subsidy"}
-            </div>
+            </h2>
             <form onSubmit={handleSubmit} autoComplete="off">
               {/* ID Input Field - Required, Read-Only if editing */}
               {formEdit && (
@@ -849,14 +844,14 @@ const Subsidies = () => {
               </div>
             </form>
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       {/* Delete Confirmation Modal */}
       {isConfirmOpen && subsidyToDelete && (
-        <div className="delete-modal-overlay">
+        <ModalDialog className="delete-modal-overlay" aria-labelledby="subsidy-archive-title" onClose={cancelDelete}>
           <div className="modal delete-modal-content">
-            <h3>Archive subsidy?</h3>
+            <h2 id="subsidy-archive-title">Archive subsidy?</h2>
             <p>
               Archiving hides <strong>{subsidyToDelete.title}</strong> from farmers. You can restore it from the archived catalogue.
             </p>
@@ -869,7 +864,7 @@ const Subsidies = () => {
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

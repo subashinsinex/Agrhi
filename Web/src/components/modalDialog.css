@@ -1,0 +1,20 @@
+/* Zero-specificity reset of the browser's dialog box, so each screen's own overlay class wins. */
+:where(dialog[data-modal-dialog]) {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  overscroll-behavior: contain;
+}
+
+/* The dialog itself paints the overlay. */
+dialog[data-modal-dialog]::backdrop { background: none; }
+
+@media print {
+  dialog[data-modal-dialog] { height: auto; overflow: visible; }
+}

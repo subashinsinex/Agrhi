@@ -19,12 +19,13 @@ import {
 } from "react-icons/fa";
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
+import ModalDialog from "./ModalDialog";
 
 // --- THEME CONSTANTS ---
 const COLORS = {
-  primary: "rgba(5, 82, 25, 1)", // Forest Green
-  primaryDark: "#1B5E20",
-  secondary: "#81C784", // Light Green
+  primary: "var(--ops-primary)",
+  primaryDark: "#174532",
+  secondary: "#5a8f6d",
   accent: "#FFA000", // Harvest Gold (for alerts/highlights)
   bg: "#F4F7F4", // Minty Off-White
   cardBg: "var(--ops-surface)",
@@ -33,7 +34,7 @@ const COLORS = {
   border: "var(--ops-line)",
   danger: "#D32F2F",
   successBg: "var(--ops-tint)",
-  successText: "#2E7D32",
+  successText: "var(--ops-primary)",
 };
 
 // --- STYLES OBJECT ---
@@ -51,7 +52,7 @@ const styles = {
     alignItems: "center",
     flexWrap: "wrap",
     gap: 20,
-    marginBottom: 40,
+    marginBottom: 20,
   },
   controlsBlock: {
     display: "flex",
@@ -59,13 +60,12 @@ const styles = {
     alignItems: "center",
   },
   searchBar: {
-    background: "#fff",
-    borderRadius: "12px",
-    padding: "10px 20px",
+    background: COLORS.cardBg,
+    borderRadius: 8,
+    padding: "9px 14px",
     display: "flex",
     alignItems: "center",
     gap: 12,
-    boxShadow: "0 4px 15px rgba(0,0,0,0.05)",
     width: 300,
     border: `1px solid ${COLORS.border}`,
   },
@@ -77,73 +77,70 @@ const styles = {
     color: COLORS.text,
   },
   primaryBtn: {
-    background: `linear-gradient(135deg, ${COLORS.primary} 0%, ${COLORS.primaryDark} 100%)`,
+    background: COLORS.primary,
     color: "#fff",
     border: "none",
-    padding: "12px 24px",
-    borderRadius: "12px",
+    padding: "10px 20px",
+    borderRadius: 8,
     display: "flex",
     alignItems: "center",
     gap: 10,
     cursor: "pointer",
     fontWeight: 600,
     fontSize: "0.95rem",
-    boxShadow: "0 4px 15px rgba(46, 125, 50, 0.3)",
-    transition: "transform 0.2s",
+    minHeight: 42,
   },
 
   // Stats Dashboard
   statsRow: {
     display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))",
-    gap: 24,
-    marginBottom: 40,
+    gridTemplateColumns: "repeat(auto-fit, minmax(min(148px, 100%), 1fr))",
+    gap: 12,
+    marginBottom: 22,
   },
   statCard: {
-    background: "#fff",
-    borderRadius: 16,
-    padding: "20px 24px",
+    background: COLORS.cardBg,
+    borderRadius: "var(--ops-radius)",
+    padding: 14,
     display: "flex",
     alignItems: "center",
-    gap: 20,
-    boxShadow: "0 10px 25px rgba(0,0,0,0.04)",
-    border: "1px solid rgba(0,0,0,0.02)",
+    gap: 12,
+    border: `1px solid ${COLORS.border}`,
     position: "relative",
     overflow: "hidden",
   },
   statIconBox: {
-    width: 56,
-    height: 56,
-    borderRadius: 14,
+    flex: "none",
+    width: 36,
+    height: 36,
+    borderRadius: 8,
     display: "flex",
     alignItems: "center",
     justifyContent: "center",
     background: COLORS.successBg,
     color: COLORS.primary,
-    fontSize: "1.5rem",
+    fontSize: "1.1rem",
   },
   statInfo: {
     display: "flex",
     flexDirection: "column",
   },
   statLabel: {
-    fontSize: "0.85rem",
+    fontSize: "0.8rem",
     fontWeight: 600,
     color: COLORS.textLight,
-    textTransform: "uppercase",
-    letterSpacing: "0.5px",
   },
   statValue: {
-    fontSize: "1.8rem",
-    fontWeight: 800,
+    fontSize: "1.5rem",
+    fontWeight: 700,
     color: COLORS.text,
     lineHeight: 1.2,
   },
 
   // Form Section (Add/Edit Farm)
   formPanel: {
-    background: "#fff",
-    borderRadius: 20,
+    background: COLORS.cardBg,
+    borderRadius: "var(--ops-radius)",
     boxShadow: "0 20px 40px rgba(0,0,0,0.08)",
     padding: 32,
     marginBottom: 40,
@@ -193,11 +190,9 @@ const styles = {
 
   // Farm Cards Grid
   farmCard: {
-    background: "#fff",
-    borderRadius: 20,
-    boxShadow: "0 10px 30px rgba(0,0,0,0.06)",
-    transition: "all 0.3s ease",
-    border: "1px solid rgba(0,0,0,0.03)",
+    background: COLORS.cardBg,
+    borderRadius: "var(--ops-radius)",
+    border: `1px solid ${COLORS.border}`,
     overflow: "hidden",
     display: "flex",
     flexDirection: "column",
@@ -225,7 +220,6 @@ const styles = {
     alignItems: "center",
     justifyContent: "center",
     fontSize: "1.2rem",
-    boxShadow: "0 4px 10px rgba(46, 125, 50, 0.4)",
   },
   farmName: {
     fontSize: "1.2rem",
@@ -296,7 +290,7 @@ const styles = {
   modalOverlay: {
     position: "fixed",
     inset: 0,
-    background: "rgba(19, 15, 64, 0.6)", // Darker overlay
+    background: "rgba(16, 41, 30, 0.6)",
     backdropFilter: "blur(4px)",
     display: "flex",
     justifyContent: "center",
@@ -308,7 +302,7 @@ const styles = {
     background: "#fff",
     width: "90%",
     maxWidth: 650,
-    borderRadius: 24,
+    borderRadius: "var(--ops-radius)",
     padding: 30,
     boxShadow: "0 25px 50px rgba(0,0,0,0.25)",
     maxHeight: "85vh",
@@ -322,6 +316,7 @@ const styles = {
     marginBottom: 24,
   },
   modalTitle: {
+    margin: 0,
     fontSize: "1.5rem",
     fontWeight: 700,
     color: COLORS.primaryDark,
@@ -585,8 +580,6 @@ const FarmCrop = () => {
     <div className="admin-farm-module" style={styles.pageWrapper}>
       {/* Global Global CSS Reset/Utilities */}
       <style>{`
-        @import url('https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap');
-        
         * { box-sizing: border-box; }
         
         /* Smooth Scrollbar */
@@ -602,11 +595,6 @@ const FarmCrop = () => {
           box-shadow: 0 0 0 3px rgba(46, 125, 50, 0.15) !important;
           background: #fff !important;
           outline: none;
-        }
-
-        .farm-card:hover {
-          transform: translateY(-5px);
-          box-shadow: 0 20px 40px rgba(0,0,0,0.08) !important;
         }
 
         .ghost-btn:hover {
@@ -943,8 +931,8 @@ const FarmCrop = () => {
           style={{
             textAlign: "center",
             padding: 80,
-            background: "#fff",
-            borderRadius: 20,
+            background: COLORS.cardBg,
+            borderRadius: "var(--ops-radius)",
             border: `2px dashed ${COLORS.border}`,
           }}
         >
@@ -989,6 +977,7 @@ const FarmCrop = () => {
                         borderRadius: 6,
                         fontSize: "0.75rem",
                         fontWeight: 700,
+                        flex: "none",
                       }}
                     >
                       ACTIVE
@@ -999,7 +988,7 @@ const FarmCrop = () => {
                 <div className="admin-farm-card-main" style={styles.farmBody}>
                   <div className="admin-farm-tags" style={styles.tagGrid}>
                     <div style={styles.infoPill}>
-                      <FaMapMarkerAlt color={COLORS.secondary} />
+                      <FaMapMarkerAlt color={COLORS.secondary} aria-hidden="true" />
                       <div
                         style={{
                           overflow: "hidden",
@@ -1007,7 +996,7 @@ const FarmCrop = () => {
                           whiteSpace: "nowrap",
                         }}
                       >
-                        {farm.location}
+                        Survey {farm.survey_number || "N/A"}
                       </div>
                     </div>
                     <div style={styles.infoPill}>
@@ -1107,17 +1096,21 @@ const FarmCrop = () => {
 
       {/* --- CROP HISTORY MODAL --- */}
       {showHistoryModal && selectedFarmForModal && (
-        <div
+        <ModalDialog
           style={styles.modalOverlay}
-          onClick={() => setShowHistoryModal(false)}
+          aria-labelledby="crop-history-title"
+          dismissOnBackdrop
+          onClose={() => setShowHistoryModal(false)}
         >
-          <div style={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+          <div style={styles.modalContent}>
             <div style={styles.modalHeader}>
-              <div style={styles.modalTitle}>
+              <h2 id="crop-history-title" style={styles.modalTitle}>
                 <FaHistory color={COLORS.primary} />
                 History: {selectedFarmForModal.owner_name}
-              </div>
+              </h2>
               <button
+                type="button"
+                aria-label="Close"
                 onClick={() => setShowHistoryModal(false)}
                 style={{
                   background: "none",
@@ -1218,22 +1211,26 @@ const FarmCrop = () => {
               </div>
             )}
           </div>
-        </div>
+        </ModalDialog>
       )}
 
       {/* --- ADD / EDIT CROP MODAL --- */}
       {showCropFormModal && (
-        <div
+        <ModalDialog
           style={styles.modalOverlay}
-          onClick={() => setShowCropFormModal(false)}
+          aria-labelledby="crop-form-title"
+          dismissOnBackdrop
+          onClose={() => setShowCropFormModal(false)}
         >
-          <div style={styles.modalContent} onClick={(e) => e.stopPropagation()}>
+          <div style={styles.modalContent}>
             <div style={styles.modalHeader}>
-              <div style={styles.modalTitle}>
+              <h2 id="crop-form-title" style={styles.modalTitle}>
                 {selectedCropForEdit ? <FaPen /> : <FaPlus />}
                 {selectedCropForEdit ? "Edit Crop Details" : "Add New Crop"}
-              </div>
+              </h2>
               <button
+                type="button"
+                aria-label="Close"
                 onClick={() => setShowCropFormModal(false)}
                 style={{
                   background: "none",
@@ -1352,7 +1349,7 @@ const FarmCrop = () => {
               </div>
             </form>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

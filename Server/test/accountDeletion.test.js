@@ -273,6 +273,83 @@ test("isolated PostgreSQL deletion lifecycle", { skip: !isolated }, async t => {
       assert.equal(state.community_restricted,action==="restrict");
     }
   });
+  await t.test("reports never override an administrator's hide or restore decision", async () => {
+    const moderation = require("../services/moderationServices");
+    const reporters = Array.from({ length: 8 }, () => randomUUID());
+    await db.query("INSERT INTO users_auth(user_id) SELECT unnest($1::uuid[])", [reporters]);
+    const { id } = await one("INSERT INTO community_posts(user_id,content) VALUES($1,'reviewed') RETURNING id", [other]);
+    const limits = (high, hide, critical) => moderation.updateSettings({ adminId: other,
+      highPriorityThreshold: high, autoHideThreshold: hide, criticalThreshold: critical });
+    const report = async () => (await moderation.submitReport({ reporterId: reporters.pop(),
+      contentType: "community_post", contentId: String(id), reason: "spam" })).status;
+    const item = () => one("SELECT id,status,report_count FROM content_moderation WHERE content_id=$1", [String(id)]);
+    const act = async action => moderation.takeAction({ moderationId: (await item()).id, adminId: other, action });
+    try {
+      await limits(2, 3, 9);
+      assert.equal(await report(), "visible");
+      await act("hide");
+      assert.equal(await report(), "hidden", "a report must not publish hidden content");
+      await limits(2, 4, 9);
+      assert.equal((await item()).status, "hidden", "saving thresholds must not publish hidden content");
+
+      assert.equal(await report(), "hidden");
+      await act("restore");
+      await limits(1, 2, 9);
+      assert.equal((await item()).status, "visible", "saving thresholds must not undo a restore");
+      assert.equal(await report(), "visible", "earlier reports were already reviewed");
+      assert.equal(await report(), "hidden", "enough new reports still hide content");
+      assert.equal((await item()).report_count, 5);
+      await limits(2, 3, 9);
+      assert.equal((await item()).status, "visible", "automatic hiding still follows the threshold");
+    } finally {
+      await limits(10, 25, 50);
+      await db.query("DELETE FROM content_moderation WHERE content_id=$1", [String(id)]);
+      await db.query("DELETE FROM content_reports WHERE content_id=$1", [String(id)]);
+      await db.query("DELETE FROM community_posts WHERE id=$1", [id]);
+      await db.query("DELETE FROM users_auth WHERE email IS NULL");
+    }
+  });
+  await t.test("shop location and product description edits are saved", async () => {
+    await db.query(`ALTER TABLE retailers ADD shop_name text, ADD shop_address text, ADD gst_number text,
+      ADD business_type text, ADD license_number text, ADD is_verified boolean, ADD shop_number text,
+      ADD latitude double precision, ADD longitude double precision;
+      ALTER TABLE retailer_products ADD category text, ADD product_name text, ADD brand text, ADD price numeric,
+      ADD unit text, ADD stock_qty numeric, ADD description text;
+      GRANT SELECT, UPDATE ON retailers, retailer_products TO agrhi_app_user`);
+    const retail = require("../services/retailManagementServices");
+    const retailer_id = randomUUID(), product_id = randomUUID();
+    const call = (handler, id, body, user_id = other) => new Promise(resolve => handler(
+      { params: { id }, body, user_id },
+      { statusCode: 200, status(code) { this.statusCode = code; return this; },
+        json(data) { resolve({ status: this.statusCode, ...data }); } }));
+    try {
+      await db.query("INSERT INTO retailers(retailer_id,user_id,shop_name,latitude,longitude) VALUES($1,$2,'Shop',10,20)", [retailer_id, other]);
+      await db.query("INSERT INTO retailer_products(product_id,retailer_id,product_name,description) VALUES($1,$2,'Seed','old')", [product_id, retailer_id]);
+      const place = () => one("SELECT shop_name,latitude,longitude FROM retailers WHERE retailer_id=$1", [retailer_id]);
+      assert.equal((await call(retail.updateRetailer, retailer_id, { shop_name: "New", latitude: 11.0168, longitude: "76.9558" })).status, 200);
+      assert.deepEqual(await place(), { shop_name: "New", latitude: 11.0168, longitude: 76.9558 });
+      for (const partial of [{}, { latitude: null, longitude: null }, { latitude: 1 }]) {
+        await call(retail.updateRetailer, retailer_id, partial);
+        assert.deepEqual(await place(), { shop_name: "New", latitude: 11.0168, longitude: 76.9558 });
+      }
+      for (const [latitude, longitude] of [["abc", 1], ["", ""], [91, 1], [1, -181], ["NaN", 1], [true, 1], [[1], 1]]) {
+        assert.equal((await call(retail.updateRetailer, retailer_id, { latitude, longitude })).status, 400);
+        assert.deepEqual(await place(), { shop_name: "New", latitude: 11.0168, longitude: 76.9558 });
+      }
+      assert.equal((await call(retail.updateRetailer, retailer_id, { latitude: 1, longitude: 1 }, actor)).status, 404);
+
+      const text = async () => (await one("SELECT description FROM retailer_products WHERE product_id=$1", [product_id])).description;
+      await call(retail.updateProduct, product_id, { description: "new" });
+      assert.equal(await text(), "new");
+      await call(retail.updateProduct, product_id, { brand: "B" });
+      assert.equal(await text(), "new");
+      await call(retail.updateProduct, product_id, { description: "" });
+      assert.equal(await text(), "");
+    } finally {
+      await db.query("DELETE FROM retailer_products WHERE product_id=$1", [product_id]);
+      await db.query("DELETE FROM retailers WHERE retailer_id=$1", [retailer_id]);
+    }
+  });
   await t.test("claim waits for uploads and invalidates access, refresh and late sync", async () => {
     const writer = await db.connect();
     try {

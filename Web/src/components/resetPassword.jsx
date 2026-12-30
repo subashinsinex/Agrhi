@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Lock, Eye, EyeOff, Check, AlertTriangle, Loader } from "lucide-react";
 import { axiosInstance } from "../api/login";
 import { SERVER_ADDR } from "../constant";
@@ -7,111 +7,31 @@ const API_BASE_URL = `${SERVER_ADDR}/api/forgot-password`;
 const VERIFY_TOKEN_URL = `${API_BASE_URL}/verify-token`;
 const RESET_PASSWORD_URL = `${API_BASE_URL}/reset`;
 
-const ResetPasswordPage = () => {
-  // --- State Variables ---
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [showNewPassword, setShowNewPassword] = useState(false);
-  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-
-  const [status, setStatus] = useState({
-    type: "info",
-    message: "Initializing...",
-  });
-  const [isLoading, setIsLoading] = useState(false);
-  const [isTokenValid, setIsTokenValid] = useState(false);
-  const [token] = useState(() => {
-    const fragment = new URLSearchParams(window.location.hash.slice(1));
-    const query = new URLSearchParams(window.location.search);
-    return fragment.get("token") || query.get("token");
-  });
-
-  // --- Derived State ---
-  const passwordsMatch = newPassword === confirmPassword;
-  const isPasswordValid = newPassword.length >= 8;
-
-  useEffect(() => {
-    if (!token) {
-      setStatus({
-        type: "error",
-        message: "Token not found. Please check your email link.",
-      });
-      setIsTokenValid(false);
-      return;
-    }
-
-    const url = new URL(window.location.href);
-    url.searchParams.delete("token");
-    url.hash = "";
-    window.history.replaceState(window.history.state, "", url);
-
-    const verifyToken = async () => {
-      setIsLoading(true);
-      setStatus({ type: "info", message: "Verifying secure token..." });
-
-      try {
-        const response = await axiosInstance.post(VERIFY_TOKEN_URL, {
-          token,
-        });
-
-        if (response.data.success) {
-          setIsTokenValid(true);
-          setStatus({
-            type: "success",
-            message: "Link verified. Choose a new password.",
-          });
-        } else {
-          setIsTokenValid(false);
-          setStatus({
-            type: "error",
-            message: response.data.message || "Invalid or expired token.",
-          });
-        }
-      } catch (error) {
-        setIsTokenValid(false);
-        setStatus({
-          type: "error",
-          message: error.response?.status === 400
-            ? "Invalid or expired link."
-            : "Could not verify the link. Please try again.",
-        });
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    verifyToken();
-  }, [token]);
-
-  // --- 2. CSS Injection (Fixed ESLint Warning) ---
-  useEffect(() => {
-    const CSS_STYLES = `
-      :root {
-        --primary: #6366f1;
-        --primary-hover: #4f46e5;
-        --bg-gradient-start: #f8fafc;
-        --bg-gradient-end: #e2e8f0;
-        --text-main: #1e293b;
-        --text-muted: #64748b;
-        --border-color: #cbd5e1;
+const CSS_STYLES = `
+      .reset-page {
+        --primary: #23593f;
+        --primary-hover: #174532;
+        --text-main: #19291f;
+        --text-muted: #526358;
+        --border-color: #aebbaf;
       }
 
-      * { box-sizing: border-box; }
+      .reset-page, .reset-page * { box-sizing: border-box; }
 
       .reset-page {
-        min-height: 100vh;
+        min-height: 100dvh;
         width: 100%;
         display: flex;
         justify-content: center;
         align-items: center;
         background: transparent;
         padding: 20px;
-        font-family: 'Inter', system-ui, -apple-system, sans-serif;
+        font-family: "Segoe UI", system-ui, sans-serif;
       }
 
       .reset-card {
         background: #ffffff;
-        border-radius: 16px;
+        border-radius: 12px;
         box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04);
         padding: 40px 36px;
         width: 100%;
@@ -170,15 +90,15 @@ const ResetPasswordPage = () => {
         to { transform: translateY(0); opacity: 1; }
       }
 
-      .status-message.info { background-color: #3b82f6; color: white; }
-      .status-message.success { background-color: #10b981; color: white; }
-      .status-message.error { background-color: #ef4444; color: white; }
+      .status-message.info { background-color: #174532; color: white; }
+      .status-message.success { background-color: #23593f; color: white; }
+      .status-message.error { background-color: #b42318; color: white; }
 
       .msg-icon { margin-right: 8px; flex-shrink: 0; }
 
       .form-group { margin-bottom: 20px; }
 
-      label {
+      .reset-card label {
         display: block;
         font-size: 0.85rem;
         font-weight: 600;
@@ -194,10 +114,10 @@ const ResetPasswordPage = () => {
 
       .password-input {
         width: 100%;
-        padding: 12px 40px 12px 14px;
+        padding: 12px 52px 12px 14px;
         border: 1px solid var(--border-color);
         border-radius: 8px;
-        font-size: 0.95rem;
+        font-size: 1rem;
         color: var(--text-main);
         transition: all 0.2s;
         outline: none;
@@ -207,7 +127,7 @@ const ResetPasswordPage = () => {
       .password-input:focus {
         background: #fff;
         border-color: var(--primary);
-        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+        box-shadow: 0 0 0 3px rgba(35, 89, 63, 0.18);
       }
 
       .password-input:disabled {
@@ -218,14 +138,16 @@ const ResetPasswordPage = () => {
 
       .toggle-button {
         position: absolute;
-        right: 12px;
+        right: 2px;
+        width: 44px;
+        height: 44px;
+        justify-content: center;
         background: none;
         border: none;
         cursor: pointer;
         color: var(--text-muted);
         display: flex;
         align-items: center;
-        padding: 4px;
         transition: color 0.2s;
       }
 
@@ -234,7 +156,7 @@ const ResetPasswordPage = () => {
       .submit-btn {
         width: 100%;
         padding: 14px;
-        background-color: #94a3b8;
+        background-color: #526358;
         color: white;
         border: none;
         border-radius: 8px;
@@ -252,28 +174,105 @@ const ResetPasswordPage = () => {
       .submit-btn:not(:disabled) {
         background-color: var(--primary);
         cursor: pointer;
-        box-shadow: 0 4px 6px -1px rgba(99, 102, 241, 0.4);
       }
 
       .submit-btn:not(:disabled):hover {
         background-color: var(--primary-hover);
-        transform: translateY(-1px);
       }
 
       .spin { animation: spin 1s linear infinite; }
       @keyframes spin { 100% { transform: rotate(360deg); } }
-    `;
 
-    let styleElement = document.getElementById("reset-password-styles");
-    if (!styleElement) {
-      styleElement = document.createElement("style");
-      styleElement.id = "reset-password-styles";
-      styleElement.textContent = CSS_STYLES;
-      document.head.appendChild(styleElement);
-    } else {
-      styleElement.textContent = CSS_STYLES;
+      .reset-card p { margin: 8px 0 0; color: var(--text-muted); line-height: 1.5; }
+      .reset-card .field-error { margin-top: 6px; color: #b42318; font-size: 0.85rem; font-weight: 600; }
+      .password-input[aria-invalid="true"] { border-color: #b42318; }
+      .reset-page button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+      @media (prefers-reduced-motion: reduce) { .status-message, .spin { animation: none; } }
+`;
+
+const ResetPasswordPage = () => {
+  // --- State Variables ---
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+
+  const [status, setStatus] = useState({
+    type: "info",
+    message: "Checking your link…",
+  });
+  const [isLoading, setIsLoading] = useState(false);
+  const [isTokenValid, setIsTokenValid] = useState(false);
+  const [isDone, setIsDone] = useState(false);
+  const [canRetry, setCanRetry] = useState(false);
+  const [verifyAttempt, setVerifyAttempt] = useState(0);
+  const [showErrors, setShowErrors] = useState(false);
+  const newPasswordRef = useRef(null);
+  const confirmPasswordRef = useRef(null);
+  const [token] = useState(() => {
+    const fragment = new URLSearchParams(window.location.hash.slice(1));
+    const query = new URLSearchParams(window.location.search);
+    return fragment.get("token") || query.get("token");
+  });
+
+  // --- Derived State ---
+  const passwordsMatch = newPassword === confirmPassword;
+  const isPasswordValid = newPassword.length >= 8;
+
+  useEffect(() => {
+    if (!token) {
+      setStatus({
+        type: "error",
+        message: "This page needs the link from your reset email. Open that link again, or request a new one from the app.",
+      });
+      setIsTokenValid(false);
+      return;
     }
-  }, []);
+
+    const url = new URL(window.location.href);
+    url.searchParams.delete("token");
+    url.hash = "";
+    window.history.replaceState(window.history.state, "", url);
+
+    const verifyToken = async () => {
+      setIsLoading(true);
+      setCanRetry(false);
+      setStatus({ type: "info", message: "Checking your link…" });
+
+      try {
+        const response = await axiosInstance.post(VERIFY_TOKEN_URL, {
+          token,
+        });
+
+        if (response.data.success) {
+          setIsTokenValid(true);
+          setStatus({
+            type: "success",
+            message: "Link verified. Choose a new password.",
+          });
+        } else {
+          setIsTokenValid(false);
+          setStatus({
+            type: "error",
+            message: response.data.message || "Invalid or expired token.",
+          });
+        }
+      } catch (error) {
+        setIsTokenValid(false);
+        setCanRetry(error.response?.status !== 400);
+        setStatus({
+          type: "error",
+          message: error.response?.status === 400
+            ? "This link is invalid or has expired. Request a new password reset from the app."
+            : "We could not reach the server. Check your connection and try again.",
+        });
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    verifyToken();
+  }, [token, verifyAttempt]);
 
   // --- Auto-hide Snackbar ---
   useEffect(() => {
@@ -300,15 +299,13 @@ const ResetPasswordPage = () => {
     }
 
     if (!passwordsMatch || !isPasswordValid) {
-      setStatus({
-        type: "error",
-        message: "Please fix validation errors before submitting.",
-      });
+      setShowErrors(true);
+      (isPasswordValid ? confirmPasswordRef : newPasswordRef).current?.focus();
       return;
     }
 
     setIsLoading(true);
-    setStatus({ type: "info", message: "Updating password..." });
+    setStatus({ type: "info", message: "Updating password…" });
 
     try {
       const response = await axiosInstance.post(RESET_PASSWORD_URL, {
@@ -317,11 +314,8 @@ const ResetPasswordPage = () => {
       });
 
       if (response.data.success) {
-        setStatus({
-          type: "success",
-          message:
-            "Now go to login page in your app. This webpage will close automatically in 10 secs.",
-        });
+        setStatus({ type: "success", message: "" });
+        setIsDone(true);
         setNewPassword("");
         setConfirmPassword("");
         // prevent further edits
@@ -360,10 +354,11 @@ const ResetPasswordPage = () => {
   // --- Render ---
   return (
     <>
-      <div className="reset-page">
+      <style>{CSS_STYLES}</style>
+      <main className="reset-page">
         {/* SNACKBAR COMPONENT */}
-        {status.message && (
-          <div className="status-snackbar">
+        {status.message && (isTokenValid || status.type !== "error") && (
+          <div className="status-snackbar" role={status.type === "error" ? "alert" : "status"}>
             <div className={`status-message ${status.type}`}>
               {status.type === "error" && (
                 <AlertTriangle size={18} className="msg-icon" />
@@ -386,52 +381,63 @@ const ResetPasswordPage = () => {
               <div className="icon-container">
                 <Lock size={28} />
               </div>
-              <h2 className="reset-title">Set New Password</h2>
+              <h1 className="reset-title">Set a new password</h1>
             </div>
 
-            <form onSubmit={handleSubmit}>
+            <form onSubmit={handleSubmit} noValidate>
               {/* New Password */}
               <div className="form-group">
-                <label htmlFor="newPassword">New Password</label>
+                <label htmlFor="newPassword">New password</label>
                 <div className="input-wrapper">
                   <input
                     id="newPassword"
+                    ref={newPasswordRef}
+                    autoComplete="new-password"
+                    aria-invalid={showErrors && !isPasswordValid}
+                    aria-describedby="newPassword-note"
                     type={showNewPassword ? "text" : "password"}
                     className="password-input"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="Min 8 characters"
                     required
                     disabled={!isTokenValid || isLoading}
                   />
                   <button
                     type="button"
                     className="toggle-button"
+                    aria-label={showNewPassword ? "Hide new password" : "Show new password"}
                     onClick={() => toggleVisibility("new")}
                     disabled={!isTokenValid}
                   >
                     {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
+                {showErrors && !isPasswordValid
+                  ? <p id="newPassword-note" className="field-error">Use at least 8 characters.</p>
+                  : <p id="newPassword-note">At least 8 characters.</p>}
               </div>
 
               {/* Confirm Password */}
               <div className="form-group">
-                <label htmlFor="confirmPassword">Confirm Password</label>
+                <label htmlFor="confirmPassword">Confirm password</label>
                 <div className="input-wrapper">
                   <input
                     id="confirmPassword"
+                    ref={confirmPasswordRef}
+                    autoComplete="new-password"
+                    aria-invalid={showErrors && !passwordsMatch}
+                    aria-describedby="confirmPassword-note"
                     type={showConfirmPassword ? "text" : "password"}
                     className="password-input"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter password"
                     required
                     disabled={!isTokenValid || isLoading}
                   />
                   <button
                     type="button"
                     className="toggle-button"
+                    aria-label={showConfirmPassword ? "Hide confirmed password" : "Show confirmed password"}
                     onClick={() => toggleVisibility("confirm")}
                     disabled={!isTokenValid}
                   >
@@ -442,48 +448,53 @@ const ResetPasswordPage = () => {
                     )}
                   </button>
                 </div>
+                {showErrors && !passwordsMatch
+                  ? <p id="confirmPassword-note" className="field-error">The passwords do not match.</p>
+                  : null}
               </div>
 
               {/* Submit Button */}
               <button
                 type="submit"
                 className="submit-btn"
-                disabled={
-                  !isTokenValid ||
-                  isLoading ||
-                  !passwordsMatch ||
-                  !isPasswordValid
-                }
+                disabled={isLoading}
               >
                 {isLoading ? (
                   <>
                     <Loader size={20} className="spin" />
-                    <span>Resetting...</span>
+                    <span>Saving…</span>
                   </>
                 ) : (
-                  "Reset Password"
+                  "Save new password"
                 )}
               </button>
             </form>
           </div>
         )}
 
-        {/* Optional invalid token card */}
-        {!isTokenValid && status.type === "error" && (
-          <div className="reset-card">
+        {isDone && (
+          <div className="reset-card" role="status">
             <div className="reset-header">
-              <div className="icon-container">
-                <AlertTriangle size={28} />
-              </div>
-              <h2 className="reset-title">Invalid or Expired Link</h2>
-              <p style={{ color: "#64748b", marginTop: 8 }}>
-                This reset link contains invalid or expired token. Please
-                request a new password reset from the app.
-              </p>
+              <div className="icon-container"><Check size={28} aria-hidden="true" /></div>
+              <h1 className="reset-title">Password updated</h1>
+              <p>Open the AGRHI app and sign in with your new password. You can close this page.</p>
             </div>
           </div>
         )}
-      </div>
+
+        {!isTokenValid && !isDone && status.type === "error" && (
+          <div className="reset-card" role="alert">
+            <div className="reset-header">
+              <div className="icon-container"><AlertTriangle size={28} aria-hidden="true" /></div>
+              <h1 className="reset-title">{canRetry ? "We could not check your link" : "This link cannot be used"}</h1>
+              <p>{status.message}</p>
+            </div>
+            {canRetry && (
+              <button type="button" className="submit-btn" onClick={() => setVerifyAttempt((attempt) => attempt + 1)}>Try again</button>
+            )}
+          </div>
+        )}
+      </main>
     </>
   );
 };

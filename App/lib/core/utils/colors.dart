@@ -19,12 +19,17 @@ class AppColors {
   static const Color backgroundColor = Color(0xFF77D889);
   static const Color cardBackgroundGrey = Color(0xFFE0E0E0);
 
+  /// Page background and hairline shared by every screen.
+  static const Color canvas = Color(0xFFF3F5EF);
+  static const Color outline = Color(0xFFDCE4D8);
+
   // Green variations for UI elements
   static const Color mediumGreenAccent = Color(0xFFA5D6A7);
 
   // Text Colors
   static const Color textPrimary = Colors.black87;
   static const Color textSecondary = Color(0xFF757575);
+  static const Color textMuted = Color(0xFF465649);
   static const Color textWhite = Colors.white;
 
   // Shadow and Elevation
@@ -35,6 +40,10 @@ class AppColors {
   static const Color errorColor = Color(0xFFE53935);
   static const Color warningColor = Color(0xFFFF9800);
   static const Color infoColor = Color(0xFF2196F3);
+
+  /// Amber and red dark enough for small text on (or under) white.
+  static const Color warningText = Color(0xFF9A4B00);
+  static const Color errorText = Color(0xFFC62828);
 
   // Theme-specific colors
   static const Color appBarBackground = primaryGreen;

@@ -4,7 +4,6 @@ import React, {
   useEffect,
   useMemo,
   useCallback,
-  useRef,
 } from "react";
 import { axiosInstance } from "../api/login";
 import {
@@ -29,6 +28,7 @@ import {
   Clock,
 } from "lucide-react";
 import { API_ORIGIN, resolveServerUrl, SERVER_ADDR } from "../constant";
+import ModalDialog from "./ModalDialog";
 
 // --- Constants & Helper Configs ---
 const apiBase = `${SERVER_ADDR}/api/diseaseRemedies`;
@@ -137,7 +137,6 @@ const Report = () => {
   const [isRefreshing, setIsRefreshing] = useState(false);
 
   const access_token = localStorage.getItem("access_token");
-  const modalRef = useRef();
 
   // --- API Communications ---
   const showToast = useCallback((text, type = "success") => {
@@ -246,7 +245,7 @@ const Report = () => {
   const handleCopyLink = (url) => {
     const fullUrl = `${SERVER_ADDR}${url}`;
     navigator.clipboard.writeText(fullUrl).then(() => {
-      showToast("🔗 Analysis link copied to clipboard!");
+      showToast("Analysis link copied.");
     });
   };
 
@@ -295,7 +294,7 @@ const Report = () => {
     }
 
     .ag-main-wrapper {
-      min-height: 100vh;
+      min-height: 100dvh;
       background: ${THEME.background};
       padding: 40px;
       font-family: var(--ops-font);
@@ -455,7 +454,7 @@ const Report = () => {
 
     .card-id-tag {
       font-family: 'JetBrains Mono', monospace;
-      font-size: 0.65rem;
+      font-size: 0.75rem;
       color: ${THEME.textMuted};
       margin-bottom: 8px;
       text-transform: uppercase;
@@ -626,6 +625,36 @@ const Report = () => {
       .ag-stats-row { grid-template-columns: repeat(2, 1fr); }
     }
   `;
+
+  const toast = msg.text && (
+    <div
+      className="toast"
+      role="status"
+      style={{
+        position: "fixed",
+        bottom: 40,
+        left: "50%",
+        transform: "translateX(-50%)",
+        background: msg.type === "error" ? THEME.error : THEME.primary,
+        color: "white",
+        padding: "16px 32px",
+        borderRadius: "100px",
+        display: "flex",
+        alignItems: "center",
+        gap: 12,
+        zIndex: 9999,
+        boxShadow: "0 20px 40px rgba(0,0,0,0.2)",
+        animation: "slideUp 0.4s ease",
+      }}
+    >
+      {msg.type === "error" ? (
+        <AlertCircle size={20} />
+      ) : (
+        <CheckCircle2 size={20} />
+      )}
+      <span style={{ fontWeight: 700 }}>{msg.text}</span>
+    </div>
+  );
 
   return (
     <div className="ag-main-wrapper">
@@ -897,19 +926,13 @@ const Report = () => {
 
       {/* --- FIXED: Comprehensive Diagnostic Modal --- */}
       {selectedReport && (
-        <div className="modal-overlay" onClick={() => setSelectedReport(null)}>
-          <div
-            className="modal-container"
-            onClick={(e) => e.stopPropagation()} // Prevents closing when clicking inside
-            ref={modalRef}
-          >
-            {/* FIXED: Modal Close Button */}
+        <ModalDialog className="modal-overlay" aria-label="Report details" dismissOnBackdrop onClose={() => setSelectedReport(null)}>
+          <div className="modal-container">
             <button
               className="close-trigger"
-              onClick={(e) => {
-                e.stopPropagation();
-                setSelectedReport(null);
-              }}
+              type="button"
+              aria-label="Close report details"
+              onClick={() => setSelectedReport(null)}
             >
               <X size={22} />
             </button>
@@ -939,7 +962,7 @@ const Report = () => {
                 >
                   <div
                     style={{
-                      fontSize: "0.7rem",
+                      fontSize: "0.75rem",
                       textTransform: "uppercase",
                       opacity: 0.8,
                       marginBottom: 5,
@@ -1021,7 +1044,7 @@ const Report = () => {
                   <p
                     style={{
                       margin: "0 0 5px 0",
-                      fontSize: "0.7rem",
+                      fontSize: "0.75rem",
                       fontWeight: 800,
                       color: THEME.secondary,
                       textTransform: "uppercase",
@@ -1042,7 +1065,7 @@ const Report = () => {
                   <p
                     style={{
                       margin: "0 0 5px 0",
-                      fontSize: "0.7rem",
+                      fontSize: "0.75rem",
                       fontWeight: 800,
                       color: THEME.secondary,
                       textTransform: "uppercase",
@@ -1063,7 +1086,7 @@ const Report = () => {
                   <p
                     style={{
                       margin: "0 0 5px 0",
-                      fontSize: "0.7rem",
+                      fontSize: "0.75rem",
                       fontWeight: 800,
                       color: THEME.secondary,
                       textTransform: "uppercase",
@@ -1084,7 +1107,7 @@ const Report = () => {
                   <p
                     style={{
                       margin: "0 0 5px 0",
-                      fontSize: "0.7rem",
+                      fontSize: "0.75rem",
                       fontWeight: 800,
                       color: THEME.secondary,
                       textTransform: "uppercase",
@@ -1160,38 +1183,12 @@ const Report = () => {
               </div>
             </div>
           </div>
-        </div>
+          {toast}
+        </ModalDialog>
       )}
 
-      {/* --- Notification Toast System --- */}
-      {msg.text && (
-        <div
-          className="toast"
-          style={{
-            position: "fixed",
-            bottom: 40,
-            left: "50%",
-            transform: "translateX(-50%)",
-            background: msg.type === "error" ? THEME.error : THEME.primary,
-            color: "white",
-            padding: "16px 32px",
-            borderRadius: "100px",
-            display: "flex",
-            alignItems: "center",
-            gap: 12,
-            zIndex: 9999,
-            boxShadow: "0 20px 40px rgba(0,0,0,0.2)",
-            animation: "slideUp 0.4s ease",
-          }}
-        >
-          {msg.type === "error" ? (
-            <AlertCircle size={20} />
-          ) : (
-            <CheckCircle2 size={20} />
-          )}
-          <span style={{ fontWeight: 700 }}>{msg.text}</span>
-        </div>
-      )}
+      {/* An open dialog covers the page, so the toast moves inside it. */}
+      {!selectedReport && toast}
 
       {/* --- No Data State --- */}
       {!loading && filteredReports.length === 0 && (

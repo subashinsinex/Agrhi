@@ -14,26 +14,27 @@ import {
   AlertTriangle,
 } from "lucide-react";
 import { SERVER_ADDR } from "../constant";
+import ModalDialog from "./ModalDialog";
 
-// --- CSS String (Refactored to New 'userManage' Design with Primary Color #4F46E5) ---
+// --- CSS String ---
 const newComponentStyles = `
 /* --- Global Variables (New Theme) --- */
 .app-container-new {
     --primary-new: var(--ops-primary);
-    --secondary-new: #6c757d; /* Grey */
+    --secondary-new: var(--ops-muted);
     --accent-new: #ffc107; /* Orange/Warning */
-    --danger-new: #dc3545; /* Red */
-    --background-new: transparent; /* Transparent to show Three.js background */
+    --danger-new: #b42318;
+    --background-new: transparent;
     --surface-new: #ffffff; /* White Card/Modal Surface */
     --text-new: #212529;
-    --border-new: #e9ecef;
+    --border-new: var(--ops-line);
     --shadow-new: 0 0.5rem 1rem rgba(0, 0, 0, 0.05);
 }
 
 .app-container-new {
     padding: 40px;
     background-color: var(--background-new);
-    min-height: 100vh;
+    min-height: 100dvh;
     font-family: var(--ops-font);
 }
 
@@ -77,7 +78,8 @@ const newComponentStyles = `
     outline: none;
     padding: 0;
     font-size: 1em;
-    width: 200px;
+    width: 290px;
+    max-width: 100%;
 }
 
 .search-icon-new {
@@ -106,16 +108,17 @@ const newComponentStyles = `
 }
 
 .btn-primary-new:hover {
-    background-color: #4338CA; /* Darker Indigo Hover */
+    background-color: var(--ops-forest);
 }
 
 .btn-secondary-new {
-    background-color: var(--secondary-new);
-    color: var(--surface-new);
+    background-color: var(--surface-new);
+    color: var(--primary-new);
+    border: 1px solid var(--border-new);
 }
 
 .btn-secondary-new:hover {
-    background-color: #5a6268;
+    background-color: var(--ops-tint);
 }
 
 .btn-tertiary-new {
@@ -134,10 +137,12 @@ const newComponentStyles = `
 }
 
 .btn-danger-new:hover {
-    background-color: #bd2130;
+    background-color: #8f1c13;
 }
 
 .btn-icon-new {
+    justify-content: center;
+    width: 40px;
     padding: 6px;
     border-radius: 4px;
     background-color: transparent;
@@ -146,7 +151,7 @@ const newComponentStyles = `
 
 .btn-icon-new.edit-new:hover {
     color: var(--primary-new);
-    background-color: #E5E4FF; /* Light Indigo Background Hover */
+    background-color: var(--ops-tint);
 }
 
 .btn-icon-new.delete-new {
@@ -221,7 +226,6 @@ const newComponentStyles = `
     box-shadow: var(--shadow-new);
     transition: transform 0.1s, box-shadow 0.1s;
     cursor: pointer;
-    border-left: 4px solid var(--primary-new);
 }
 
 .data-card-new:hover {
@@ -258,8 +262,8 @@ const newComponentStyles = `
 }
 
 /* Severity Indicators */
-.severity-low-new { color: #28a745; font-weight: 600; } /* Green */
-.severity-medium-new { color: var(--accent-new); font-weight: 600; } /* Orange */
+.severity-low-new { color: #1f7038; font-weight: 600; } /* Green */
+.severity-medium-new { color: #855800; font-weight: 600; } /* Orange */
 .severity-high-new { color: var(--danger-new); font-weight: 600; } /* Red */
 
 /* --- Modals (General) --- */
@@ -380,7 +384,7 @@ const newComponentStyles = `
 .form-select-new:focus {
     border-color: var(--primary-new);
     outline: none;
-    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.15); /* New Indigo Shadow */
+    box-shadow: 0 0 0 2px rgba(35, 89, 63, 0.18);
 }
 
 .form-actions-new {
@@ -546,7 +550,7 @@ const newComponentStyles = `
     .search-input-new {
         width: 100%;
     }
-    .btn-new {
+    .btn-new:not(.btn-icon-new) {
         width: 100%;
         justify-content: center;
     }
@@ -578,7 +582,7 @@ const StatusMessage = ({ msg, type }) => {
       ? "status-msg-new status-error-new"
       : "status-msg-new status-success-new";
   return (
-    <div className={className}>
+    <div className={className} role={type === "error" ? "alert" : "status"}>
       <Icon size={20} style={{ marginRight: "8px" }} />
       <span>{msg}</span>
     </div>
@@ -746,12 +750,12 @@ const Disease = () => {
             headers: { Authorization: `Bearer ${access_token}` },
           }
         );
-        setMsg("Disease updated successfully! 脂");
+        setMsg("Disease updated successfully.");
       } else {
         await axiosInstance.post(`${apiBase}/creatediseases`, form, {
           headers: { Authorization: `Bearer ${access_token}` },
         });
-        setMsg("Disease added successfully! 噫");
+        setMsg("Disease added successfully.");
       }
       fetchDiseases();
       resetDiseaseForm(false);
@@ -848,12 +852,12 @@ const Disease = () => {
           remedyForm,
           { headers: { Authorization: `Bearer ${access_token}` } }
         );
-        setMsg("Remedy updated successfully! 総");
+        setMsg("Remedy updated successfully.");
       } else {
         await axiosInstance.post(`${apiBase}/createremedies`, remedyForm, {
           headers: { Authorization: `Bearer ${access_token}` },
         });
-        setMsg("Remedy added successfully! 笨ｨ");
+        setMsg("Remedy added successfully.");
       }
       fetchRemedies();
       resetRemedyForm(); // Clear the form after submission
@@ -919,7 +923,7 @@ const Disease = () => {
         { disease_id: selectedDisease.disease_id, remedy_id: mappingRemedyId },
         { headers: { Authorization: `Bearer ${access_token}` } }
       );
-      setMsg("Remedy mapped to disease successfully! 迫");
+      setMsg("Remedy mapped to disease successfully.");
       // Re-fetch mapped remedies for the detail modal
       await openDetailModal(selectedDisease);
       closeMappingDialog();
@@ -937,7 +941,7 @@ const Disease = () => {
         headers: { Authorization: `Bearer ${access_token}` },
         data: { disease_id: selectedDisease.disease_id, remedy_id },
       });
-      setMsg("Remedy unmapped from disease. ｪ｢");
+      setMsg("Remedy unmapped from disease.");
       // Re-fetch mapped remedies for the detail modal
       await openDetailModal(selectedDisease);
     } catch (err) {
@@ -973,7 +977,6 @@ const Disease = () => {
           </button>
           <button
             className="btn-new btn-secondary-new"
-            style={{ marginLeft: 10 }}
             onClick={openRemedyManagementModal}
           >
             <Edit size={20} /> Manage Remedies
@@ -1027,7 +1030,8 @@ const Disease = () => {
                     e.stopPropagation();
                     openEditDiseaseForm(disease);
                   }}
-                  title="Edit Disease"
+                  title="Edit disease"
+                  aria-label={`Edit ${disease.name}`}
                 >
                   <Edit size={16} />
                 </button>
@@ -1037,7 +1041,8 @@ const Disease = () => {
                     e.stopPropagation();
                     handleDeleteClick(disease);
                   }}
-                  title="Delete Disease"
+                  title="Delete disease"
+                  aria-label={`Delete ${disease.name}`}
                 >
                   <Trash2 size={16} />
                 </button>
@@ -1050,13 +1055,13 @@ const Disease = () => {
       {/* --- MODALS --- */}
       {/* Disease Detail Modal */}
       {selectedDisease && (
-        <div className="modal-overlay-new">
+        <ModalDialog className="modal-overlay-new" aria-labelledby="disease-detail-title" onClose={closeDetailModal}>
           <div className="modal-dialog-new detail-modal-new">
             <div className="modal-header-new">
-              <h2 className="modal-title-new">
+              <h2 id="disease-detail-title" className="modal-title-new">
                 {selectedDisease.name} Details
               </h2>
-              <button className="close-btn-new" onClick={closeDetailModal}>
+              <button type="button" aria-label="Close" className="close-btn-new" onClick={closeDetailModal}>
                 <X size={20} />
               </button>
             </div>
@@ -1145,17 +1150,18 @@ const Disease = () => {
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
       {/* Disease Add/Edit Form Modal */}
       {showDiseaseForm && (
-        <div className="modal-overlay-new">
+        <ModalDialog className="modal-overlay-new" aria-labelledby="disease-form-title" onClose={() => resetDiseaseForm(false)}>
           <div className="modal-dialog-new form-modal-new">
             <div className="modal-header-new">
-              <h2 className="modal-title-new">
+              <h2 id="disease-form-title" className="modal-title-new">
                 {formEdit ? "Edit Disease" : "Add New Disease"}
               </h2>
               <button
+                type="button" aria-label="Close"
                 className="close-btn-new"
                 onClick={() => resetDiseaseForm(false)}
               >
@@ -1229,15 +1235,16 @@ const Disease = () => {
               </div>
             </form>
           </div>
-        </div>
+        </ModalDialog>
       )}
       {/* Remedy Management Modal (Add/Edit and List) */}
       {showRemedyForm && (
-        <div className="modal-overlay-new">
+        <ModalDialog className="modal-overlay-new" aria-labelledby="remedy-manager-title" onClose={closeRemedyManagementModal}>
           <div className="modal-dialog-new large-modal-new">
             <div className="modal-header-new">
-              <h2 className="modal-title-new">Remedy Management</h2>
+              <h2 id="remedy-manager-title" className="modal-title-new">Remedy Management</h2>
               <button
+                type="button" aria-label="Close"
                 className="close-btn-new"
                 onClick={closeRemedyManagementModal}
               >
@@ -1339,17 +1346,17 @@ const Disease = () => {
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
       {/* Mapping Dialog */}
       {isMappingDialogOpen && selectedDisease && (
-        <div className="modal-overlay-new">
+        <ModalDialog className="modal-overlay-new" aria-labelledby="remedy-map-title" onClose={closeMappingDialog}>
           <div className="modal-dialog-new small-modal-new">
             <div className="modal-header-new">
-              <h2 className="modal-title-new">
+              <h2 id="remedy-map-title" className="modal-title-new">
                 Map Remedy to "{selectedDisease.name}"
               </h2>
-              <button className="close-btn-new" onClick={closeMappingDialog}>
+              <button type="button" aria-label="Close" className="close-btn-new" onClick={closeMappingDialog}>
                 <X size={20} />
               </button>
             </div>
@@ -1398,15 +1405,15 @@ const Disease = () => {
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
       {/* Confirm Delete Modal (disease or remedy) */}
       {isConfirmOpen && (
-        <div className="modal-overlay-new">
+        <ModalDialog className="modal-overlay-new" aria-labelledby="disease-delete-title" onClose={cancelDelete}>
           <div className="modal-dialog-new small-modal-new delete-confirm-modal-new">
             <div className="modal-header-new">
-              <h3 className="modal-title-new">Confirm Deletion</h3>
-              <button className="close-btn-new" onClick={cancelDelete}>
+              <h2 id="disease-delete-title" className="modal-title-new">Confirm Deletion</h2>
+              <button type="button" aria-label="Close" className="close-btn-new" onClick={cancelDelete}>
                 <X size={20} />
               </button>
             </div>
@@ -1436,13 +1443,14 @@ const Disease = () => {
               </button>
               <button
                 className="btn-new btn-tertiary-new"
+                data-autofocus=""
                 onClick={cancelDelete}
               >
                 Cancel
               </button>
             </div>
           </div>
-        </div>
+        </ModalDialog>
       )}
     </div>
   );

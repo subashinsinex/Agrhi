@@ -250,7 +250,7 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
             const SizedBox(height: 16),
             const SmartReTranslator(
               text: 'Loading farms...',
-              style: TextStyle(fontSize: 16, color: Colors.grey),
+              style: TextStyle(fontSize: 16, color: AppColors.textMuted),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -277,7 +277,10 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
               padding: const EdgeInsets.symmetric(horizontal: 32),
               child: Text(
                 _error!,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textMuted,
+                ),
                 textAlign: TextAlign.center,
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
@@ -378,113 +381,39 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
             child: Builder(
               builder: (context) {
                 final stats = _farmStatistics;
-                return Container(
-                  margin: const EdgeInsets.all(16),
-                  padding: const EdgeInsets.all(20),
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      colors: [
-                        const Color(0xFF082E1B),
-                        const Color(0xFF005A2B),
-                      ],
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
+                return CropCareStatsPanel(
+                  stats: [
+                    (
+                      icon: Icons.agriculture,
+                      label: 'Total Farms',
+                      value: stats['totalFarms'].toString(),
                     ),
-                    borderRadius: BorderRadius.circular(16),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFF005A2B).withOpacity(0.3),
-                        blurRadius: 8,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _buildUniformStatItem(
-                              icon: Icons.agriculture,
-                              label: 'Total Farms',
-                              value: stats['totalFarms'].toString(),
-                            ),
-                          ),
-                          Container(
-                            width: 1,
-                            height: 60,
-                            color: Colors.white.withOpacity(0.3),
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          Expanded(
-                            child: _buildUniformStatItem(
-                              icon: Icons.landscape,
-                              label: 'Total Area',
-                              value: '${_formatNumber(stats['totalArea'])} Ac',
-                            ),
-                          ),
-                          Container(
-                            width: 1,
-                            height: 60,
-                            color: Colors.white.withOpacity(0.3),
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          Expanded(
-                            child: _buildUniformStatItem(
-                              icon: Icons.eco,
-                              label: 'Total Crops',
-                              value: stats['totalCrops'].toString(),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      Container(
-                        height: 1,
-                        color: Colors.white.withOpacity(0.3),
-                      ),
-                      const SizedBox(height: 16),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: _buildUniformStatItem(
-                              icon: Icons.crop_square,
-                              label: 'Used Area',
-                              value: '${_formatNumber(stats['usedArea'])} Ac',
-                            ),
-                          ),
-                          Container(
-                            width: 1,
-                            height: 60,
-                            color: Colors.white.withOpacity(0.3),
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          Expanded(
-                            child: _buildUniformStatItem(
-                              icon: Icons.check_circle_outline,
-                              label: 'Available',
-                              value:
-                                  '${_formatNumber(stats['availableArea'])} Ac',
-                            ),
-                          ),
-                          Container(
-                            width: 1,
-                            height: 60,
-                            color: Colors.white.withOpacity(0.3),
-                            margin: const EdgeInsets.symmetric(horizontal: 8),
-                          ),
-                          Expanded(
-                            child: _buildUniformStatItem(
-                              icon: Icons.analytics_outlined,
-                              label: 'Utilization',
-                              value:
-                                  '${stats['avgUtilization'].toStringAsFixed(0)}%',
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                    (
+                      icon: Icons.landscape,
+                      label: 'Total Area',
+                      value: '${_formatNumber(stats['totalArea'])} Ac',
+                    ),
+                    (
+                      icon: Icons.eco,
+                      label: 'Total Crops',
+                      value: stats['totalCrops'].toString(),
+                    ),
+                    (
+                      icon: Icons.crop_square,
+                      label: 'Used Area',
+                      value: '${_formatNumber(stats['usedArea'])} Ac',
+                    ),
+                    (
+                      icon: Icons.check_circle_outline,
+                      label: 'Available',
+                      value: '${_formatNumber(stats['availableArea'])} Ac',
+                    ),
+                    (
+                      icon: Icons.analytics_outlined,
+                      label: 'Utilization',
+                      value: '${stats['avgUtilization'].toStringAsFixed(0)}%',
+                    ),
+                  ],
                 );
               },
             ),
@@ -520,12 +449,10 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
                               'You haven\'t created any farms yet. Start by adding your first farm to manage your crops better.',
                           style: TextStyle(
                             fontSize: 15,
-                            color: Colors.grey,
+                            color: AppColors.textMuted,
                             height: 1.5,
                           ),
                           textAlign: TextAlign.center,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 32),
                         ElevatedButton.icon(
@@ -617,14 +544,7 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
         borderRadius: BorderRadius.circular(12),
         border: isPending
             ? Border.all(color: Colors.orange.shade300, width: 2)
-            : null,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+            : Border.all(color: AppColors.outline),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -737,10 +657,10 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
                   ),
                   decoration: BoxDecoration(
                     color: usagePercentage >= 90
-                        ? Colors.red
+                        ? AppColors.errorText
                         : usagePercentage >= 70
-                        ? Colors.orange
-                        : AppColors.successColor,
+                        ? AppColors.warningText
+                        : AppColors.primaryGreen,
                     borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
@@ -860,42 +780,6 @@ class _FarmsManagerTabState extends State<FarmsManagerTab>
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildUniformStatItem({
-    required IconData icon,
-    required String label,
-    required String value,
-  }) {
-    return Column(
-      children: [
-        Icon(icon, color: Colors.white, size: 28),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-        ),
-        const SizedBox(height: 4),
-        SmartReTranslator(
-          text: label,
-          style: TextStyle(
-            fontSize: 11,
-            color: Colors.white.withOpacity(0.9),
-            fontWeight: FontWeight.w500,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
         ),
       ],
     );
