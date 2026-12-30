@@ -11,7 +11,7 @@ const communityServices = require("../services/communityServices");
 // ─── Multer Setup ─────────────────────────────────────────────────
 
 const { randomUUID } = require("node:crypto");
-const { stagingDir, cleanup } = require("../services/communityMedia");
+const { root: mediaRoot, stagingDir, cleanup } = require("../services/communityMedia");
 const storage = multer.diskStorage({
   destination: stagingDir,
   filename(req, file, cb) {
@@ -231,39 +231,18 @@ router.get("/stream/:filename", jwtChecker, (req, res) => {
 });
 
 function streamVideo(req, res, filename) {
-  const videoPath = path.join(
-    __dirname,
-    "../uploads/community/videos/compressed",
-    filename,
-  );
-
-  if (!fs.existsSync(videoPath)) {
+  const videoDir = path.join(mediaRoot, "videos/compressed");
+  if (!fs.existsSync(path.join(videoDir, filename))) {
     return res.status(202).json({ message: "Video is still processing" });
   }
 
-  const fileSize = fs.statSync(videoPath).size;
-  const range = req.headers.range;
-
-  res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Accept-Ranges", "bytes");
-  res.setHeader("Content-Type", "video/mp4");
-
-  if (!range) {
-    res.writeHead(200, { "Content-Length": fileSize });
-    fs.createReadStream(videoPath).pipe(res);
-    return;
-  }
-
-  const [startStr, endStr] = range.replace(/bytes=/, "").split("-");
-  const start = parseInt(startStr, 10);
-  const end = endStr ? parseInt(endStr, 10) : fileSize - 1;
-
-  res.writeHead(206, {
-    "Content-Range": `bytes ${start}-${end}/${fileSize}`,
-    "Content-Length": end - start + 1,
+  res.set("Access-Control-Allow-Origin", "*");
+  // sendFile validates Range headers (206/416) and handles read failures.
+  res.sendFile(filename, { root: videoDir, cacheControl: false }, (error) => {
+    if (!error) return;
+    if (res.headersSent) res.destroy();
+    else res.sendStatus(error.status || 404);
   });
-
-  fs.createReadStream(videoPath, { start, end }).pipe(res);
 }
 
 // ─── My Posts ─────────────────────────────────────────────────────

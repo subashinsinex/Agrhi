@@ -2,6 +2,10 @@ const express = require("express");
 const router = express.Router();
 const aiChatServices = require("../services/aiChatServices");
 const jwtChecker = require("../middleware/jwtChecker");
+const { createRateLimit } = require("../utils/rateLimit");
+
+const MAX_MESSAGE_LENGTH = 8000;
+const chatMessages = createRateLimit({ limit: 30, windowMs: 10 * 60 * 1000 });
 
 router.use((req, res, next) => {
   res.set("Cache-Control", "private, no-store");
@@ -71,9 +75,17 @@ router.get("/getMessages/:sessionId", jwtChecker, async (req, res) => {
 router.post("/chat/:sessionId", jwtChecker, async (req, res) => {
   try {
     const sessionId = req.params.sessionId;
-    const { message } = req.body;
+    const { message } = req.body || {};
     if (typeof message !== "string" || message.trim() === "") {
       return res.status(400).json({ message: "Message cannot be empty" });
+    }
+    if (message.length > MAX_MESSAGE_LENGTH) {
+      return res.status(400).json({ message: "Message is too long" });
+    }
+    const retryAfter = chatMessages.take(req.user_id);
+    if (retryAfter) {
+      res.set("Retry-After", String(retryAfter));
+      return res.status(429).json({ message: "Chat limit reached. Try again later." });
     }
     const result = await aiChatServices.chat(
       req.user_id,

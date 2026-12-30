@@ -310,11 +310,22 @@ exports.getAllRetailers = async (req, res) => {
   }
 };
 
+// Missing values are allowed: updates leave the saved location unchanged.
+function validCoordinate(value, max) {
+  if (value == null) return true;
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return false;
+  return Math.abs(Number(value)) <= max;
+}
+
 // Update retailer details
 exports.updateRetailer = async (req, res) => {
   const { id } = req.params;
   const updates = req.body;
   logger.info("Updating retailer", { id });
+
+  if (!validCoordinate(updates.latitude, 90) || !validCoordinate(updates.longitude, 180)) {
+    return res.status(400).json({ message: "Invalid shop location" });
+  }
 
   try {
     const sql = `
@@ -325,7 +336,9 @@ exports.updateRetailer = async (req, res) => {
           business_type  = COALESCE($5, business_type),
           license_number = COALESCE($6, license_number),
           is_verified    = CASE WHEN current_user='agrhi_admin' THEN COALESCE($7, is_verified) ELSE is_verified END,
-          shop_number    = COALESCE($8, shop_number)
+          shop_number    = COALESCE($8, shop_number),
+          latitude       = CASE WHEN $10::text IS NULL OR $11::text IS NULL THEN latitude ELSE $10::text::numeric END,
+          longitude      = CASE WHEN $10::text IS NULL OR $11::text IS NULL THEN longitude ELSE $11::text::numeric END
       WHERE retailer_id = $1 AND (user_id=$9 OR current_user='agrhi_admin')
       RETURNING *
     `;
@@ -339,6 +352,8 @@ exports.updateRetailer = async (req, res) => {
       updates.is_verified,
       updates.shop_number,
       req.user_id,
+      updates.latitude,
+      updates.longitude,
     ]);
 
     if (result.rowCount === 0) {
@@ -431,6 +446,7 @@ exports.getRetailersWithProducts = async (req, res) => {
         rp.category,
         rp.product_name,
         rp.brand,
+        rp.description,
         rp.price,
         rp.unit,
         rp.stock_qty,
@@ -479,6 +495,7 @@ exports.getRetailersWithProducts = async (req, res) => {
           category: row.category,
           product_name: row.product_name,
           brand: row.brand,
+          description: row.description,
           price: row.price,
           unit: row.unit,
           stock_qty: row.stock_qty,
@@ -625,7 +642,8 @@ exports.updateProduct = async (req, res) => {
           price        = COALESCE($5, price),
           unit         = COALESCE($6, unit),
           stock_qty    = COALESCE($7, stock_qty),
-          is_active    = COALESCE($8, is_active)
+          is_active    = COALESCE($8, is_active),
+          description  = COALESCE($10, description)
       WHERE product_id = $1 AND EXISTS (
         SELECT 1 FROM retailers r WHERE r.retailer_id=retailer_products.retailer_id
           AND (r.user_id=$9 OR current_user='agrhi_admin')
@@ -642,6 +660,7 @@ exports.updateProduct = async (req, res) => {
       updates.stock_qty,
       updates.is_active,
       req.user_id,
+      updates.description,
     ]);
 
     if (result.rowCount === 0) {
