@@ -30,7 +30,7 @@
   box-shadow: none;
 }
 .admin-main :is(.ag-search-bar, .search-box-new, .search-bar):focus-within { border-color: var(--ops-primary); }
-.admin-main .ag-search-bar:focus-within { width: 300px; }
+.admin-main :is(.ag-search-bar, .ag-search-bar:focus-within, .search-box input) { width: 370px; }
 .admin-main :is(.search-box, .search-box input) { max-width: 100%; }
 .admin-main :is(.search-box input, .btn-ag, .btn-new, .add-btn) { border-radius: 8px; box-shadow: none; }
 .admin-main :is(.btn-ag, .btn-new, .add-btn) { min-height: 42px; }
@@ -97,8 +97,8 @@
   --feedback-line: var(--ops-line);
   --feedback-surface: var(--ops-surface);
 }
-.admin-main .feedback-header { padding: clamp(18px, 3vw, 34px); border: 1px solid var(--ops-line); border-radius: var(--ops-radius); background: var(--ops-tint); }
-.admin-main .feedback-header h1 { font: 400 clamp(2rem, 4vw, 3.4rem)/1.06 Georgia, serif; letter-spacing: -.045em; overflow-wrap: anywhere; }
+.admin-main .feedback-header { margin-bottom: 20px; padding: 16px clamp(16px, 2vw, 24px) 18px; border: 1px solid var(--ops-line); border-radius: var(--ops-radius); background: var(--ops-tint); }
+.admin-main .feedback-header h1 { color: var(--ops-ink); font: 400 clamp(1.7rem, 3vw, 2.3rem)/1.1 Georgia, serif; letter-spacing: -.035em; overflow-wrap: anywhere; }
 
 .admin-main :is(input, select, textarea, button, a):focus-visible {
   scroll-margin-top: calc(var(--ops-toolbar) + 16px);
@@ -109,7 +109,7 @@
   .admin-main :is(.ag-search-bar, .search-box-new) input { min-width: 0; }
   .admin-main :is(.admin-farm-controls, .ag-form-grid) { grid-template-columns: minmax(0, 1fr); }
   .admin-main .cm-review-queues { flex-wrap: wrap; overflow: visible; }
-  .admin-main :is(.cm-review-queues button, .cm-actions .cm-button) { min-height: 42px; }
+  .admin-main :is(.cm-review-queues button, .cm-actions .cm-button, .cm-text-button) { min-height: 42px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

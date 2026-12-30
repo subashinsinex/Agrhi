@@ -250,7 +250,7 @@ body:has(.agrhi-home) > .skiptranslate iframe { visibility: hidden !important; }
   transition: background-color var(--home-fast), border-color var(--home-fast), transform var(--home-fast);
 }
 .agrhi-home .home-button svg { width: 17px; height: 17px; }
-.agrhi-home .home-hero-actions .home-button small { display: block; font-size: .72rem; font-weight: var(--home-medium); }
+.agrhi-home .home-hero-actions .home-button small { display: block; font-size: 0.75rem; font-weight: var(--home-medium); }
 .agrhi-home .home-button--primary { color: var(--home-on-dark); background: var(--home-green); }
 .agrhi-home .home-button--primary:hover { background: var(--home-dark); }
 .agrhi-home .home-button--secondary { border-color: var(--home-line); background: var(--home-surface); color: var(--home-green); }
@@ -473,7 +473,7 @@ body:has(.agrhi-home) > .skiptranslate iframe { visibility: hidden !important; }
 @media (max-width: 540px) {
   .agrhi-home .home-brand { font-size: 1.1rem; gap: 7px; }
   .agrhi-home .home-brand img { width: 34px; height: 34px; }
-  .agrhi-home .home-kicker { font-size: .73rem; }
+  .agrhi-home .home-kicker { font-size: 0.75rem; }
   .agrhi-home .home-hero-actions .home-button { padding-inline: 11px; }
   .agrhi-home .home-preview-bar { padding-inline: 12px; }
   .agrhi-home .home-preview-field { padding: var(--home-space-2); }
