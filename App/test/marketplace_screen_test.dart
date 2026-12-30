@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:agrhi/controllers/connectivity_controller.dart';
 import 'package:agrhi/controllers/language_controller.dart';
 import 'package:agrhi/services/session_coordinator.dart';
@@ -92,6 +94,42 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Find listings near you'), findsOneWidget);
+    await tester.tap(find.text('Use location'));
+    await tester.pumpAndSettle();
+    expect(find.text('Tomato'), findsOneWidget);
+  });
+
+  testWidgets('explains a failed location and recovers on retry', (
+    tester,
+  ) async {
+    var locations = 0;
+    await tester.pumpWidget(
+      _app(
+        MarketplaceScreen(
+          locate: () async => switch (++locations) {
+            1 => throw TimeoutException('no fix'),
+            2 => null,
+            _ => _position,
+          },
+          loadProducts:
+              ({
+                required latitude,
+                required longitude,
+                search,
+                maxDistance,
+                productType,
+              }) async => {
+                'success': true,
+                'products': [_farm],
+              },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not find your location'), findsOneWidget);
+    await tester.tap(find.text('Use location'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Turn on location and allow'), findsOneWidget);
     await tester.tap(find.text('Use location'));
     await tester.pumpAndSettle();
     expect(find.text('Tomato'), findsOneWidget);

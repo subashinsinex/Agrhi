@@ -54,6 +54,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
   int _productsRequest = 0;
   int? _activeProductsRequest;
   String? _loadError;
+  String? _locationIssue;
 
   String _searchQuery = '';
   String _selectedProductType = 'all';
@@ -224,7 +225,11 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
 
   Future<void> _refreshLocationAndProducts() async {
     if (!mounted || _locating) return;
-    setState(() => _locating = _isLoading = true);
+    setState(() {
+      _locating = _isLoading = true;
+      _locationIssue = null;
+    });
+    String? issue;
     try {
       final locate = widget.locate ?? _getCurrentLocation;
       final position = await locate();
@@ -241,13 +246,19 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
           _currentPosition = position;
         });
         await _cacheLocation(position);
+      } else {
+        issue =
+            'Turn on location and allow AGRHI to use it in your phone settings, then try again.';
       }
     } catch (error) {
+      issue =
+          'Could not find your location. Move to an open area or check that GPS is on, then try again.';
       debugPrint('Marketplace location unavailable: ${error.runtimeType}');
     } finally {
       if (mounted) {
         setState(() {
           _locating = false;
+          _locationIssue = issue;
           if (_currentPosition == null) _isLoading = false;
         });
       }
@@ -276,7 +287,8 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
     try {
       return await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 5),
+        // A first fix can be slow, and there is nothing to show without one.
+        timeLimit: Duration(seconds: fallback == null ? 15 : 5),
       );
     } catch (_) {
       if (fallback == null) rethrow;
@@ -595,6 +607,7 @@ class _MarketplaceScreenState extends State<MarketplaceScreen> {
                                       icon: Icons.location_on_outlined,
                                       title: 'Find listings near you',
                                       message:
+                                          _locationIssue ??
                                           'Use your location to see nearby farm and retail products.',
                                       actionLabel: 'Use location',
                                       onAction: _refreshLocationAndProducts,

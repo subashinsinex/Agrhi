@@ -1,6 +1,7 @@
 import 'package:agrhi/services/notification_service.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 class NotificationSettingsScreen extends StatefulWidget {
@@ -88,25 +89,27 @@ class _NotificationSettingsScreenState
                           'Allow AGRHI app tip banners in your device notification settings.',
                     ),
                   ),
-                const SizedBox(height: 12),
-                OutlinedButton.icon(
-                  onPressed: _busy
-                      ? null
-                      : () => _run(() async {
-                          final sent =
-                              await NotificationService.sendTestAppTip();
-                          await _readSettings();
-                          if (mounted && sent) {
-                            setState(
-                              () => _message = 'Test notification sent.',
-                            );
-                          }
-                        }),
-                  icon: const Icon(Icons.notifications_active_outlined),
-                  label: const SmartReTranslator(
-                    text: 'Send test notification',
+                if (!kReleaseMode) ...[
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _busy
+                        ? null
+                        : () => _run(() async {
+                            final sent =
+                                await NotificationService.sendTestAppTip();
+                            await _readSettings();
+                            if (mounted && sent) {
+                              setState(
+                                () => _message = 'Test notification sent.',
+                              );
+                            }
+                          }),
+                    icon: const Icon(Icons.notifications_active_outlined),
+                    label: const SmartReTranslator(
+                      text: 'Send test notification',
+                    ),
                   ),
-                ),
+                ],
                 if (_message case final message?)
                   Semantics(
                     liveRegion: true,

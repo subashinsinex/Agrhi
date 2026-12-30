@@ -1172,7 +1172,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 borderRadius: BorderRadius.circular(30),
               ),
               child: Text(
-                _category,
+                '${_category[0].toUpperCase()}${_category.substring(1).toLowerCase()}',
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 13,
