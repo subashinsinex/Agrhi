@@ -350,6 +350,15 @@ test("isolated PostgreSQL deletion lifecycle", { skip: !isolated }, async t => {
       await db.query("DELETE FROM retailers WHERE retailer_id=$1", [retailer_id]);
     }
   });
+  await t.test("015 indexes farm products by seller and rolls back", async () => {
+    const indexed = async () => (await one("SELECT to_regclass('public.farmer_products_farmer_idx') IS NOT NULL AS found")).found;
+    await migrate("015");
+    await migrate("015");
+    assert.equal(await indexed(), true);
+    await migrate("015", "rollbacks");
+    assert.equal(await indexed(), false);
+    await migrate("015");
+  });
   await t.test("claim waits for uploads and invalidates access, refresh and late sync", async () => {
     const writer = await db.connect();
     try {
