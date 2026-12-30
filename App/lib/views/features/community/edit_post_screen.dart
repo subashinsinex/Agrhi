@@ -214,13 +214,6 @@ class _EditPostScreenState extends State<EditPostScreen> {
                 border: Border.all(
                   color: AppColors.primaryGreen.withOpacity(0.4),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withOpacity(0.04),
-                    blurRadius: 8,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
               ),
               child: TextField(
                 controller: _contentController,

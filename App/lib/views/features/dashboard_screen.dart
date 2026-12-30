@@ -17,18 +17,15 @@ import 'package:agrhi/services/profile_edits.dart';
 import 'package:agrhi/services/session_coordinator.dart';
 import 'package:agrhi/services/session_data_service.dart';
 import 'package:agrhi/views/components/dashboard_hero_header.dart';
+import 'package:agrhi/views/components/data_sync_tile.dart';
 import 'package:agrhi/controllers/connectivity_controller.dart';
 import 'package:agrhi/core/utils/colors.dart';
 import 'package:agrhi/views/components/feature_grid.dart';
 import 'package:agrhi/views/components/profile_card.dart';
 import 'package:agrhi/views/components/upcoming_notification_card.dart';
 import 'package:agrhi/views/components/weather_card.dart';
-import 'package:agrhi/views/features/feedback_screen.dart';
-import 'package:agrhi/views/features/notification_settings_screen.dart';
-import 'package:agrhi/views/shared/language_switcher.dart';
 import 'package:agrhi/views/shared/load_error_notice.dart';
 import 'package:agrhi/views/shared/smart_retranslator.dart';
-import 'package:agrhi/views/features/about_screen.dart';
 import 'package:agrhi/views/features/ai_chat/ai_chat_screen.dart';
 import 'package:agrhi/views/features/map.dart';
 import 'package:agrhi/views/features/profile_screen.dart';
@@ -42,8 +39,8 @@ import 'package:agrhi/views/features/farm_store/farm_product_screen.dart';
 import 'package:agrhi/views/features/farm_store/setup_screen.dart';
 import 'package:agrhi/views/features/market_place/market_place_screen.dart';
 import 'package:agrhi/views/features/community/community_screen.dart';
+import 'package:agrhi/views/features/settings_screen.dart';
 import 'package:agrhi/views/features/subsidy_screen.dart';
-import 'package:agrhi/views/features/moderation/my_reported_content_screen.dart';
 
 import 'package:agrhi/core/utils/page_transitions.dart';
 
@@ -571,9 +568,14 @@ class _DashboardScreenState extends State<DashboardScreen>
         );
       },
     );
-    if (confirmed != true || !_canInteract) return;
+    if (!mounted || confirmed != true || !_canInteract) return;
 
-    setState(() => _loggingOut = true);
+    // Leave Settings so the progress message on the dashboard is visible.
+    final dashboard = ModalRoute.of(context);
+    Navigator.of(context).popUntil((route) => route == dashboard);
+    setState(() {
+      _loggingOut = true;
+    });
     try {
       await SessionDataService.instance.signOut();
       if (mounted) NavigationService.navigateToLogin(context);
@@ -594,29 +596,21 @@ class _DashboardScreenState extends State<DashboardScreen>
     }
   }
 
-  void _onMenuSelected(String value) {
-    if (!_canInteract) return;
-    switch (value) {
-      case 'sync':
-        unawaited(_performManualSync());
-      case 'language':
-        LanguageSwitcher.showBottomSheet(context);
-      case 'notifications':
-        unawaited(_openPage(const NotificationSettingsScreen()));
-      case 'feedback':
-        unawaited(_openPage(const FeedbackScreen()));
-      case 'about':
-        unawaited(_openPage(const AboutScreen()));
-      case 'my_reported_content':
-        unawaited(_openPage(const MyReportedContentScreen()));
-      case 'logout':
-        unawaited(_confirmLogout());
-    }
-  }
-
   Future<void> _openProfile() async {
     await _openPage(const ProfileScreen());
     if (_canInteract) await _loadProfile();
+  }
+
+  void _openSettings() {
+    unawaited(
+      _openPage(
+        SettingsScreen(
+          onOpenProfile: _openProfile,
+          onSync: _performManualSync,
+          onLogout: _confirmLogout,
+        ),
+      ),
+    );
   }
 
   Future<void> _openCropCare() async {
@@ -635,7 +629,7 @@ class _DashboardScreenState extends State<DashboardScreen>
       child: PopScope(
         canPop: !_loggingOut,
         child: Scaffold(
-          backgroundColor: const Color(0xFFF3F5EF),
+          backgroundColor: AppColors.canvas,
           appBar: AppBar(
             automaticallyImplyLeading: false,
             backgroundColor: const Color(0xFFF3F5EF),
@@ -645,7 +639,7 @@ class _DashboardScreenState extends State<DashboardScreen>
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 740),
                 child: DashboardHeroHeader(
-                  onMenuSelected: _canInteract ? _onMenuSelected : null,
+                  onOpenSettings: _canInteract ? _openSettings : null,
                   profile: ProfileCard(
                     name: profile?.name ?? '',
                     emailVerified: profile?.emailVerified ?? false,
@@ -729,7 +723,7 @@ class _DashboardScreenState extends State<DashboardScreen>
                                   features: features.skip(3).toList(),
                                 ),
                                 const SizedBox(height: 12),
-                                _DashboardSyncTile(onSync: _performManualSync),
+                                DataSyncTile(onSync: _performManualSync),
                               ],
                             ),
                           ),
@@ -753,53 +747,4 @@ class _DashboardScreenState extends State<DashboardScreen>
       ),
     ),
   );
-}
-
-class _DashboardSyncTile extends StatelessWidget {
-  const _DashboardSyncTile({required this.onSync});
-
-  final VoidCallback onSync;
-
-  @override
-  Widget build(BuildContext context) {
-    final (online, syncing, status) = context
-        .select<ConnectivityController, (bool, bool, String)>(
-          (controller) => (
-            controller.isOnline,
-            controller.isSyncing,
-            controller.syncStatusMessage,
-          ),
-        );
-    return Material(
-      color: const Color(0xFFE6EDE2),
-      borderRadius: BorderRadius.circular(14),
-      child: ListTile(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        leading: Icon(
-          online ? Icons.cloud_sync_outlined : Icons.cloud_off_outlined,
-          color: AppColors.primaryGreen,
-        ),
-        title: const SmartReTranslator(text: 'Data sync'),
-        subtitle: Semantics(
-          liveRegion: true,
-          child: SmartReTranslator(text: status),
-        ),
-        trailing: syncing
-            ? const SizedBox.square(
-                dimension: 18,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : online
-            ? IconButton(
-                tooltip: 'Sync now',
-                onPressed: onSync,
-                icon: const Icon(
-                  Icons.sync_rounded,
-                  color: AppColors.primaryGreen,
-                ),
-              )
-            : null,
-      ),
-    );
-  }
 }

@@ -262,6 +262,11 @@ class _LoginScreenState extends State<LoginScreen> {
           'Sign-in failed',
           'Invalid phone number or password',
         );
+      } else if (response.statusCode == 429) {
+        throw const AppFailure(
+          'Too many attempts',
+          'Too many sign-in attempts. Try again in 15 minutes.',
+        );
       } else if (response.statusCode != null && response.statusCode! >= 500) {
         throw const AppFailure(
           'Sign-in unavailable',

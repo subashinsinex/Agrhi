@@ -750,6 +750,8 @@ class _AiChatScreenState extends State<AiChatScreen> {
                     readOnly: _sending,
                     minLines: 1,
                     maxLines: 4,
+                    // The server accepts up to 8000 UTF-16 units per message.
+                    inputFormatters: [LengthLimitingTextInputFormatter(4000)],
                     textCapitalization: TextCapitalization.sentences,
                     keyboardType: TextInputType.multiline,
                     textInputAction: TextInputAction.newline,

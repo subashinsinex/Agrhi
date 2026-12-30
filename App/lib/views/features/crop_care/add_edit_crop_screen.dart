@@ -613,8 +613,9 @@ class _AddCropScreenState extends State<AddCropScreen> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
                         children: [
                           const SmartReTranslator(
                             text: 'Field Size (Acres)',
@@ -835,22 +836,6 @@ class _AddCropScreenState extends State<AddCropScreen> {
         prefixIcon: Icon(icon, color: AppColors.primaryGreen),
         filled: true,
         fillColor: Colors.white,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Colors.black),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: AppColors.primaryGreen, width: 2),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: AppColors.errorColor),
-        ),
       ),
       validator: validator,
       keyboardType: keyboardType,
@@ -874,18 +859,6 @@ class _AddCropScreenState extends State<AddCropScreen> {
           prefixIcon: Icon(icon, color: AppColors.primaryGreen),
           filled: true,
           fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide.none,
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: Colors.black),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: AppColors.primaryGreen, width: 2),
-          ),
         ),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -893,11 +866,11 @@ class _AddCropScreenState extends State<AddCropScreen> {
             date != null
                 ? Text(
                     '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}',
-                    style: const TextStyle(color: Colors.black, fontSize: 14),
+                    style: const TextStyle(color: Colors.black, fontSize: 16),
                   )
                 : const SmartReTranslator(
                     text: 'Select date',
-                    style: TextStyle(color: Colors.black, fontSize: 14),
+                    style: TextStyle(color: AppColors.textMuted, fontSize: 16),
                   ),
             const Icon(Icons.arrow_drop_down, color: Colors.black),
           ],
@@ -926,25 +899,14 @@ class _AddCropScreenState extends State<AddCropScreen> {
           horizontal: 12,
           vertical: 16,
         ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Colors.black),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: AppColors.primaryGreen, width: 2),
-        ),
-        errorBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: AppColors.errorColor),
-        ),
       ),
       dropdownColor: Colors.white,
+      style: const TextStyle(color: Colors.black, fontSize: 16),
       icon: Icon(Icons.arrow_drop_down, color: AppColors.primaryGreen),
+      hint: const SmartReTranslator(
+        text: 'Select...',
+        style: TextStyle(color: AppColors.textMuted, fontSize: 16),
+      ),
       isExpanded: true,
       menuMaxHeight: 300,
       items: [
@@ -986,20 +948,9 @@ class _AddCropScreenState extends State<AddCropScreen> {
           horizontal: 12,
           vertical: 16,
         ),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide.none,
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: Colors.black),
-        ),
-        focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: AppColors.primaryGreen, width: 2),
-        ),
       ),
       dropdownColor: Colors.white,
+      style: const TextStyle(color: Colors.black, fontSize: 16),
       icon: Icon(Icons.arrow_drop_down, color: AppColors.primaryGreen),
       isExpanded: true,
       menuMaxHeight: 200,

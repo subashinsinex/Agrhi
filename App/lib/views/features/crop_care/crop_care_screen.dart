@@ -9,6 +9,7 @@ import 'package:agrhi/views/shared/smart_retranslator.dart';
 import 'package:agrhi/views/shared/custom_app_bar.dart';
 import 'package:agrhi/views/features/crop_care/add_edit_farm_screen.dart';
 import 'package:agrhi/views/features/crop_care/add_edit_crop_screen.dart';
+import 'package:agrhi/views/features/crop_care/crop_care_stats.dart';
 
 import 'package:agrhi/core/utils/page_transitions.dart';
 
@@ -94,11 +95,15 @@ class _CropCareScreenState extends State<CropCareScreen>
             final hasFarms = await db.hasFarms();
 
             if (!hasFarms) {
-              // Show message and switch to Farms tab
-              if (mounted) {
-                // Switch to Farms tab
-                _tabController.animateTo(1);
-              }
+              if (!context.mounted) return;
+              _tabController.animateTo(1);
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: SmartReTranslator(
+                    text: 'Add a farm first, then you can add crops to it.',
+                  ),
+                ),
+              );
               return;
             }
 

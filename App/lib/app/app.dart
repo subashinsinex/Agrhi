@@ -268,6 +268,14 @@ class MyApp extends StatelessWidget {
             behavior: SnackBarBehavior.floating,
             elevation: 0,
           ),
+          popupMenuTheme: const PopupMenuThemeData(
+            color: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.all(Radius.circular(12)),
+              side: BorderSide(color: AppColors.outline),
+            ),
+          ),
           dialogTheme: DialogThemeData(
             backgroundColor: Colors.white.withOpacity(0.95),
             surfaceTintColor: Colors.transparent,
@@ -304,31 +312,12 @@ class MyApp extends StatelessWidget {
           debugPrint('📍 Navigating to: ${settings.name}');
           return null;
         },
-        builder: (context, child) => AppGradientBackground(
+        builder: (context, child) => ColoredBox(
+          color: AppColors.canvas,
           // The background paints to the edges. Screens own their top inset.
           child: SafeArea(top: false, child: child ?? const SizedBox.shrink()),
         ),
       ),
-    );
-  }
-}
-
-class AppGradientBackground extends StatelessWidget {
-  final Widget child;
-
-  const AppGradientBackground({super.key, required this.child});
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFFDDEEDC), Color(0xFFF4F7EE)],
-        ),
-      ),
-      child: child,
     );
   }
 }

@@ -75,7 +75,7 @@ void main() {
     },
   );
 
-  testWidgets('dashboard menu opens reported content without safety entries', (
+  testWidgets('settings opens reported content without safety entries', (
     tester,
   ) async {
     _cacheProfile(category: 'Consumer');
@@ -90,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('My reported content'), findsNothing);
-    await tester.tap(find.byTooltip('Open dashboard menu'));
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     expect(find.text('Blocked users'), findsNothing);
     expect(find.text('Account notices'), findsNothing);
@@ -110,10 +110,14 @@ void main() {
 
     await tester.pumpWidget(_app(textScaler: const TextScaler.linear(1.8)));
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Open dashboard menu'));
+    await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Logout'));
-    await tester.tap(find.text('Logout'));
+    await tester.dragUntilVisible(
+      find.text('Log out').hitTestable(),
+      find.byType(ListView).last,
+      const Offset(0, -200),
+    );
+    await tester.tap(find.text('Log out'));
     await tester.pumpAndSettle();
 
     expect(find.text('Log out of AGRHI?'), findsOneWidget);
@@ -121,6 +125,8 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('Log out of AGRHI?'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     expect(find.text('Sahana Kumar'), findsOneWidget);
     expect(
       await const FlutterSecureStorage().read(key: 'access_token'),
@@ -162,9 +168,7 @@ void main() {
     expect(find.text('Use location'), findsOneWidget);
   });
 
-  testWidgets('harvest reminders open a read-only schedule', (
-    tester,
-  ) async {
+  testWidgets('harvest reminders open a read-only schedule', (tester) async {
     _cacheProfile(category: 'Farmer');
     _cacheWeather();
     _mockHarvestDatabase(tester);

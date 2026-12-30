@@ -211,7 +211,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
             const SizedBox(height: 16),
             const SmartReTranslator(
               text: 'Loading crops...',
-              style: TextStyle(fontSize: 16, color: Colors.grey),
+              style: TextStyle(fontSize: 16, color: AppColors.textMuted),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
@@ -238,7 +238,10 @@ class _CropsManagerTabState extends State<CropsManagerTab>
               padding: const EdgeInsets.symmetric(horizontal: 32),
               child: Text(
                 _error!,
-                style: const TextStyle(fontSize: 12, color: Colors.grey),
+                style: const TextStyle(
+                  fontSize: 12,
+                  color: AppColors.textMuted,
+                ),
                 textAlign: TextAlign.center,
                 maxLines: 3,
                 overflow: TextOverflow.ellipsis,
@@ -341,44 +344,19 @@ class _CropsManagerTabState extends State<CropsManagerTab>
           ),
         if (_crops.isNotEmpty)
           SliverToBoxAdapter(
-            child: Container(
-              margin: const EdgeInsets.all(16),
-              padding: const EdgeInsets.all(20),
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  colors: [const Color(0xFF082E1B), const Color(0xFF005A2B)],
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
+            child: CropCareStatsPanel(
+              stats: [
+                (
+                  icon: Icons.eco,
+                  label: 'Active Crops',
+                  value: _crops.length.toString(),
                 ),
-                borderRadius: BorderRadius.circular(16),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppColors.primaryGreen.withOpacity(0.3),
-                    blurRadius: 8,
-                    offset: const Offset(0, 4),
-                  ),
-                ],
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: [
-                  _buildStatItem(
-                    icon: Icons.eco,
-                    label: 'Active Crops',
-                    value: _crops.length.toString(),
-                  ),
-                  Container(
-                    width: 1,
-                    height: 60,
-                    color: Colors.white.withOpacity(0.3),
-                  ),
-                  _buildStatItem(
-                    icon: Icons.landscape,
-                    label: 'Total Area',
-                    value: '${_formatNumber(totalAcres)} Ac',
-                  ),
-                ],
-              ),
+                (
+                  icon: Icons.landscape,
+                  label: 'Total Area',
+                  value: '${_formatNumber(totalAcres)} Ac',
+                ),
+              ],
             ),
           ),
         // ✅ FIXED: Check if farms exist before showing button
@@ -411,12 +389,10 @@ class _CropsManagerTabState extends State<CropsManagerTab>
                               : 'To add crops, you need to create a farm first. Go to the Farms tab and add your first farm.',
                           style: const TextStyle(
                             fontSize: 15,
-                            color: Colors.grey,
+                            color: AppColors.textMuted,
                             height: 1.5,
                           ),
                           textAlign: TextAlign.center,
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
                         ),
                         const SizedBox(height: 32),
                         // ✅ CONDITIONAL BUTTON
@@ -520,14 +496,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
         borderRadius: BorderRadius.circular(12),
         border: isPending
             ? Border.all(color: Colors.orange.shade300, width: 2)
-            : null,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withOpacity(0.04),
-            blurRadius: 8,
-            offset: const Offset(0, 2),
-          ),
-        ],
+            : Border.all(color: AppColors.outline),
       ),
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -600,7 +569,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: AppColors.successColor,
+                      color: AppColors.primaryGreen,
                       borderRadius: BorderRadius.circular(6),
                     ),
                     child: const SmartReTranslator(
@@ -644,7 +613,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
                                   text: 'Survey',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: Colors.grey,
+                                    color: AppColors.textMuted,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -682,7 +651,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
                                   text: 'Area',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: Colors.grey,
+                                    color: AppColors.textMuted,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -736,7 +705,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
                                   text: 'Planted',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: Colors.grey,
+                                    color: AppColors.textMuted,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -774,7 +743,7 @@ class _CropsManagerTabState extends State<CropsManagerTab>
                                   text: 'Harvest',
                                   style: TextStyle(
                                     fontSize: 12,
-                                    color: Colors.grey,
+                                    color: AppColors.textMuted,
                                   ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
@@ -850,40 +819,6 @@ class _CropsManagerTabState extends State<CropsManagerTab>
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildStatItem({
-    required IconData icon,
-    required String label,
-    required String value,
-  }) {
-    return Column(
-      children: [
-        Icon(icon, color: Colors.white, size: 28),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          style: const TextStyle(
-            fontSize: 18,
-            fontWeight: FontWeight.bold,
-            color: Colors.white,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-        const SizedBox(height: 4),
-        SmartReTranslator(
-          text: label,
-          style: TextStyle(
-            fontSize: 11,
-            color: Colors.white.withOpacity(0.9),
-            fontWeight: FontWeight.w500,
-          ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ],
     );
   }
 }

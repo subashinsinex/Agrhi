@@ -38,10 +38,19 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.bottom,
   });
 
+  bool get _hasSubtitle => subtitle != null && subtitle!.trim().isNotEmpty;
+
+  double get _toolbarHeight => _hasSubtitle ? 64 : kToolbarHeight;
+
+  Color _foreground(BuildContext context) =>
+      foregroundColor ??
+      Theme.of(context).appBarTheme.foregroundColor ??
+      Colors.black;
+
   @override
   Widget build(BuildContext context) {
-    final hasSubtitle = subtitle != null && subtitle!.trim().isNotEmpty;
-    final toolbarHeight = hasSubtitle ? 90.0 : 82.0;
+    final hasSubtitle = _hasSubtitle;
+    final toolbarHeight = _toolbarHeight;
 
     return AppBar(
       automaticallyImplyLeading: false,
@@ -51,8 +60,6 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
       backgroundColor: backgroundColor ?? Colors.transparent,
       surfaceTintColor: Colors.transparent,
       shadowColor: Colors.transparent,
-      titleSpacing: 8,
-      leadingWidth: 64,
       leading: leading ?? _buildLeading(context),
       title: SizedBox(
         height: toolbarHeight,
@@ -67,7 +74,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   Widget? _buildTitle(BuildContext context, bool hasSubtitle) {
     if (title == null && subtitle == null) return null;
 
-    final textColor = foregroundColor ?? Colors.black;
+    final textColor = _foreground(context);
 
     final titleStyle = Theme.of(context).textTheme.titleLarge?.copyWith(
       color: textColor,
@@ -118,30 +125,24 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   Widget? _buildLeading(BuildContext context) {
     if (leading != null) return leading!;
 
-    final iconColor = foregroundColor ?? Colors.black;
+    final iconColor = _foreground(context);
 
     if (onMenuPressed != null) {
-      return Padding(
-        padding: const EdgeInsets.only(left: 8),
-        child: _CleanIconButton(
-          icon: Icons.menu_rounded,
-          onPressed: onMenuPressed!,
-          tooltip: 'Menu',
-          color: iconColor,
-        ),
+      return _CleanIconButton(
+        icon: const Icon(Icons.menu_rounded),
+        onPressed: onMenuPressed!,
+        tooltip: 'Menu',
+        color: iconColor,
       );
     }
 
     if (onBackPressed != null ||
         (automaticallyImplyLeading && Navigator.of(context).canPop())) {
-      return Padding(
-        padding: const EdgeInsets.only(left: 8),
-        child: _CleanIconButton(
-          icon: Icons.arrow_back_ios_new_rounded,
-          onPressed: onBackPressed ?? () => Navigator.of(context).pop(),
-          tooltip: 'Back',
-          color: iconColor,
-        ),
+      return _CleanIconButton(
+        icon: const BackButtonIcon(),
+        onPressed: onBackPressed ?? () => Navigator.of(context).pop(),
+        tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+        color: iconColor,
       );
     }
 
@@ -167,10 +168,8 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   }
 
   @override
-  Size get preferredSize => Size.fromHeight(
-    (subtitle != null && subtitle!.trim().isNotEmpty ? 90 : 82) +
-        (bottom?.preferredSize.height ?? 0),
-  );
+  Size get preferredSize =>
+      Size.fromHeight(_toolbarHeight + (bottom?.preferredSize.height ?? 0));
 }
 
 class _TranslatedText extends StatelessWidget {
@@ -190,7 +189,7 @@ class _TranslatedText extends StatelessWidget {
 }
 
 class _CleanIconButton extends StatelessWidget {
-  final IconData icon;
+  final Widget icon;
   final VoidCallback onPressed;
   final String tooltip;
   final Color color;
@@ -208,7 +207,8 @@ class _CleanIconButton extends StatelessWidget {
       tooltip: tooltip,
       onPressed: onPressed,
       style: IconButton.styleFrom(minimumSize: const Size.square(48)),
-      icon: Icon(icon, size: 22, color: color),
+      color: color,
+      icon: icon,
     );
   }
 }
@@ -232,7 +232,7 @@ class AppBarActionButton extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: _CleanIconButton(
-        icon: icon,
+        icon: Icon(icon),
         onPressed: onPressed,
         tooltip: tooltip,
         color: color,
